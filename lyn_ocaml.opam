@@ -1,0 +1,20 @@
+opam-version: "2.0"
+name: "lyn_ocaml"
+version: "0.1.0"
+synopsis: "Full-stack web framework: markup, state and server functions in one .lyno file"
+description: "Components in OCaml with HTML in them. The server renders the page, the browser gets only the interactive parts, and a server function is called like any other."
+maintainer: ["Lyn"]
+authors: ["Lyn"]
+license: "MIT"
+homepage: "https://github.com/lynjsx/lyn-ocaml"
+bug-reports: "https://github.com/lynjsx/lyn-ocaml/issues"
+dev-repo: "git+https://github.com/lynjsx/lyn-ocaml.git"
+depends: [
+  "ocaml" {>= "4.14"}
+  "dune" {>= "3.0"}
+]
+depexts: [
+  ["libsqlite3-dev"] {os-family = "debian" | os-family = "ubuntu"}
+  ["sqlite"] {os-distribution = "homebrew"}
+]
+build: ["dune" "build" "-p" name "-j" jobs]

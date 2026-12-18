@@ -1,0 +1,87 @@
+(** The commands of lyno *)
+
+let version = "0.1.0"
+
+let help = "lyno " ^ version ^ " - web apps in OCaml and markup
+
+  lyno new my-app             makes an app
+  lyno serve [folder]         runs it, and again after each change   --port 8000  --host 127.0.0.1
+  lyno check [folder]         says what is wrong, with file and line
+  lyno build [folder]         makes dist/: the program and public/
+  lyno test [folder]          runs tests/*.ml
+  lyno key                    makes an APP_KEY
+  lyno lsp                    for an editor: the mistakes while you type
+  lyno version
+"
+
+let stop m = prerr_endline ("lyno: " ^ m); exit 2
+
+let problems (p : Project.t) =
+  List.iter (fun x -> print_endline (Build.say x)) p.problems;
+  print_endline (match List.length p.problems with 0 -> "No mistakes" | n -> Serve.words n)
+
+let rec copy from into =
+  match (Unix.lstat from).st_kind with
+  | S_DIR -> Lyn.Sql.mkdir into; Array.iter (fun n -> if n.[0] <> '.' then copy (Filename.concat from n) (Filename.concat into n)) (Sys.readdir from)
+  | S_REG -> let s = Project.read_file from in let oc = open_out_bin into in output_string oc s; close_out oc
+  | _ -> Printf.eprintf "left out, since it isn't a file: %s\n" from
+
+(** tests/*.ml in the order of their names, each a module of its own *)
+let tests root (_ : Project.t) =
+  let dir = Filename.concat root "tests" in
+  let names = try List.filter (fun n -> Filename.extension n = ".ml") (List.sort compare (Array.to_list (Sys.readdir dir))) with Sys_error _ -> [] in
+  if names = [] then stop "There are no tests: they are tests/*.ml";
+  List.mapi (fun i n -> (Printf.sprintf "Test__%d" i, Printf.sprintf "module Test = Lyn.Test;;\n# 1 \"tests/%s\"\n%s" n (Project.read_file (Filename.concat dir n)))) names
+  @ [ ("Tests__", "let () = Lyn.Test.main ()\n") ]
+
+let run argv =
+  let flag name args = let rec go = function a :: v :: rest when a = name -> (Some v, rest) | a :: rest -> let v, r = go rest in (v, a :: r) | [] -> (None, []) in go args in
+  let folder = function
+    | [] -> "."
+    | [ d ] when d <> "" && d.[0] <> '-' -> if Sys.file_exists (Filename.concat d "lyn.json") then d else stop (d ^ " has no lyn.json, so it isn't an app's folder")
+    | a :: _ -> stop (a ^ " isn't understood. See lyno help")
+  in
+  let here f = Lyn.Log.quiet := true; try f () with Build.No_tools m | Failure m -> stop m in
+  match List.tl (Array.to_list argv) with
+  | [] | ("help" | "--help" | "-h") :: _ -> print_string help
+  | ("version" | "--version") :: _ -> print_endline version
+  | [ "key" ] -> print_endline (Lyn.Crypto.random_hex 32)
+  | [ "lsp" ] | [ "lsp"; "--stdio" ] -> Lyn.Log.quiet := true; Lsp.main ()
+  | [ "new"; name ] -> here (fun () -> New.make name)
+  | "serve" :: rest ->
+      let port, rest = flag "--port" rest in
+      let host, rest = flag "--host" rest in
+      let port = Option.map (fun p -> match int_of_string_opt p with Some n when n >= 0 && n < 65536 -> n | _ -> stop ("not a port: " ^ p)) port in
+      let d = folder rest in
+      (try Serve.main d host port with Failure m | Build.No_tools m -> stop m)
+  | "check" :: rest ->
+      let d = folder rest in
+      here (fun () -> let m = Build.make ~link:false d in problems m.project; exit (if m.project.problems = [] then 0 else 1))
+  | "build" :: rest ->
+      let d = folder rest in
+      here (fun () ->
+          let m = Build.make d in
+          match m.program with
+          | None -> problems m.project; exit 1
+          | Some exe ->
+              let dist = Filename.concat d "dist" in
+              Lyn.Sql.mkdir dist;
+              let app = Filename.concat dist "app" in
+              let oc = open_out_gen [ Open_wronly; Open_creat; Open_trunc; Open_binary ] 0o755 (app ^ ".new") in
+              output_string oc (Project.read_file exe); close_out oc;
+              Sys.rename (app ^ ".new") app;
+              let pub = Lyn.Json.get_string ~default:"public" m.project.config.json "public" in
+              if Sys.file_exists (Filename.concat d pub) then copy (Filename.concat d pub) (Filename.concat dist pub);
+              Printf.printf "%s\n" app)
+  | "test" :: rest ->
+      let d = folder rest in
+      here (fun () ->
+          Unix.putenv "LYN_ENV" "test";
+          let m = Build.make ~extra:(tests d) d in
+          match m.program with
+          | None -> problems m.project; exit 1
+          | Some exe ->
+              let exe = if Filename.is_relative exe then Filename.concat (Sys.getcwd ()) exe else exe in
+              Sys.chdir d;
+              Unix.execv exe [| exe |])
+  | a :: _ -> stop (a ^ " isn't a command. See lyno help")

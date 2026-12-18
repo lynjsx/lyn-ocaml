@@ -1,0 +1,9 @@
+let NotFound () =
+  Page.title "Not found - SprintFlow";
+  <div class="page">
+    <div class="panel">
+      <h1>404 - Page Not Found</h1>
+      <p class="muted">There is nothing at <code>{Request.path ()}</code>.</p>
+      <div class="row-gap"><a href="/" class="btn btn-primary">Back to the board</a></div>
+    </div>
+  </div>

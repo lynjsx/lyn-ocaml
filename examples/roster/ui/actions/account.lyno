@@ -1,0 +1,9 @@
+(* Signing in and out *)
+[@server] [@public] [@rate_limit 20, 60]
+let sign_in email password =
+  let found = Sql.one "SELECT * FROM employees WHERE email = ? AND active" [ `Text (String.lowercase_ascii (String.trim email)) ] (fun r -> (Accounts.user r, Sql.text r "hash")) in
+  if not (Auth.check password (Option.map snd found)) then refuse "The e-mail address or the password is wrong";
+  Auth.login (fst (Option.get found))
+
+[@server] [@auth]
+let sign_out () = Auth.logout ()

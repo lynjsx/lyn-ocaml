@@ -1,0 +1,17 @@
+(* Who has how much to do, and the digest by mail *)
+type member = { person : Accounts.person; tasks : int; left : int; finished : int; used : int }
+
+[@server] [@permission "tasks.view"]
+let load_team () =
+  Sql.all
+    "SELECT u.*, count(t.id) FILTER (WHERE NOT c.done) AS open_tasks, coalesce(sum(t.points) FILTER (WHERE NOT c.done), 0) AS open_points, coalesce(sum(t.points) FILTER (WHERE c.done), 0) AS done_points
+     FROM users u LEFT JOIN tasks t ON t.assignee = u.id LEFT JOIN columns c ON c.id = t.col GROUP BY u.id ORDER BY u.id" []
+    (fun r -> let left = Sql.int r "open_points" in
+      { person = Accounts.person r; tasks = Sql.int r "open_tasks"; left; finished = Sql.int r "done_points"; used = Board.percent left (Sql.int r "capacity") })
+
+[@server] [@permission "team.digest"] [@rate_limit 5, 60]
+let send_digest address =
+  Validate.need [ ("E-mail", Validate.email address) ];
+  let line m = Printf.sprintf "%s: %d points to do, %d done" m.person.name m.left m.finished in
+  Mail.send ~to_:address ~subject:"SprintFlow: the team this week" (String.concat "\n" (List.map line (load_team ())));
+  Db.log (Accounts.my_name ()) "Sent the digest"

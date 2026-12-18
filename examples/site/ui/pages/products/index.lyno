@@ -1,0 +1,17 @@
+[@route "GET", "/products"]
+let Index ?(sort = "name") ?(q = "") () =
+  let found = Catalog.search ~sort q in
+  let address sort = "/products?sort=" ^ sort ^ if q = "" then "" else "&q=" ^ url_encode q in
+  Page.title (if q = "" then "Products" else "Products matching " ^ q);
+  <section>
+    <h1>Products</h1>
+    <div class="tabs">
+      <a href={address "name"} class={if sort <> "price" then "active" else ""}>By name</a>
+      <a href={address "price"} class={if sort = "price" then "active" else ""}>By price</a>
+    </div>
+    <ul class="products">
+      {List.map (fun (p : Catalog.product) -> <li><a href={"/products/" ^ p.sku}>{p.name}</a><span>{Catalog.usd p.price}</span></li>) found}
+    </ul>
+    {if found = [] then <p>No products match "{q}".</p>}
+    <DeliveryQuote />
+  </section>

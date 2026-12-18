@@ -1,0 +1,70 @@
+open Ui.Actions
+open Ui.Components.Parts
+
+[@route "GET", "/raffles"] [@permission "member.use"]
+let Raffles () =
+  let data = live "coop" (Draws.load_raffles ()) in
+  let title = state "" in
+  let text = state "" in
+  let day = state (Dates.in_days 30) in
+  let prizes = state "Grand Prize: ₱20,000 Cash\n2nd Prize: Grocery Basket" in
+  let raffle = state 1 in
+  let who = state 1 in
+  let count = state "2" in
+  let reason = state "Savings Milestone" in
+  let good = state "" in
+  let bad = state "" in
+  let run = allowed "raffles.run" in
+  let d = !data in
+  let is_open (r : Draws.raffle) = List.exists (fun (p : Draws.prize) -> p.ticket = "") r.prizes in
+  let start () = good := ""; bad := "" in
+  let finish text = data := Draws.load_raffles (); good := text in
+  let draw id = start (); try let who = Draws.draw id in finish (who ^ "!") with Refused why -> bad := why in
+  let give_all id = start (); try let n = Draws.give_to_all id in finish (Printf.sprintf "Gave %d tickets." n) with Refused why -> bad := why in
+  let give e = Event.prevent e; start (); try Draws.give_tickets !raffle !who (Money.whole !count) !reason; finish "The tickets are in the drum." with Refused why -> bad := why in
+  let create e = Event.prevent e; start (); try Draws.new_raffle ~title:!title ~text:!text ~day:!day !prizes; title := ""; text := ""; finish "The raffle is open." with Refused why -> bad := why in
+  Page.title "Raffles - BayaniCoop";
+  <>
+    <Top title="Raffles & Member Loyalty Draws" text="Every ticket has the same chance, and wins once"><></></Top>
+    <main class="content">
+      <Notice good={!good} bad={!bad} />
+      {List.map (fun (r : Draws.raffle) ->
+        <div key={string_of_int r.id} class="card">
+          <div class="card-header">
+            <div><h2 class="card-title">{r.title}</h2><div class="card-sub">{r.text} · Draw Date: {r.day} · {r.tickets} tickets in the drum, {r.mine} yours</div></div>
+            <div class="row-actions"><span class={if is_open r then "badge badge-success" else "badge badge-info"}>{if is_open r then "open" else "completed"}</span>{if run && is_open r then <button type="button" class="btn btn-sm" onClick={fun _ -> give_all r.id}>Bulk Issue (₱5k/stub)</button>}</div>
+          </div>
+          <div class="table-wrap"><table>
+            <thead><tr><th>Tier</th><th>Prize</th><th>Winner</th><th>Ticket</th><th>Draw</th></tr></thead>
+            <tbody>
+              {List.map (fun (p : Draws.prize) ->
+                <tr key={string_of_int p.id}><td><strong>{p.tier}</strong></td><td>{p.name}</td><td>{if p.winner = "" then "— Pending —" else p.winner}</td><td class="mono">{if p.ticket = "" then "—" else p.ticket}</td>
+                  <td>{if p.ticket <> "" then <span class="badge badge-success">Drawn</span> else if run then <button type="button" class="btn btn-primary btn-sm" onClick={fun _ -> draw p.id}>🎲 Draw Winner</button> else <span class="badge">Not yet</span>}</td></tr>) r.prizes}
+            </tbody>
+          </table></div>
+        </div>) d.raffles}
+      {if run then
+        <div class="grid grid-2">
+          <div class="card">
+            <div class="card-header"><h2 class="card-title">Issue Raffle Tickets</h2></div>
+            <form class="form-grid" name="tickets" onSubmit={give}>
+              <label class="field"><span>Campaign</span><select name="raffle" value={string_of_int !raffle} onChange={fun e -> raffle := Money.id (Event.value e)}>{List.map (fun (r : Draws.raffle) -> <option value={string_of_int r.id}>{r.title}</option>) (List.filter is_open d.raffles)}</select></label>
+              <label class="field"><span>Member</span><select name="who" value={string_of_int !who} onChange={fun e -> who := Money.id (Event.value e)}>{people_options d.people}</select></label>
+              <label class="field"><span>Ticket Count</span><input name="count" type="number" min="1" max="25" value={count} onInput={fun e -> count := Event.value e} /></label>
+              <label class="field"><span>Reason</span><input name="reason" value={reason} onInput={fun e -> reason := Event.value e} required /></label>
+              <div class="field full"><button type="submit" class="btn btn-primary">Issue Tickets</button></div>
+            </form>
+          </div>
+          <div class="card">
+            <div class="card-header"><h2 class="card-title">Launch New Raffle Campaign</h2></div>
+            <form class="form-grid" name="campaign" onSubmit={create}>
+              <label class="field"><span>Title</span><input name="title" value={title} onInput={fun e -> title := Event.value e} placeholder="Q1 Savers Draw" required /></label>
+              <label class="field"><span>Draw Date</span><input name="day" type="date" value={day} onInput={fun e -> day := Event.value e} required /></label>
+              <label class="field full"><span>Description</span><input name="text" value={text} onInput={fun e -> text := Event.value e} /></label>
+              <label class="field full"><span>Prizes (Tier: Prize per line)</span><textarea name="prizes" rows="3" value={prizes} onInput={fun e -> prizes := Event.value e}></textarea></label>
+              <div class="field full"><button type="submit" class="btn btn-primary">Create Campaign</button></div>
+            </form>
+          </div>
+        </div>}
+    </main>
+  </>

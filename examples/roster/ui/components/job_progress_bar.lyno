@@ -1,0 +1,15 @@
+open Ui.Actions
+
+(* Follows a job while it runs *)
+let JobProgressBar ~(id : int) () =
+  let job = live "roster" (Work.job_progress id) in
+  let j = !job in
+  <div class={"job-box job-" ^ j.status}>
+    <div class="row-between">
+      <strong>{j.label} - #{j.id}</strong>
+      <span class={"pill pill-" ^ j.status}>{j.status} - {j.percent}%</span>
+    </div>
+    <div class="progress-track"><div class="progress-fill" style={Printf.sprintf "width: %d%%" j.percent}></div></div>
+    <div class="small muted">{j.note}</div>
+    {if j.file then <a class="btn btn-primary btn-sm" href={Printf.sprintf "/api/payroll/%d" j.id} data-reload>Download the file</a>}
+  </div>

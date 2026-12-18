@@ -1,0 +1,71 @@
+open Ui.Actions
+open Ui.Components.Parts
+
+[@route "GET", "/appliances"] [@permission "member.use"]
+let Appliances () =
+  let store = live "coop" (Mart.load_store ()) in
+  let credit = live "coop" (Credit.load_loans ()) in
+  let product = state 1 in
+  let down = state "2490" in
+  let months = state "12" in
+  let maker = state 0 in
+  let quote = state None in
+  let good = state "" in
+  let bad = state "" in
+  let items = List.filter (fun (p : Mart.product) -> p.appliance) (!store).products in
+  let price = match List.find_opt (fun (p : Mart.product) -> p.id = !product) items with Some p -> p.price | None -> 0 in
+  let terms = List.find_opt (fun (t : Lending.terms) -> t.appliance) (!credit).terms in
+  let mine = List.filter (fun (l : Credit.loan) -> l.appliance) (!credit).mine in
+  let start () = good := ""; bad := "" in
+  let refresh text = credit := Credit.load_loans (); store := Mart.load_store (); good := text in
+  let preview _ =
+    start ();
+    try quote := Some (Credit.quote (match terms with Some t -> t.id | None -> 0) (price - Money.read !down) (Money.whole !months)) with Refused why -> quote := None; bad := why
+  in
+  let apply e =
+    Event.prevent e;
+    start ();
+    try
+      let code = Mart.place_order [ (!product, 1) ] ~payment:"loan" ~address:"" ~months:(Money.whole !months) ~down:(Money.read !down) ~maker:!maker in
+      refresh ("Your application for order " ^ code ^ " is in.")
+    with Refused why -> bad := why
+  in
+  Page.title "Appliance loans - BayaniCoop";
+  <>
+    <Top title="Appliance & Gadget Loans" text={match terms with Some t -> Printf.sprintf "Finance appliances of Coop Mart at %g%% %s" t.rate (if t.flat then "flat" else "diminishing") | None -> ""}><></></Top>
+    <main class="content">
+      <Notice good={!good} bad={!bad} />
+      <div class="grid grid-2">
+        <div class="card">
+          <div class="card-header"><h2 class="card-title">Eligible Coop Mart Appliances</h2></div>
+          <div class="table-wrap"><table>
+            <thead><tr><th>Item</th><th class="num">Member Price</th><th class="num">Stock</th><th>Select</th></tr></thead>
+            <tbody>
+              {List.map (fun (p : Mart.product) ->
+                <tr key={string_of_int p.id}><td><strong>{p.name}</strong><div class="card-sub">{p.sku} · {p.warranty}mo warranty</div></td><td class="num">{Money.show p.price}</td><td class="num">{p.stock}</td>
+                  <td><button type="button" class={classes [ ("btn btn-sm", true); ("btn-primary", !product = p.id) ]} onClick={fun _ -> product := p.id; quote := None}>Choose</button></td></tr>) items}
+            </tbody>
+          </table></div>
+        </div>
+        <div class="card">
+          <div class="card-header"><div><h2 class="card-title">Financing Calculator &amp; Application</h2><div class="card-sub">Price: {Money.show price}</div></div></div>
+          <form class="form-grid" name="finance" onSubmit={apply}>
+            <label class="field"><span>Down Payment (₱)</span><input name="down" type="number" min="0" step="any" value={down} onInput={fun e -> down := Event.value e; quote := None} /></label>
+            <label class="field"><span>Term (months)</span><input name="months" type="number" min="6" max="24" value={months} onInput={fun e -> months := Event.value e; quote := None} /></label>
+            <label class="field full"><span>Co-Maker</span><select name="maker" value={string_of_int !maker} onChange={fun e -> maker := Money.id (Event.value e)}><option value="0">— Select Co-Maker —</option>{people_options (!store).people}</select></label>
+            <div class="field full row-actions"><button type="button" class="btn" onClick={preview}>Preview Installment</button><button type="submit" class="btn btn-primary">Apply for Appliance Loan</button></div>
+          </form>
+          {match !quote with None -> <></> | Some q -> <div class="alert alert-info quote"><strong>Monthly: {Money.show q.monthly}</strong> · Total Payable: {Money.show q.total}</div>}
+        </div>
+      </div>
+      <div class="card">
+        <div class="card-header"><h2 class="card-title">Appliance Loan Tracker</h2></div>
+        {if mine = [] then <div class="empty-state">You have no appliance loans.</div>
+         else
+          <div class="table-wrap"><table>
+            <thead><tr><th>Loan #</th><th>Appliance</th><th class="num">Principal</th><th>Loan Status</th><th>Delivery</th></tr></thead>
+            <tbody>{List.map (fun (l : Credit.loan) -> <tr key={string_of_int l.id}><td class="mono">{l.code}</td><td>{l.purpose}</td><td class="num">{Money.show l.principal}</td><td><span class={state_class l.status}>{Lending.words l.status}</span></td><td><span class={state_class l.delivery}>{order_words l.delivery}</span></td></tr>) mine}</tbody>
+          </table></div>}
+      </div>
+    </main>
+  </>

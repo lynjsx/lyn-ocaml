@@ -1,0 +1,52 @@
+(* Around every page (the link to the page that is open gets aria-current by itself): the projects, who is signed in, the theme, and a message now and then *)
+open Ui.Actions
+
+let links = [ ("/", "◫", "Kanban Board"); ("/sprints", "⟳", "Sprints & Backlog"); ("/team", "◎", "Team & Digest"); ("/insights", "◩", "Insights & Clock") ]
+
+let Side ~(me : Accounts.person) () =
+  let theme = context "theme" "light" in
+  let leave _ = Account.sign_out (); Browser.load "/login" in
+  <aside class="sidebar">
+    <div class="brand">
+      <span class="brand-mark">SF</span>
+      <div><div class="brand-name">SprintFlow</div><div class="brand-sub">Lyn for OCaml</div></div>
+    </div>
+    <div class="nav-section">Workspace</div>
+    <nav class="nav-list">
+      {List.map (fun (url, icon, text) -> <a href={url} class="nav-item"><span class="nav-ic">{icon}</span><span>{text}</span></a>)
+        (List.filter (fun (url, _, _) -> url <> "/insights" || allowed "insights.view") links)}
+    </nav>
+    <div class="nav-section">Projects</div>
+    <div class="proj-list">
+      {List.map (fun (p : Board.project) ->
+        <a href={"/?project=" ^ p.code} class="proj-item">
+          <span class="dot" style={"background: " ^ p.color}></span><span class="proj-name">{p.name}</span><span class="proj-badge">{p.left}</span>
+        </a>) (Board.projects ())}
+    </div>
+    <div class="sidebar-spacer"></div>
+    <div class="sidebar-tools">
+      <button type="button" class="btn btn-ghost btn-block" onClick={fun _ -> theme := if !theme = "dark" then "light" else "dark"}>{if !theme = "dark" then "☀ Light Theme" else "☾ Dark Theme"}</button>
+      <a permission="admin.see" href="/_lyn/admin" class="btn btn-ghost btn-block" data-reload>Admin</a>
+    </div>
+    <div class="persona-box">
+      <div class="persona-row">
+        <div class="avatar" style={"background: " ^ me.color}>{Accounts.initials me.name}</div>
+        <div class="persona-meta"><div class="persona-name">{me.name}</div><div class="persona-role">{String.uppercase_ascii me.role} - {me.title}</div></div>
+      </div>
+      <div class="persona-actions"><button type="button" class="btn btn-sm btn-ghost" onClick={leave}>Sign Out</button></div>
+    </div>
+  </aside>
+
+let Toast () =
+  let toast = context "toast" "" in
+  <div>{if !toast <> "" then
+    <div class="toast" role="status"><span>{toast}</span><button type="button" class="toast-close" aria-label="Close" onClick={fun _ -> toast := ""}>×</button></div>}</div>
+
+let Layout ~children () =
+  let theme = context "theme" "light" in
+  match Accounts.me () with
+  | None -> <div class="app-shell auth-shell"><main class="main-area auth-main">{children}</main></div>
+  | Some me ->
+    <div class={if !theme = "dark" then "dark" else "light"}>
+      <div class="app-shell"><Side me={me} /><main class="main-area">{children}</main><Toast /></div>
+    </div>

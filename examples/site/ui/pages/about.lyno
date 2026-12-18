@@ -1,0 +1,8 @@
+[@route "GET", "/about"]
+let About () =
+  Page.title "About - Tea shop";
+  <section>
+    <h1>About us</h1>
+    <p>A small shop. Nothing on this page changes, so it has no code of its own.</p>
+    <p><a href="/nowhere">A broken link</a> shows the NotFound page.</p>
+  </section>

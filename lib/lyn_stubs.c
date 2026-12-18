@@ -1,0 +1,395 @@
+/* Zero-dependency C stubs for Lyn-OCaml: OS CSPRNG + SQLite3 C API bindings. */
+#include <caml/mlvalues.h>
+#include <caml/memory.h>
+#include <caml/alloc.h>
+#include <caml/fail.h>
+#include <caml/custom.h>
+#include <caml/threads.h>
+
+#include <sqlite3.h>
+#include <stdlib.h>
+#include <string.h>
+#include <stdint.h>
+#include <stdio.h>
+
+#if defined(__APPLE__) || defined(__FreeBSD__) || defined(__OpenBSD__) || defined(__NetBSD__)
+#include <stdlib.h>
+static int fill_csprng(unsigned char *buf, size_t len) {
+    arc4random_buf(buf, len);
+    return 0;
+}
+#else
+#include <fcntl.h>
+#include <unistd.h>
+static int fill_csprng(unsigned char *buf, size_t len) {
+    int fd = open("/dev/urandom", O_RDONLY);
+    if (fd < 0) return -1;
+    size_t got = 0;
+    while (got < len) {
+        ssize_t n = read(fd, buf + got, len - got);
+        if (n <= 0) { close(fd); return -1; }
+        got += (size_t)n;
+    }
+    close(fd);
+    return 0;
+}
+#endif
+
+CAMLprim value lyn_random_bytes(value v_len) {
+    CAMLparam1(v_len);
+    CAMLlocal1(res);
+    intnat len = Long_val(v_len);
+    if (len < 0) len = 0;
+    res = caml_alloc_string((mlsize_t)len);
+    if (len > 0) {
+        if (fill_csprng((unsigned char *)Bytes_val(res), (size_t)len) != 0) {
+            caml_failwith("OS CSPRNG unavailable");
+        }
+    }
+    CAMLreturn(res);
+}
+
+/* Custom block wrapping sqlite3* */
+#define Db_val(v) (*((sqlite3 **)Data_custom_val(v)))
+
+static void finalize_db(value v) {
+    sqlite3 *db = Db_val(v);
+    if (db != NULL) {
+        sqlite3_close_v2(db);
+        Db_val(v) = NULL;
+    }
+}
+
+static struct custom_operations db_ops = {
+    "lyn.sqlite3.db",
+    finalize_db,
+    custom_compare_default,
+    custom_hash_default,
+    custom_serialize_default,
+    custom_deserialize_default,
+    custom_compare_ext_default,
+    custom_fixed_length_default
+};
+
+CAMLprim value lyn_sqlite_open(value v_path) {
+    CAMLparam1(v_path);
+    CAMLlocal1(v_db);
+    const char *path = String_val(v_path);
+    sqlite3 *db = NULL;
+    int rc = sqlite3_open_v2(path, &db, SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_FULLMUTEX, NULL);
+    if (rc != SQLITE_OK) {
+        const char *msg = db ? sqlite3_errmsg(db) : "sqlite3_open_v2 failed";
+        char buf[512];
+        snprintf(buf, sizeof(buf), "SQLite open error: %s", msg);
+        if (db) sqlite3_close_v2(db);
+        caml_failwith(buf);
+    }
+    sqlite3_busy_timeout(db, 5000);
+    sqlite3_exec(db, "PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON;", NULL, NULL, NULL);
+    v_db = caml_alloc_custom(&db_ops, sizeof(sqlite3 *), 0, 1);
+    Db_val(v_db) = db;
+    CAMLreturn(v_db);
+}
+
+CAMLprim value lyn_sqlite_close(value v_db) {
+    CAMLparam1(v_db);
+    sqlite3 *db = Db_val(v_db);
+    if (db != NULL) {
+        sqlite3_close_v2(db);
+        Db_val(v_db) = NULL;
+    }
+    CAMLreturn(Val_unit);
+}
+
+/* Sql_value representation in OCaml:
+   type sql_val =
+     | Null              (Val_int 0)
+     | Int of int64      (Tag 0, 1 field: int64)
+     | Float of float    (Tag 1, 1 field: float)
+     | Text of string    (Tag 2, 1 field: string)
+     | Blob of string    (Tag 3, 1 field: string)
+*/
+static int bind_params(sqlite3_stmt *stmt, value v_params) {
+    mlsize_t n = Wosize_val(v_params);
+    /* a value too few would be NULL, and one too many would be lost: neither is what was meant */
+    if ((mlsize_t)sqlite3_bind_parameter_count(stmt) != n) return SQLITE_RANGE;
+    for (mlsize_t i = 0; i < n; i++) {
+        value p = Field(v_params, i);
+        int idx = (int)i + 1;
+        int rc = SQLITE_OK;
+        if (Is_long(p)) {
+            rc = sqlite3_bind_null(stmt, idx);
+        } else {
+            switch (Tag_val(p)) {
+                case 0: /* Int of int64 */
+                    rc = sqlite3_bind_int64(stmt, idx, Int64_val(Field(p, 0)));
+                    break;
+                case 1: /* Float of float */
+                    rc = sqlite3_bind_double(stmt, idx, Double_val(Field(p, 0)));
+                    break;
+                case 2: /* Text of string */ {
+                    value s = Field(p, 0);
+                    rc = sqlite3_bind_text(stmt, idx, String_val(s), (int)caml_string_length(s), SQLITE_TRANSIENT);
+                    break;
+                }
+                case 3: /* Blob of string */ {
+                    value s = Field(p, 0);
+                    rc = sqlite3_bind_blob(stmt, idx, String_val(s), (int)caml_string_length(s), SQLITE_TRANSIENT);
+                    break;
+                }
+                default:
+                    rc = sqlite3_bind_null(stmt, idx);
+                    break;
+            }
+        }
+        if (rc != SQLITE_OK) return rc;
+    }
+    return SQLITE_OK;
+}
+
+CAMLprim value lyn_sqlite_exec_batch(value v_db, value v_sql) {
+    CAMLparam2(v_db, v_sql);
+    sqlite3 *db = Db_val(v_db);
+    if (!db) caml_failwith("SQLite database is closed");
+    char *errmsg = NULL;
+    int rc = sqlite3_exec(db, String_val(v_sql), NULL, NULL, &errmsg);
+    if (rc != SQLITE_OK) {
+        char buf[512];
+        snprintf(buf, sizeof(buf), "SQLite exec error: %s", errmsg ? errmsg : sqlite3_errmsg(db));
+        if (errmsg) sqlite3_free(errmsg);
+        caml_failwith(buf);
+    }
+    CAMLreturn(Val_unit);
+}
+
+CAMLprim value lyn_sqlite_execute(value v_db, value v_sql, value v_params) {
+    CAMLparam3(v_db, v_sql, v_params);
+    sqlite3 *db = Db_val(v_db);
+    if (!db) caml_failwith("SQLite database is closed");
+    sqlite3_stmt *stmt = NULL;
+    const char *tail = NULL;
+    int rc = sqlite3_prepare_v2(db, String_val(v_sql), (int)caml_string_length(v_sql), &stmt, &tail);
+    if (rc != SQLITE_OK) {
+        char buf[512];
+        snprintf(buf, sizeof(buf), "SQLite prepare error: %s", sqlite3_errmsg(db));
+        caml_failwith(buf);
+    }
+    while (tail && (*tail == ' ' || *tail == '\n' || *tail == '\t' || *tail == '\r' || *tail == ';')) tail++;
+    if (stmt == NULL || (tail && *tail)) {
+        sqlite3_finalize(stmt);
+        caml_failwith("SQLite: one statement at a time here");
+    }
+    rc = bind_params(stmt, v_params);
+    if (rc != SQLITE_OK) {
+        sqlite3_finalize(stmt);
+        caml_failwith(rc == SQLITE_RANGE ? "SQLite: the number of values differs from the number of ? in the statement" : "SQLite bind error");
+    }
+    rc = sqlite3_step(stmt);
+    int changes = sqlite3_changes(db);
+    sqlite3_finalize(stmt);
+    if (rc != SQLITE_DONE && rc != SQLITE_ROW) {
+        char buf[512];
+        snprintf(buf, sizeof(buf), "SQLite step error: %s", sqlite3_errmsg(db));
+        caml_failwith(buf);
+    }
+    CAMLreturn(Val_int(changes));
+}
+
+CAMLprim value lyn_sqlite_last_insert_rowid(value v_db) {
+    CAMLparam1(v_db);
+    sqlite3 *db = Db_val(v_db);
+    if (!db) CAMLreturn(caml_copy_int64(0));
+    CAMLreturn(caml_copy_int64((int64_t)sqlite3_last_insert_rowid(db)));
+}
+
+/* Returns (col_names : string array) * (rows : sql_val array list) */
+CAMLprim value lyn_sqlite_query(value v_db, value v_sql, value v_params) {
+    CAMLparam3(v_db, v_sql, v_params);
+    CAMLlocal5(v_cols, v_rows, v_row, v_cell, v_cons);
+    CAMLlocal2(v_tmp, v_pair);
+
+    sqlite3 *db = Db_val(v_db);
+    if (!db) caml_failwith("SQLite database is closed");
+    sqlite3_stmt *stmt = NULL;
+    const char *tail = NULL;
+    int rc = sqlite3_prepare_v2(db, String_val(v_sql), (int)caml_string_length(v_sql), &stmt, &tail);
+    if (rc != SQLITE_OK) {
+        char buf[512];
+        snprintf(buf, sizeof(buf), "SQLite prepare error: %s", sqlite3_errmsg(db));
+        caml_failwith(buf);
+    }
+    while (tail && (*tail == ' ' || *tail == '\n' || *tail == '\t' || *tail == '\r' || *tail == ';')) tail++;
+    if (stmt == NULL || (tail && *tail)) {
+        sqlite3_finalize(stmt);
+        caml_failwith("SQLite: one statement at a time here");
+    }
+    rc = bind_params(stmt, v_params);
+    if (rc != SQLITE_OK) {
+        sqlite3_finalize(stmt);
+        caml_failwith(rc == SQLITE_RANGE ? "SQLite: the number of values differs from the number of ? in the statement" : "SQLite bind error");
+    }
+
+    int ncols = sqlite3_column_count(stmt);
+    v_cols = caml_alloc((mlsize_t)ncols, 0);
+    for (int i = 0; i < ncols; i++) {
+        const char *cname = sqlite3_column_name(stmt, i);
+        v_tmp = caml_copy_string(cname ? cname : "");
+        Store_field(v_cols, i, v_tmp);
+    }
+
+    v_rows = Val_emptylist;
+    while ((rc = sqlite3_step(stmt)) == SQLITE_ROW) {
+        v_row = caml_alloc((mlsize_t)ncols, 0);
+        for (int i = 0; i < ncols; i++) {
+            int ctype = sqlite3_column_type(stmt, i);
+            switch (ctype) {
+                case SQLITE_NULL:
+                    v_cell = Val_int(0);
+                    break;
+                case SQLITE_INTEGER:
+                    v_tmp = caml_copy_int64((int64_t)sqlite3_column_int64(stmt, i));
+                    v_cell = caml_alloc(1, 0);
+                    Store_field(v_cell, 0, v_tmp);
+                    break;
+                case SQLITE_FLOAT:
+                    v_tmp = caml_copy_double(sqlite3_column_double(stmt, i));
+                    v_cell = caml_alloc(1, 1);
+                    Store_field(v_cell, 0, v_tmp);
+                    break;
+                case SQLITE_TEXT: {
+                    const unsigned char *txt = sqlite3_column_text(stmt, i);
+                    int nbytes = sqlite3_column_bytes(stmt, i);
+                    v_tmp = caml_alloc_string((mlsize_t)nbytes);
+                    if (nbytes > 0 && txt) memcpy((char *)Bytes_val(v_tmp), txt, (size_t)nbytes);
+                    v_cell = caml_alloc(1, 2);
+                    Store_field(v_cell, 0, v_tmp);
+                    break;
+                }
+                case SQLITE_BLOB: {
+                    const void *blob = sqlite3_column_blob(stmt, i);
+                    int nbytes = sqlite3_column_bytes(stmt, i);
+                    v_tmp = caml_alloc_string((mlsize_t)nbytes);
+                    if (nbytes > 0 && blob) memcpy((char *)Bytes_val(v_tmp), blob, (size_t)nbytes);
+                    v_cell = caml_alloc(1, 3);
+                    Store_field(v_cell, 0, v_tmp);
+                    break;
+                }
+                default:
+                    v_cell = Val_int(0);
+                    break;
+            }
+            Store_field(v_row, i, v_cell);
+        }
+        v_cons = caml_alloc(2, 0);
+        Store_field(v_cons, 0, v_row);
+        Store_field(v_cons, 1, v_rows);
+        v_rows = v_cons;
+    }
+
+    sqlite3_finalize(stmt);
+    if (rc != SQLITE_DONE) {
+        char buf[512];
+        snprintf(buf, sizeof(buf), "SQLite query error: %s", sqlite3_errmsg(db));
+        caml_failwith(buf);
+    }
+
+    v_pair = caml_alloc(2, 0);
+    Store_field(v_pair, 0, v_cols);
+    Store_field(v_pair, 1, v_rows);
+    CAMLreturn(v_pair);
+}
+
+/* SHA-256 and PBKDF2: a password is hashed with 600,000 rounds, which has to be fast and not stop other threads */
+static const uint32_t K256[64] = {
+    0x428a2f98,0x71374491,0xb5c0fbcf,0xe9b5dba5,0x3956c25b,0x59f111f1,0x923f82a4,0xab1c5ed5,0xd807aa98,0x12835b01,0x243185be,0x550c7dc3,0x72be5d74,0x80deb1fe,0x9bdc06a7,0xc19bf174,
+    0xe49b69c1,0xefbe4786,0x0fc19dc6,0x240ca1cc,0x2de92c6f,0x4a7484aa,0x5cb0a9dc,0x76f988da,0x983e5152,0xa831c66d,0xb00327c8,0xbf597fc7,0xc6e00bf3,0xd5a79147,0x06ca6351,0x14292967,
+    0x27b70a85,0x2e1b2138,0x4d2c6dfc,0x53380d13,0x650a7354,0x766a0abb,0x81c2c92e,0x92722c85,0xa2bfe8a1,0xa81a664b,0xc24b8b70,0xc76c51a3,0xd192e819,0xd6990624,0xf40e3585,0x106aa070,
+    0x19a4c116,0x1e376c08,0x2748774c,0x34b0bcb5,0x391c0cb3,0x4ed8aa4a,0x5b9cca4f,0x682e6ff3,0x748f82ee,0x78a5636f,0x84c87814,0x8cc70208,0x90befffa,0xa4506ceb,0xbef9a3f7,0xc67178f2 };
+
+#define ROR(x, n) (((x) >> (n)) | ((x) << (32 - (n))))
+
+static void sha_block(uint32_t h[8], const unsigned char *p) {
+    uint32_t w[64], a[8];
+    for (int i = 0; i < 16; i++) w[i] = ((uint32_t)p[4*i] << 24) | ((uint32_t)p[4*i+1] << 16) | ((uint32_t)p[4*i+2] << 8) | p[4*i+3];
+    for (int i = 16; i < 64; i++) {
+        uint32_t s0 = ROR(w[i-15], 7) ^ ROR(w[i-15], 18) ^ (w[i-15] >> 3), s1 = ROR(w[i-2], 17) ^ ROR(w[i-2], 19) ^ (w[i-2] >> 10);
+        w[i] = w[i-16] + s0 + w[i-7] + s1;
+    }
+    memcpy(a, h, 32);
+    for (int i = 0; i < 64; i++) {
+        uint32_t t1 = a[7] + (ROR(a[4], 6) ^ ROR(a[4], 11) ^ ROR(a[4], 25)) + ((a[4] & a[5]) ^ (~a[4] & a[6])) + K256[i] + w[i];
+        uint32_t t2 = (ROR(a[0], 2) ^ ROR(a[0], 13) ^ ROR(a[0], 22)) + ((a[0] & a[1]) ^ (a[0] & a[2]) ^ (a[1] & a[2]));
+        a[7] = a[6]; a[6] = a[5]; a[5] = a[4]; a[4] = a[3] + t1; a[3] = a[2]; a[2] = a[1]; a[1] = a[0]; a[0] = t1 + t2;
+    }
+    for (int i = 0; i < 8; i++) h[i] += a[i];
+}
+
+static const uint32_t H0[8] = { 0x6a09e667,0xbb67ae85,0x3c6ef372,0xa54ff53a,0x510e527f,0x9b05688c,0x1f83d9ab,0x5be0cd19 };
+
+/* Hashes n bytes after `before` bytes already taken into h */
+static void sha_finish(uint32_t h[8], const unsigned char *p, size_t n, size_t before, unsigned char out[32]) {
+    unsigned char last[128];
+    size_t whole = n / 64, rest = n % 64, size = rest < 56 ? 64 : 128;
+    uint64_t bits = (uint64_t)(n + before) * 8;
+    for (size_t i = 0; i < whole; i++) sha_block(h, p + 64 * i);
+    memset(last, 0, sizeof last);
+    memcpy(last, p + 64 * whole, rest);
+    last[rest] = 0x80;
+    for (int i = 0; i < 8; i++) last[size - 1 - i] = (unsigned char)(bits >> (8 * i));
+    for (size_t i = 0; i < size; i += 64) sha_block(h, last + i);
+    for (int i = 0; i < 8; i++) { out[4*i] = h[i] >> 24; out[4*i+1] = h[i] >> 16; out[4*i+2] = h[i] >> 8; out[4*i+3] = h[i]; }
+}
+
+CAMLprim value lyn_sha256(value v) {
+    CAMLparam1(v);
+    CAMLlocal1(res);
+    uint32_t h[8];
+    unsigned char out[32];
+    memcpy(h, H0, 32);
+    sha_finish(h, (const unsigned char *)String_val(v), caml_string_length(v), 0, out);
+    res = caml_alloc_string(32);
+    memcpy(Bytes_val(res), out, 32);
+    CAMLreturn(res);
+}
+
+static void hmac_key(const unsigned char *key, size_t n, uint32_t in[8], uint32_t out[8]) {
+    unsigned char k[64], pad[64], d[32];
+    memset(k, 0, 64);
+    if (n > 64) { uint32_t h[8]; memcpy(h, H0, 32); sha_finish(h, key, n, 0, d); memcpy(k, d, 32); } else memcpy(k, key, n);
+    memcpy(in, H0, 32); memcpy(out, H0, 32);
+    for (int i = 0; i < 64; i++) pad[i] = k[i] ^ 0x36;
+    sha_block(in, pad);
+    for (int i = 0; i < 64; i++) pad[i] = k[i] ^ 0x5c;
+    sha_block(out, pad);
+}
+
+static void hmac(const uint32_t in[8], const uint32_t out[8], const unsigned char *m, size_t n, unsigned char r[32]) {
+    uint32_t h[8];
+    unsigned char d[32];
+    memcpy(h, in, 32); sha_finish(h, m, n, 64, d);
+    memcpy(h, out, 32); sha_finish(h, d, 32, 64, r);
+}
+
+CAMLprim value lyn_pbkdf2(value v_pass, value v_salt, value v_rounds, value v_len) {
+    CAMLparam4(v_pass, v_salt, v_rounds, v_len);
+    CAMLlocal1(res);
+    uint32_t in[8], out[8];
+    size_t len = Long_val(v_len), salt = caml_string_length(v_salt);
+    long rounds = Long_val(v_rounds);
+    if (len < 1 || len > 64 || salt > 256 || rounds < 1) caml_invalid_argument("pbkdf2");
+    unsigned char first[260], u[32], t[32], r[64];
+    hmac_key((const unsigned char *)String_val(v_pass), caml_string_length(v_pass), in, out);
+    memcpy(first, String_val(v_salt), salt);
+    caml_enter_blocking_section();
+    for (size_t b = 0; b * 32 < len; b++) {
+        first[salt] = first[salt + 1] = first[salt + 2] = 0; first[salt + 3] = (unsigned char)(b + 1);
+        hmac(in, out, first, salt + 4, u);
+        memcpy(t, u, 32);
+        for (long i = 1; i < rounds; i++) { hmac(in, out, u, 32, u); for (int j = 0; j < 32; j++) t[j] ^= u[j]; }
+        memcpy(r + 32 * b, t, 32);
+    }
+    caml_leave_blocking_section();
+    res = caml_alloc_string(len);
+    memcpy(Bytes_val(res), r, len);
+    CAMLreturn(res);
+}

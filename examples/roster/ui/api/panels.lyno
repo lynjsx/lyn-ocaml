@@ -1,0 +1,10 @@
+(* Panels of /_lyn/admin *)
+[@admin group="ShiftGrid", title="This week", order=1] [@permission "admin.see"]
+let numbers () =
+  let w = Roster.load ~drafts:true "" in
+  Admin.stats [ ("Assigned shifts", string_of_int (List.length w.shifts - Roster.count w.shifts "open")); ("Open shifts", string_of_int (Roster.count w.shifts "open")); ("Hours", Roster.show (Roster.total (fun (p : Roster.worker) -> p.hours) w.workers)); ("Understaffed days", string_of_int (Roster.short_days w)) ]
+
+[@admin group="ShiftGrid", title="Staff", order=2] [@permission "admin.see"]
+let staff () =
+  Admin.table [ "Name"; "Department"; "Role"; "Job" ]
+    (Sql.all "SELECT e.*, d.code FROM employees e JOIN departments d ON d.id = e.department ORDER BY e.id" [] (fun r -> [ Sql.text r "name"; Sql.text r "code"; Sql.text r "role"; Sql.text r "title" ]))

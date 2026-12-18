@@ -1,0 +1,39 @@
+(* Small parts that many pages use *)
+let Top ~title ~text ~children () =
+  <header class="topbar"><div><h1>{title}</h1><div class="topbar-sub">{text}</div></div><div class="topbar-actions">{children}</div></header>
+
+(* What came out of the last thing somebody did *)
+let Notice ~good ~bad () =
+  <>
+    {if good <> "" then <div class="alert alert-success" role="status">{good}</div>}
+    {if bad <> "" then <div class="alert alert-danger" role="alert">{bad}</div>}
+  </>
+
+let Stat ~label ~value ~note () =
+  <div class="stat-card"><span class="stat-label">{label}</span><span class="stat-value">{value}</span><span class="stat-note">{note}</span></div>
+
+let Field ~label ?(full = false) ~children () =
+  <label class={classes [ ("field", true); ("full", full) ]}><span>{label}</span>{children}</label>
+
+let Entries ~(entries : Books.entry list) () =
+  if entries = [] then <div class="empty-state">Nothing happened yet.</div>
+  else
+    <div class="table-wrap"><table>
+      <thead><tr><th>Date</th><th>Ref</th><th>Account</th><th>Type</th><th>Note</th><th class="num">Amount</th><th class="num">Balance</th></tr></thead>
+      <tbody>
+        {List.map (fun (e : Books.entry) ->
+          <tr key={string_of_int e.id}><td class="mono">{e.day}</td><td class="mono">{e.reference}</td><td>{Books.label e.account}</td><td><span class="badge">{e.kind}</span></td><td>{e.note}</td><td class="num">{Money.show e.amount}</td><td class="num">{Money.show e.balance}</td></tr>) entries}
+      </tbody>
+    </table></div>
+
+let people_options (people : (int * string) list) = List.map (fun (id, name) -> <option value={string_of_int id}>{name}</option>) people
+
+let state_class = function
+  | "active" | "passed" | "completed" | "accepted" | "liquidated" | "paid" -> "badge badge-success"
+  | "rejected" | "declined" | "cancelled" -> "badge badge-danger"
+  | "pending" | "makers" | "review" | "board" | "requested" | "loan" -> "badge badge-warning"
+  | _ -> "badge badge-info"
+
+let order_words = function "loan" -> "Waits for the loan" | "pending" -> "To hand over" | "ready" -> "Ready for release" | "completed" -> "Completed" | "cancelled" -> "Cancelled" | s -> s
+let payment_words = function "savings" -> "Regular Savings" | "cash" -> "Cash" | "loan" -> "Appliance Loan" | s -> s
+let categories = [ "Groceries"; "Appliances"; "Tech & Work"; "Home & Living" ]

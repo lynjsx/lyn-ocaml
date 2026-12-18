@@ -1,0 +1,85 @@
+open Ui.Actions
+open Ui.Components.Parts
+
+let account_options () = List.map (fun (id, name) -> <option value={id}>{name}</option>) Books.accounts
+
+[@route "GET", "/savings"] [@permission "member.use"]
+let Savings () =
+  let data = live "coop" (Deposits.load_savings ()) in
+  let who = state 0 in
+  let into = state "savings" in
+  let sum = state "1000" in
+  let note = state "" in
+  let from = state "savings" in
+  let out = state "500" in
+  let reason = state "" in
+  let source = state "savings" in
+  let target = state "capital" in
+  let moved = state "1000" in
+  let savings_rate = state "2.5" in
+  let capital_rate = state "4.5" in
+  let good = state "" in
+  let bad = state "" in
+  let me = (!data).me in
+  let start e = Event.prevent e; good := ""; bad := "" in
+  let finish text = data := Deposits.load_savings (); good := text in
+  let deposit e = start e; try Deposits.deposit !who !into (Money.read !sum) !note; note := ""; finish "The deposit is recorded." with Refused why -> bad := why in
+  let withdraw e = start e; try Deposits.withdraw !from (Money.read !out) !reason; reason := ""; finish "The withdrawal is recorded." with Refused why -> bad := why in
+  let transfer e = start e; try Deposits.transfer !source !target (Money.read !moved); finish "The transfer is done." with Refused why -> bad := why in
+  let dividends e =
+    start e;
+    try
+      let total = Deposits.post_dividends (Money.number !savings_rate) (Money.number !capital_rate) in
+      finish ("Posted " ^ Money.show total ^ " of interest and dividends.")
+    with Refused why -> bad := why
+  in
+  Page.title "Savings - BayaniCoop";
+  <>
+    <Top title="Savings & Share Capital (CBU)" text="Deposits, withdrawals, transfers, and the annual dividend">
+      <span class="badge badge-primary">CBU: {Money.show me.capital}</span><span class="badge badge-success">Regular: {Money.show me.savings}</span><span class="badge badge-info">TD: {Money.show me.deposit}</span>
+    </Top>
+    <main class="content">
+      <Notice good={!good} bad={!bad} />
+      <div class="grid grid-3">
+        <div class="card">
+          <div class="card-header"><h2 class="card-title">Deposit Funds</h2></div>
+          <form class="form-grid" name="deposit" onSubmit={deposit}>
+            {if allowed "savings.post" then
+              <label class="field full"><span>Member Account</span><select name="who" value={string_of_int !who} onChange={fun e -> who := Money.id (Event.value e)}><option value="0">My Own Account ({me.name})</option>{people_options (!data).people}</select></label>}
+            <label class="field full"><span>Account</span><select name="account" value={into} onChange={fun e -> into := Event.value e}>{account_options ()}</select></label>
+            <label class="field full"><span>Amount (₱)</span><input name="amount" type="number" min="100" step="any" value={sum} onInput={fun e -> sum := Event.value e} required /></label>
+            <label class="field full"><span>Note</span><input name="note" value={note} onInput={fun e -> note := Event.value e} placeholder="Payroll / cash deposit" /></label>
+            <div class="field full"><button class="btn btn-primary" type="submit">Post Deposit</button></div>
+          </form>
+        </div>
+        <div class="card">
+          <div class="card-header"><h2 class="card-title">Withdraw Funds</h2></div>
+          <form class="form-grid" name="withdraw" onSubmit={withdraw}>
+            <label class="field full"><span>From Account</span><select name="from" value={from} onChange={fun e -> from := Event.value e}>{account_options ()}</select></label>
+            <label class="field full"><span>Amount (₱)</span><input name="out" type="number" min="100" step="any" value={out} onInput={fun e -> out := Event.value e} required /></label>
+            <label class="field full"><span>Reason</span><input name="reason" value={reason} onInput={fun e -> reason := Event.value e} placeholder="Counter withdrawal" /></label>
+            <div class="field full"><button class="btn" type="submit">Withdraw</button></div>
+          </form>
+        </div>
+        <div class="card">
+          <div class="card-header"><h2 class="card-title">Internal Transfer</h2></div>
+          <form class="form-grid" name="transfer" onSubmit={transfer}>
+            <label class="field full"><span>From</span><select name="source" value={source} onChange={fun e -> source := Event.value e}>{account_options ()}</select></label>
+            <label class="field full"><span>To</span><select name="target" value={target} onChange={fun e -> target := Event.value e}>{account_options ()}</select></label>
+            <label class="field full"><span>Amount (₱)</span><input name="moved" type="number" min="100" step="any" value={moved} onInput={fun e -> moved := Event.value e} required /></label>
+            <div class="field full"><button class="btn btn-primary" type="submit">Transfer Now</button></div>
+          </form>
+        </div>
+      </div>
+      {if allowed "savings.post" then
+        <div class="card">
+          <div class="card-header"><div><h2 class="card-title">Post Dividends &amp; Savings Interest</h2><div class="card-sub">{if (!data).posted then "This year's are posted: the next are for next year." else "Once a year, for every active member"}</div></div></div>
+          <form class="form-grid" name="dividends" onSubmit={dividends}>
+            <label class="field"><span>Savings Interest (%)</span><input name="savings_rate" type="number" step="0.1" value={savings_rate} onInput={fun e -> savings_rate := Event.value e} /></label>
+            <label class="field"><span>Share Capital Dividend (%)</span><input name="capital_rate" type="number" step="0.1" value={capital_rate} onInput={fun e -> capital_rate := Event.value e} /></label>
+            <div class="field full"><button class="btn btn-primary" type="submit" disabled={(!data).posted}>Distribute Interest &amp; Dividends</button></div>
+          </form>
+        </div>}
+      <div class="card"><div class="card-header"><h2 class="card-title">Recent Savings Ledger</h2></div><Entries entries={(!data).entries} /></div>
+    </main>
+  </>

@@ -1,0 +1,22 @@
+(* For other programs. The first three need no account: they give nothing that is about somebody. *)
+open Ui.Actions
+
+[@endpoint "GET", "/api/v1/health"] [@public]
+let health () = Response.json (Json.Obj [ ("service", Str "bayanicoop") ])
+
+[@endpoint "GET", "/api/v1/products"] [@public] [@rate_limit 60, 60]
+let products () = Response.json (Json.Arr (List.map (fun (p : Mart.product) -> Json.Obj [ ("sku", Str p.sku); ("name", Str p.name); ("price", Json.int p.price); ("stock", Json.int p.stock) ]) (Mart.products ())))
+
+[@endpoint "GET", "/api/v1/loan-quote"] [@public] [@rate_limit 60, 60]
+let loan_quote ?(terms = 1) ?(principal = 2000000) ?(months = 12) () =
+  let t = Lending.find terms in
+  Lending.check t principal months;
+  let q = Lending.quote t principal months in
+  Response.json (Json.Obj [ ("monthly", Json.int q.monthly); ("interest", Json.int q.interest); ("fee", Json.int q.fee); ("total", Json.int q.total) ])
+
+(* One's own ledger *)
+[@endpoint "GET", "/export/ledger.csv"] [@permission "member.use"]
+let ledger () =
+  let pesos c = (if c < 0 then "-" else "") ^ Printf.sprintf "%d.%02d" (abs c / 100) (abs c mod 100) in
+  Response.csv ~name:"bayanicoop-ledger.csv"
+    ([ "Date"; "Reference"; "Account"; "Type"; "Amount"; "Balance"; "Note" ] :: List.map (fun (e : Books.entry) -> [ e.day; e.reference; Books.label e.account; e.kind; pesos e.amount; pesos e.balance; e.note ]) (Books.entries ~limit:10000 (Accounts.my_id ())))

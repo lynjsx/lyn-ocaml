@@ -1,0 +1,49 @@
+(* What runs in the background: filling open shifts, and the file for payroll *)
+type job = { id : int; label : string; status : string; percent : int; note : string; file : bool }
+
+let job r = { id = Sql.int r "id"; label = Sql.text r "label"; status = Sql.text r "status"; percent = Sql.int r "progress"; note = (if Sql.text r "error" <> "" then "It didn't work. It may be tried again." else Sql.text r "note"); file = Sql.text r "key" <> "" }
+
+(* Only the jobs of who is asking *)
+let mine () = ignore (Queue.recent 1); Sql.all "SELECT j.*, q.status, q.progress, q.note, q.error FROM jobs j JOIN lyn_jobs q ON q.id = j.id WHERE j.employee = ? ORDER BY j.id DESC LIMIT 8" [ `Int (Accounts.my_id ()) ] job
+
+[@server] [@auth]
+let job_progress id = match List.find_opt (fun j -> j.id = id) (mine ()) with Some j -> j | None -> Page.not_found ()
+
+let started label id = ignore (Sql.insert "INSERT INTO jobs (id, employee, label) VALUES (?, ?, ?)" [ `Int id; `Int (Accounts.my_id ()); `Text label ]); id
+
+[@job]
+let fill monday actor =
+  let opened = List.filter (fun (s : Roster.shift) -> s.status = "open") (Roster.shifts ~drafts:true monday) in
+  let filled = ref 0 in
+  List.iteri (fun i (s : Roster.shift) ->
+      Queue.progress (10 + (80 * i / max 1 (List.length opened))) ("Looking for somebody on " ^ s.day);
+      let people = Sql.all "SELECT id FROM employees WHERE active AND department = ? ORDER BY id" [ `Int s.department ] (fun r -> Sql.int r "id") in
+      let judge employee = Roster.judge ~employee ~day:s.day ~first:s.first ~last:s.last ~pause:s.pause ~except:s.id in
+      (* somebody without any objection first, then somebody the rules allow *)
+      let fine = List.filter (fun p -> (judge p).no = []) people in
+      match List.find_opt (fun p -> (judge p).careful = []) fine, fine with
+      | Some p, _ | None, p :: _ -> incr filled; ignore (Sql.run "UPDATE shifts SET employee = ?, status = 'draft' WHERE id = ?" [ `Int p; `Int s.id ])
+      | None, [] -> ()) opened;
+  let text = Printf.sprintf "Filled %d of %d open shifts" !filled (List.length opened) in
+  Queue.progress 100 text;
+  Db.log actor text;
+  Live.send "roster"
+
+[@job]
+let payroll monday actor =
+  Queue.progress 40 "Working out the wages";
+  let w = Roster.load ~drafts:true monday in
+  let rows = List.map2 (fun (p : Roster.worker) (c : Payroll.cost) -> [ p.name; p.code; p.job; Printf.sprintf "%.2f" c.rate; Printf.sprintf "%.1f" (p.hours -. p.over); Printf.sprintf "%.1f" p.over; Printf.sprintf "%.2f" c.pay ]) w.workers (Payroll.of_week w) in
+  let id = Queue.current () in
+  let key = Printf.sprintf "payroll/%d.csv" id in
+  Storage.put key (Response.csv ~name:"payroll.csv" ([ "Employee"; "Department"; "Job"; "Rate"; "Regular hours"; "Overtime"; "Pay" ] :: rows)).body;
+  ignore (Sql.run "UPDATE jobs SET key = ? WHERE id = ?" [ `Text key; `Int id ]);
+  Queue.progress 100 (Printf.sprintf "%d employees are in the file" (List.length rows));
+  Db.log actor ("Exported the payroll of the week of " ^ monday);
+  Live.send "roster"
+
+[@server] [@permission "roster.edit"]
+let start_fill week = Sql.transaction (fun () -> started "Fill open shifts" (Queue.push (fill_job (Dates.week week) (Accounts.my_name ()))))
+
+[@server] [@permission "payroll.export"]
+let start_payroll week = Sql.transaction (fun () -> started "Payroll as CSV" (Queue.push (payroll_job (Dates.week week) (Accounts.my_name ()))))

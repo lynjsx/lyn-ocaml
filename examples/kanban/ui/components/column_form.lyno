@@ -1,0 +1,36 @@
+open Ui.Actions
+
+(* A new column (id 0), or the name, colour and limit of one *)
+let ColumnForm ~(project : int) ~(id : int) ~(named : string) ~(tint : string) ~(limit : int) ~(onClose : unit -> unit) ~(onChange : string -> unit) () =
+  let name = state named in
+  let color = state tint in
+  let most = state limit in
+  let error = state "" in
+  let save e =
+    Event.prevent e;
+    try
+      Tasks.save_column ~project ~id ~name:!name ~color:!color ~most:!most;
+      onChange (if id = 0 then "Added the column" else "Changed the column");
+      onClose ()
+    with Refused why -> error := why
+  in
+  <div class="modal-backdrop" onClick={fun _ -> onClose ()}>
+    <div class="modal-card" role="dialog" aria-modal="true" aria-label="Column" onClick={fun e -> Event.stop e}>
+      <div class="modal-head">
+        <h2>{if id = 0 then "Add Board Column" else "Edit Column"}</h2>
+        <button type="button" class="icon-btn" aria-label="Close" onClick={fun _ -> onClose ()}>×</button>
+      </div>
+      <form class="stack" onSubmit={save}>
+        <label class="field"><span>Column Name</span><input name="name" type="text" value={name} onInput={fun e -> name := Event.value e} placeholder="QA Testing" required /></label>
+        <div class="form-grid-2">
+          <label class="field"><span>Accent Color</span><input name="color" type="color" value={color} onInput={fun e -> color := Event.value e} /></label>
+          <label class="field"><span>WIP Limit (0 = unlimited)</span><input name="most" type="number" min="0" max="50" value={most} onInput={fun e -> most := Option.value ~default:0 (int_of_string_opt (Event.value e))} /></label>
+        </div>
+        {if !error <> "" then <div class="alert alert-danger">{error}</div>}
+        <div class="row-between">
+          <button type="button" class="btn btn-ghost" onClick={fun _ -> onClose ()}>Cancel</button>
+          <button type="submit" class="btn btn-primary">{if id = 0 then "Create Column" else "Save Column"}</button>
+        </div>
+      </form>
+    </div>
+  </div>

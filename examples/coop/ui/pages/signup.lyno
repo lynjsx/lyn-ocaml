@@ -1,0 +1,36 @@
+open Ui.Actions
+
+[@route "GET", "/signup"]
+let Signup () =
+  let name = state "" in
+  let email = state "" in
+  let phone = state "" in
+  let department = state "" in
+  let address = state "" in
+  let pledge = state "5000" in
+  let password = state "" in
+  let error = state "" in
+  let submit e =
+    Event.prevent e;
+    error := "";
+    try
+      Account.sign_up ~name:!name ~email:!email ~phone:!phone ~department:!department ~address:!address ~pledge:(Money.read !pledge) ~password:!password;
+      Browser.load "/pending"
+    with Refused why -> error := why
+  in
+  Page.title "Membership - BayaniCoop";
+  <div class="auth-page"><div class="auth-card">
+    <div class="brand auth-brand"><div class="brand-mark">BC</div><div><div class="brand-title">New Member Signup</div><div class="brand-sub">Your application goes to the staff and the board</div></div></div>
+    {if !error <> "" then <div class="alert alert-danger" role="alert">{error}</div>}
+    <form class="form-grid" onSubmit={submit}>
+      <label class="field"><span>Full Name</span><input name="name" required placeholder="Juan Dela Cruz" value={name} onInput={fun e -> name := Event.value e} /></label>
+      <label class="field"><span>Email</span><input name="email" type="email" required placeholder="juan@coop.example" value={email} onInput={fun e -> email := Event.value e} /></label>
+      <label class="field"><span>Mobile Number</span><input name="phone" placeholder="0917-123-4567" value={phone} onInput={fun e -> phone := Event.value e} /></label>
+      <label class="field"><span>Department / Group</span><input name="department" placeholder="Logistics / Engineering" value={department} onInput={fun e -> department := Event.value e} /></label>
+      <label class="field full"><span>Residential Address</span><input name="address" placeholder="Street, Barangay, City" value={address} onInput={fun e -> address := Event.value e} /></label>
+      <label class="field"><span>Share Capital Pledge (₱)</span><input name="pledge" type="number" min="500" step="500" required value={pledge} onInput={fun e -> pledge := Event.value e} /></label>
+      <label class="field"><span>Password (8 characters or more)</span><input name="password" type="password" required minlength="8" value={password} onInput={fun e -> password := Event.value e} /></label>
+      <div class="field full"><button class="btn btn-primary" type="submit">Submit Membership Application</button></div>
+    </form>
+    <p class="auth-link">Already registered? <a href="/login">Sign In</a></p>
+  </div></div>

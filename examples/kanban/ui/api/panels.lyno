@@ -1,0 +1,21 @@
+(* Panels of /_lyn/admin *)
+[@admin group="SprintFlow", title="Numbers", order=1] [@permission "admin.see"]
+let numbers () =
+  Admin.stats (List.concat_map (fun (p : Board.project) -> let b = Board.load p.code in
+      [ (p.name ^ ": tasks", string_of_int (List.length b.tasks)); (p.name ^ ": done", string_of_int (List.length (Board.finished b))); (p.name ^ ": columns over their limit", string_of_int (Board.too_full b)) ]) (Board.projects ()))
+
+[@admin group="SprintFlow", title="Tasks", order=2] [@permission "admin.see"]
+let tasks ?(search = "") () =
+  Admin.table [ "Code"; "Title"; "Priority"; "Points" ]
+    (Sql.all "SELECT * FROM tasks WHERE title LIKE ? ESCAPE '\\' ORDER BY id LIMIT 100" [ `Text ("%" ^ String.concat "" (List.map (fun c -> if c = '%' || c = '_' || c = '\\' then Printf.sprintf "\\%c" c else String.make 1 c) (List.of_seq (String.to_seq search))) ^ "%") ]
+       (fun r -> [ Sql.text r "code"; Sql.text r "title"; Sql.text r "priority"; string_of_int (Sql.int r "points") ]))
+
+[@admin group="SprintFlow", title="Add a task", kind="action", order=3] [@permission "admin.edit"]
+let add ~title ~project ?(points = 3) () =
+  let p = Board.project_of project in
+  let title = Ui.Actions.Tasks.title_of title in
+  Validate.need [ ("Points", Validate.between 0 40 points) ];
+  let col = (List.hd (Board.columns_of p.id)).id in
+  let id = Ui.Actions.Tasks.add ~project:p.id ~col ~sprint:0 ~priority:"medium" ~points title in
+  Ui.Actions.Tasks.changed ("Created " ^ (Board.find id).code);
+  Admin.done_ ("Made " ^ (Board.find id).code)

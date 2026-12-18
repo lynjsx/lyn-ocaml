@@ -1,0 +1,21 @@
+[@server] [@permission "tasks.view"]
+let check_task_size points =
+  if points < 1 || points > 100 then refuse "Between 1 and 100 points";
+  if points >= 8 then "Split this task" else "Fits in one sprint"
+
+(* Asks the server, and shows its answer: the `if` follows the state in the browser *)
+let SizeCheck () =
+  let points = state 1 in
+  let answer = state "" in
+  if !answer <> "" then
+    <div class="panel"><div class="row-gap">
+      <strong>{answer}</strong>
+      <button type="button" class="btn btn-sm" onClick={fun _ -> answer := ""}>Change</button>
+    </div></div>
+  else
+    <div class="panel"><div class="row-gap">
+      <span><strong>Task size:</strong> {points} points</span>
+      <button type="button" class="btn btn-sm" disabled={!points <= 1} onClick={fun _ -> decr points}>Less</button>
+      <button type="button" class="btn btn-sm" onClick={fun _ -> incr points}>More</button>
+      <button type="button" class="btn btn-sm btn-primary" onClick={fun _ -> answer := check_task_size !points}>Check the size</button>
+    </div></div>

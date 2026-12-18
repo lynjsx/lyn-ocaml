@@ -1,0 +1,64 @@
+open Ui.Actions
+open Ui.Components.Parts
+open Ui.Components.Decide
+
+[@route "GET", "/board"] [@permission "board.view"]
+let Board () =
+  let data = live "coop" (Council.load_board ()) in
+  let title = state "" in
+  let category = state "Governance" in
+  let summary = state "" in
+  let good = state "" in
+  let bad = state "" in
+  let start () = good := ""; bad := "" in
+  let finish text = data := Council.load_board (); good := text in
+  let vote id yes = start (); try Council.vote id yes; finish "Your vote is recorded." with Refused why -> bad := why in
+  let vote_loan id yes = start (); try Credit.vote_loan id yes; finish "Your vote is recorded." with Refused why -> bad := why in
+  let propose e = Event.prevent e; start (); try Council.propose ~title:!title ~category:!category ~summary:!summary; title := ""; summary := ""; finish "The motion is filed, with your vote for it." with Refused why -> bad := why in
+  let director = allowed "board.vote" in
+  let my_id = Accounts.my_id () in
+  let d = !data in
+  Page.title "Board - BayaniCoop";
+  <>
+    <Top title="Board of Directors Governance" text="Votes on motions and large loans">
+      <span class="badge badge-primary">Assets: {Money.show d.sheet.assets}</span><span class="badge badge-success">Net Surplus: {Money.show d.sheet.surplus}</span>
+    </Top>
+    <main class="content">
+      <Notice good={!good} bad={!bad} />
+      <div class="grid grid-3">{List.map (fun (p : Council.director) -> <div key={string_of_int p.id} class="stat-card"><span class="stat-label">{p.title}</span><span class="stat-value stat-name">{p.name}</span><span class="stat-note">{p.code}</span></div>) d.directors}</div>
+      <div class="card" data-queue="resolutions">
+        <div class="card-header"><h2 class="card-title">Board Resolutions ({List.length d.resolutions})</h2></div>
+        <div class="table-wrap"><table>
+          <thead><tr><th>Code</th><th>Resolution</th><th>Proposed By</th><th>Status</th><th>Votes</th><th>Action</th></tr></thead>
+          <tbody>
+            {List.map (fun (r : Council.resolution) ->
+              <tr key={string_of_int r.id}><td class="mono">{r.code}</td><td><strong>{r.title}</strong><div class="card-sub">{r.summary}</div></td><td>{r.proposer}</td><td><span class={state_class r.status}>{r.status}</span></td><td>{r.votes} cast</td>
+                <td>{if r.status <> "open" || not director then <span class="muted">—</span> else if r.voted then <span class="muted">You voted</span> else <Decide yes="Approve" onAnswer={fun yes -> vote r.id yes} />}</td></tr>) d.resolutions}
+          </tbody>
+        </table></div>
+      </div>
+      <div class="grid grid-2">
+        <div class="card" data-queue="loans">
+          <div class="card-header"><h2 class="card-title">Board-Level Loan Votes ({List.length d.loans})</h2></div>
+          <div class="table-wrap"><table>
+            <thead><tr><th>Loan #</th><th>Borrower</th><th class="num">Principal</th><th>Status</th><th>Vote</th></tr></thead>
+            <tbody>
+              {List.map (fun (l : Credit.loan) ->
+                <tr key={string_of_int l.id}><td class="mono">{l.code}</td><td>{l.borrower}</td><td class="num">{Money.show l.principal}</td><td><span class={state_class l.status}>{Lending.words l.status}</span></td>
+                  <td>{if director && l.status = "board" && not l.voted && l.who <> my_id then <Decide yes="Approve" onAnswer={fun yes -> vote_loan l.id yes} /> else <span class="muted">{l.votes} votes</span>}</td></tr>) d.loans}
+            </tbody>
+          </table></div>
+        </div>
+        {if director then
+          <div class="card">
+            <div class="card-header"><h2 class="card-title">File New Board Resolution</h2></div>
+            <form class="form-grid" name="motion" onSubmit={propose}>
+              <label class="field full"><span>Resolution Title</span><input name="title" value={title} onInput={fun e -> title := Event.value e} placeholder="Approve the wellness program" required /></label>
+              <label class="field full"><span>Category</span><input name="category" value={category} onInput={fun e -> category := Event.value e} required /></label>
+              <label class="field full"><span>Motion Summary</span><textarea name="summary" rows="3" value={summary} onInput={fun e -> summary := Event.value e} required></textarea></label>
+              <div class="field full"><button type="submit" class="btn btn-primary">File Motion</button></div>
+            </form>
+          </div>}
+      </div>
+    </main>
+  </>

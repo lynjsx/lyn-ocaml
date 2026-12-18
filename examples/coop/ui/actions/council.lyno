@@ -1,0 +1,32 @@
+(* The board: motions and votes *)
+type resolution = { id : int; code : string; title : string; category : string; summary : string; proposer : string; status : string; votes : int; voted : bool }
+type director = { id : int; name : string; title : string; code : string }
+type board = { directors : director list; resolutions : resolution list; loans : Credit.loan list; sheet : Books.sheet }
+
+let code id = Printf.sprintf "RES-%02d" id
+
+let resolutions where =
+  Sql.all ("SELECT r.*, (SELECT count(*) FROM votes v WHERE v.subject = 'resolution' AND v.subject_id = r.id) AS votes, EXISTS (SELECT 1 FROM votes v WHERE v.subject = 'resolution' AND v.subject_id = r.id AND v.member = ?) AS voted FROM resolutions r WHERE " ^ where ^ " ORDER BY r.id DESC") [ `Int (Accounts.my_id ()) ] (fun r ->
+      { id = Sql.int r "id"; code = code (Sql.int r "id"); title = Sql.text r "title"; category = Sql.text r "category"; summary = Sql.text r "summary"; proposer = Sql.text r "proposer"; status = Sql.text r "status"; votes = Sql.int r "votes"; voted = Sql.bool r "voted" })
+
+[@server] [@permission "board.view"]
+let load_board () =
+  { directors = Sql.all "SELECT * FROM members WHERE role = 'director' AND NOT gone ORDER BY id" [] (fun r -> { id = Sql.int r "id"; name = Sql.text r "name"; title = Sql.text r "title"; code = Sql.text r "code" });
+    resolutions = resolutions "1"; loans = Credit.loans "EXISTS (SELECT 1 FROM votes v WHERE v.subject = 'loan' AND v.subject_id = l.id) OR l.status = 'board'" []; sheet = Books.sheet () }
+
+[@server] [@permission "board.vote"]
+let vote id yes =
+  Sql.transaction (fun () ->
+      if Sql.count "SELECT count(*) FROM resolutions WHERE id = ? AND status = 'open'" [ `Int id ] = 0 then refuse "This motion is decided";
+      (match Credit.vote "resolution" id yes with Some yes -> ignore (Sql.run "UPDATE resolutions SET status = ? WHERE id = ?" [ `Text (if yes then "passed" else "rejected"); `Int id ]) | None -> ());
+      Books.changed "Board" ("Voted on " ^ code id))
+
+(* Who proposes it votes for it *)
+[@server] [@permission "board.vote"]
+let propose ~title ~category ~summary =
+  let title = String.trim title and category = String.trim category and summary = String.trim summary in
+  Validate.need [ ("Title", Validate.required title); ("Title", Validate.at_most 150 title); ("Category", Validate.required category); ("Category", Validate.at_most 60 category); ("Summary", Validate.required summary); ("Summary", Validate.at_most 1000 summary) ];
+  Sql.transaction (fun () ->
+      let id = Sql.insert "INSERT INTO resolutions (title, category, summary, proposer) VALUES (?, ?, ?, ?)" [ `Text title; `Text category; `Text summary; `Text (Accounts.my_name ()) ] in
+      ignore (Credit.vote "resolution" id true);
+      Books.changed "Board" ("Proposed " ^ code id))

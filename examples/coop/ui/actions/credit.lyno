@@ -1,0 +1,141 @@
+(* Loans: somebody applies, co-makers answer, the staff reviews, the board votes on large ones, the staff pays out *)
+type loan = { id : int; code : string; who : int; borrower : string; product : string; appliance : bool; principal : int; months : int; monthly : int; left : int; paid : int; purpose : string; status : string; reason : string; order : int; delivery : string; votes : int; voted : bool }
+type request = { id : int; code : string; borrower : string; amount : int; status : string }
+type loans = { me : Accounts.me; mine : loan list; terms : Lending.terms list; asked : request list; people : (int * string) list }
+
+let code id = Printf.sprintf "LN-%04d" id
+
+let loan r : loan =
+  { id = Sql.int r "id"; code = code (Sql.int r "id"); who = Sql.int r "member"; borrower = Sql.text r "borrower"; product = Sql.text r "product"; appliance = Sql.bool r "appliance"; principal = Sql.int r "principal"; months = Sql.int r "months"; monthly = Sql.int r "monthly"; left = Sql.int r "left_to_pay"; paid = Sql.int r "paid";
+    purpose = Sql.text r "purpose"; status = Sql.text r "status"; reason = Sql.text r "reason"; order = Sql.int r "order_id"; delivery = Sql.text r "delivery"; votes = Sql.int r "votes"; voted = Sql.bool r "voted" }
+
+(* `where` is a text of this file, never of a browser *)
+let loans where args =
+  Sql.all
+    ("SELECT l.*, m.name AS borrower, t.name AS product, t.appliance, coalesce(o.status, '') AS delivery, (SELECT count(*) FROM votes v WHERE v.subject = 'loan' AND v.subject_id = l.id) AS votes, EXISTS (SELECT 1 FROM votes v WHERE v.subject = 'loan' AND v.subject_id = l.id AND v.member = ?) AS voted FROM loans l JOIN members m ON m.id = l.member JOIN terms t ON t.id = l.terms LEFT JOIN orders o ON o.id = l.order_id WHERE " ^ where ^ " ORDER BY l.id DESC")
+    (`Int (Accounts.my_id ()) :: args) loan
+
+let find id = match loans "l.id = ?" [ `Int id ] with l :: _ -> l | [] -> refuse "There is no such loan"
+
+let requests () =
+  Sql.all "SELECT k.*, m.name FROM makers k JOIN loans l ON l.id = k.loan JOIN members m ON m.id = l.member WHERE k.member = ? ORDER BY k.id DESC" [ `Int (Accounts.my_id ()) ] (fun r : request ->
+      { id = Sql.int r "id"; code = code (Sql.int r "loan"); borrower = Sql.text r "name"; amount = Sql.int r "amount"; status = Sql.text r "status" })
+
+[@server] [@permission "member.use"]
+let load_loans () = { me = Accounts.me (); mine = loans "l.member = ?" [ `Int (Accounts.my_id ()) ]; terms = Lending.all (); asked = requests (); people = Accounts.others () }
+
+[@server] [@permission "member.use"]
+let quote terms principal months = let t = Lending.find terms in Lending.check t principal months; Lending.quote t principal months
+
+(* Also what the store calls when an order is paid with a loan *)
+let start (t : Lending.terms) principal months ~purpose ~makers ~order ~down =
+  let me = Accounts.me () in
+  Lending.check t principal months;
+  let need = Money.round (float_of_int principal *. t.ratio) in
+  if me.capital < need then refuse (Printf.sprintf "This loan needs %s of share capital; you have %s" (Money.show need) (Money.show me.capital));
+  let makers = List.sort_uniq compare (List.filter (fun id -> id <> 0) makers) in
+  if List.mem me.id makers then refuse "You can't be your own co-maker";
+  if List.length makers > 4 || not (List.for_all Accounts.active makers) then refuse "There is no such co-maker";
+  if List.length makers < t.makers then refuse (Printf.sprintf "This loan needs %d co-maker%s" t.makers (if t.makers = 1 then "" else "s"));
+  let q = Lending.quote t principal months in
+  let id =
+    Sql.insert "INSERT INTO loans (member, terms, principal, months, rate, flat, fee, monthly, total, left_to_pay, purpose, order_id, down, status, at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
+      [ `Int me.id; `Int t.id; `Int principal; `Int months; `Float t.rate; `Bool t.flat; `Int q.fee; `Int q.monthly; `Int q.total; `Int q.total; `Text purpose; `Int order; `Int down; `Text (if makers = [] then "review" else "makers"); `Int (Dates.now ()) ]
+  in
+  List.iter (fun maker -> ignore (Sql.insert "INSERT INTO makers (loan, member, amount) VALUES (?, ?, ?)" [ `Int id; `Int maker; `Int (principal / List.length makers) ])) makers;
+  Books.changed "Loans" (Printf.sprintf "Applied for %s: %s" (code id) t.name);
+  code id
+
+[@server] [@permission "member.use"]
+let apply terms principal months purpose makers =
+  let purpose = String.trim purpose and t = Lending.find terms in
+  Validate.need [ ("Purpose", Validate.required purpose); ("Purpose", Validate.at_most 200 purpose) ];
+  if t.appliance then refuse "Choose the appliance on the page for appliance loans";
+  Sql.transaction (fun () -> start t principal months ~purpose ~makers ~order:0 ~down:0)
+
+let set_status id status = ignore (Sql.run "UPDATE loans SET status = ? WHERE id = ?" [ `Text status; `Int id ])
+
+(* An order that waits for a loan ends with it *)
+let reject (l : loan) reason =
+  ignore (Sql.run "UPDATE loans SET status = 'rejected', reason = ? WHERE id = ?" [ `Text reason; `Int l.id ]);
+  if l.order > 0 then ignore (Sql.run "UPDATE orders SET status = 'cancelled' WHERE id = ?" [ `Int l.order ])
+
+(* Only who was asked answers, once *)
+[@server] [@permission "member.use"]
+let answer_co_maker id yes =
+  Sql.transaction (fun () ->
+      match Sql.one "SELECT loan FROM makers WHERE id = ? AND member = ? AND status = 'pending'" [ `Int id; `Int (Accounts.my_id ()) ] (fun r -> Sql.int r "loan") with
+      | None -> refuse "This request isn't yours, or is answered"
+      | Some loan ->
+          let l = find loan in
+          if l.status <> "makers" then refuse "This loan is decided";
+          ignore (Sql.run "UPDATE makers SET status = ? WHERE id = ?" [ `Text (if yes then "accepted" else "declined"); `Int id ]);
+          if not yes then reject l (Accounts.my_name () ^ " isn't a co-maker")
+          else if Sql.count "SELECT count(*) FROM makers WHERE loan = ? AND status <> 'accepted'" [ `Int loan ] = 0 then set_status loan "review";
+          Books.changed "Loans" (Printf.sprintf "%s to be a co-maker of %s" (if yes then "Agreed" else "Declined") l.code))
+
+(* The staff reviews loans and pays them out, but never their own *)
+let not_mine (l : loan) = if l.who = Accounts.my_id () then refuse "Somebody else decides about your own loan"
+
+[@server] [@permission "loans.review"]
+let review id yes =
+  Sql.transaction (fun () ->
+      let l = find id in
+      not_mine l;
+      if l.status <> "review" then refuse "This loan doesn't wait for a review";
+      let limit = Sql.count "SELECT board FROM terms t JOIN loans l ON l.terms = t.id WHERE l.id = ?" [ `Int id ] in
+      if yes then set_status id (if l.principal > limit then "board" else "approved") else reject l "Declined in the credit review";
+      ignore (Sql.run "UPDATE loans SET reviewer = ? WHERE id = ?" [ `Text (Accounts.my_name ()); `Int id ]);
+      Books.changed "Loans" (Printf.sprintf "%s %s" (if yes then "Endorsed" else "Declined") l.code))
+
+let quorum () = max 2 ((Sql.count "SELECT count(*) FROM members WHERE role = 'director' AND NOT gone" [] + 1) / 2)
+
+(* One vote each: a table with a unique key says so. Gives the decision, when there is one. *)
+let vote subject id yes =
+  if Sql.run "INSERT OR IGNORE INTO votes (subject, subject_id, member, yes) VALUES (?, ?, ?, ?)" [ `Text subject; `Int id; `Int (Accounts.my_id ()); `Bool yes ] = 0 then refuse "You voted on this already";
+  if Sql.count "SELECT count(*) FROM votes WHERE subject = ? AND subject_id = ? AND yes = ?" [ `Text subject; `Int id; `Bool yes ] >= quorum () then Some yes else None
+
+[@server] [@permission "board.vote"]
+let vote_loan id yes =
+  Sql.transaction (fun () ->
+      let l = find id in
+      not_mine l;
+      if l.status <> "board" then refuse "This loan doesn't wait for the board";
+      (match vote "loan" id yes with Some true -> set_status id "approved" | Some false -> reject l "Rejected by the board" | None -> ());
+      Books.changed "Board" ("Voted on " ^ l.code))
+
+(* Cash goes out when the member takes it from their savings, not here *)
+[@server] [@permission "loans.review"]
+let pay_out id =
+  Sql.transaction (fun () ->
+      let l = find id in
+      not_mine l;
+      if l.status <> "approved" then refuse "Only an approved loan is paid out";
+      let fee, down = Option.get (Sql.one "SELECT fee, down FROM loans WHERE id = ?" [ `Int id ] (fun r -> (Sql.int r "fee", Sql.int r "down"))) in
+      set_status id "active";
+      ignore (Sql.run "UPDATE treasury SET fees = fees + ?" [ `Int fee ]);
+      if l.order > 0 then (
+        List.iter (fun (product, qty) -> if Sql.run "UPDATE products SET stock = stock - ? WHERE id = ? AND stock >= ?" [ `Int qty; `Int product; `Int qty ] = 0 then refuse "The appliance isn't in stock")
+          (Sql.all "SELECT product, qty FROM items WHERE order_id = ?" [ `Int l.order ] (fun r -> (Sql.int r "product", Sql.int r "qty")));
+        Books.cash down;
+        ignore (Sql.run "UPDATE treasury SET sales = sales + (SELECT total FROM orders WHERE id = ?)" [ `Int l.order ]);
+        ignore (Sql.run "UPDATE orders SET status = 'ready' WHERE id = ?" [ `Int l.order ]))
+      else Books.move l.who "savings" "loan" (l.principal - fee) l.code (Printf.sprintf "Net proceeds (fee %s)" (Money.show fee));
+      Books.changed "Loans" ("Paid out " ^ l.code))
+
+(* The next installment of one's own loan *)
+[@server] [@permission "member.use"]
+let repay id from_savings =
+  Sql.transaction (fun () ->
+      let me = Accounts.my_id () in
+      let l = find id in
+      if l.who <> me then refuse "There is no such loan";
+      if l.status <> "active" then refuse "Nothing is to pay on this loan";
+      let rate, flat = Option.get (Sql.one "SELECT rate, flat FROM loans WHERE id = ?" [ `Int id ] (fun r -> (Sql.float r "rate", Sql.bool r "flat"))) in
+      let part = List.nth (Lending.parts ~flat ~rate l.principal l.months) l.paid in
+      if from_savings then Books.move me "savings" "repayment" (-part.total) l.code (Printf.sprintf "Installment %d" part.no) else Books.cash part.total;
+      ignore (Sql.run "UPDATE loans SET paid = paid + 1, left_to_pay = left_to_pay - ?, status = ? WHERE id = ?" [ `Int part.total; `Text (if part.no = l.months then "paid" else "active"); `Int id ]);
+      ignore (Sql.run "UPDATE treasury SET interest = interest + ?" [ `Int part.interest ]);
+      Books.points me 10;
+      Books.changed "Loans" (Printf.sprintf "Paid installment %d of %s" part.no l.code);
+      part.total)

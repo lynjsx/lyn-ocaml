@@ -1,0 +1,10 @@
+(library
+ (name lyn)
+ (public_name lyn_ocaml)
+ (libraries unix threads.posix)
+ (foreign_stubs
+  (language c)
+  (flags (:standard -O2))
+  (names lyn_stubs))
+ (c_library_flags (-lsqlite3))
+ (flags (:standard -w -a+8+26-32-34-69)))

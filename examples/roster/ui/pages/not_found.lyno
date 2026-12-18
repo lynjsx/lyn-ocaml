@@ -1,0 +1,5 @@
+let NotFound () =
+  Page.title "Not found - ShiftGrid";
+  <div class="page">
+    <section class="panel"><h1>404 - Page Not Found</h1><p class="muted">There is nothing at <code>{Request.path ()}</code>.</p><a href="/" class="btn btn-primary">Back to the roster</a></section>
+  </div>

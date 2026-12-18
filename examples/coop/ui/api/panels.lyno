@@ -1,0 +1,10 @@
+(* Panels of /_lyn/admin *)
+[@admin group="BayaniCoop", title="Treasury", order=1] [@permission "admin.see"]
+let treasury () =
+  let s = Books.sheet () in
+  Admin.stats [ ("Total assets", Money.show s.assets); ("Loans receivable", Money.show s.receivable); ("Active members", string_of_int s.members); ("Net surplus", Money.show s.surplus) ]
+
+[@admin group="BayaniCoop", title="Members", order=2] [@permission "admin.see"]
+let members () =
+  Admin.table [ "Code"; "Name"; "Role"; "Title"; "Share capital"; "Savings" ]
+    (Sql.all "SELECT * FROM members WHERE NOT gone ORDER BY id" [] (fun r -> [ Sql.text r "code"; Sql.text r "name"; Sql.text r "role"; Sql.text r "title"; Money.show (Sql.int r "capital"); Money.show (Sql.int r "savings") ]))

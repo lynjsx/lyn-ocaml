@@ -1,0 +1,67 @@
+open Ui.Actions
+
+type event = { id : int; actor : string; text : string; time : string }
+
+[@server] [@permission "insights.view"]
+let activity () = Sql.all "SELECT * FROM activity ORDER BY id DESC LIMIT 15" [] (fun r -> { id = Sql.int r "id"; actor = Sql.text r "actor"; text = Sql.text r "text"; time = Dates.moment (Sql.int r "at") })
+
+[@server] [@permission "insights.view"]
+let my_jobs () = Work.mine ()
+
+[@route "GET", "/insights"] [@permission "insights.view"]
+let Insights ?(project = "SFL") () =
+  let board = live "board" (Tasks.load_board project) in
+  let events = live "board" (activity ()) in
+  let jobs = live "jobs" (my_jobs ()) in
+  let toast = context "toast" "" in
+  let b = !board in
+  let export _ = try ignore (Work.start_export b.project.id); jobs := my_jobs (); toast := "The export is on its way" with Refused why -> toast := why in
+  let run _ = try Work.run_clock (); events := activity (); toast := "Ran what the clock does" with Refused why -> toast := why in
+  Page.title "Insights & Clock - SprintFlow";
+  <div class="page">
+    <header class="page-head">
+      <div>
+        <div class="row-gap"><span class="proj-key-badge" style={"background: " ^ b.project.color}>{b.project.code}</span><h1>Insights, Exports &amp; Clock</h1></div>
+        <p class="muted">Where the tasks are, exports in the background, and what happens by the clock.</p>
+      </div>
+      <div class="head-actions">
+        <ProjectChips page="/insights" code={project} />
+        {if allowed "insights.export" then <button type="button" class="btn btn-primary" onClick={export}>⤓ Export Project CSV</button>}
+      </div>
+    </header>
+    <SizeCheck />
+    <div class="two-col">
+      <section class="panel">
+        <h2>Column Distribution</h2>
+        <div class="bar-list">
+          {List.map (fun (c : Board.column) ->
+            let tasks = Board.in_column b.tasks c.id in
+            <div key={string_of_int c.id} class="bar-row">
+              <div class="row-between small"><strong>{c.name}</strong><span>{List.length tasks} tasks · {Board.points tasks} pts</span></div>
+              <div class="progress-track"><div class="progress-fill" style={Printf.sprintf "width: %d%%; background: %s" (Board.percent (List.length tasks) (List.length b.tasks)) c.color}></div></div>
+            </div>) b.columns}
+        </div>
+      </section>
+      <section class="panel">
+        <div class="row-between"><h2>By the Clock</h2>{if allowed "insights.run" then <button type="button" class="btn btn-sm btn-ghost" onClick={run}>▶ Run Now</button>}</div>
+        <div class="cron-list">
+          {List.map (fun (cron, text) -> <div class="cron-row"><div class="row-between"><strong>{text}</strong><code class="cron-expr">{cron}</code></div></div>) Work.clock}
+        </div>
+      </section>
+    </div>
+    <div class="two-col">
+      <section class="panel">
+        <h2>Live Activity Stream</h2>
+        <div class="activity-list">
+          {List.map (fun e -> <div key={string_of_int e.id} class="activity-row"><div><strong>{e.actor}</strong> · {e.text}</div><span class="small muted">{e.time}</span></div>) !events}
+        </div>
+      </section>
+      <section class="panel">
+        <h2>Your Background Jobs</h2>
+        {if !jobs = [] then <p class="small muted">Nothing started yet.</p>}
+        <div class="activity-list">
+          {List.map (fun (j : Work.job) -> <div key={string_of_int j.id} class="activity-row"><div><strong>#{j.id}</strong> · {j.label} ({j.percent}%)</div><a href={Printf.sprintf "/jobs/%d" j.id} class="btn btn-sm btn-ghost">Inspect</a></div>) !jobs}
+        </div>
+      </section>
+    </div>
+  </div>

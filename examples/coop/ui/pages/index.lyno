@@ -1,0 +1,80 @@
+open Ui.Actions
+open Ui.Components.Parts
+
+[@route "GET", "/"] [@auth]
+let Index () =
+  if not (allowed "member.use") then Page.redirect "/pending";
+  let data = live "coop" (Overview.load_dashboard ()) in
+  let good = state "" in
+  let bad = state "" in
+  let answer id yes =
+    good := ""; bad := "";
+    try Credit.answer_co_maker id yes; data := Overview.load_dashboard (); good := (if yes then "You are a co-maker now." else "You declined.") with Refused why -> bad := why
+  in
+  let demo = Db.demo_password in
+  let d = !data in
+  let me = d.me in
+  let total = me.capital + me.savings + me.deposit in
+  Page.title "Dashboard - BayaniCoop";
+  <>
+    <Top title="Cooperative Dashboard" text="Welcome back to BayaniCoop Multi-Purpose Cooperative">
+      <span class="badge badge-primary">CBU: {Money.show me.capital}</span><span class="badge badge-success">Savings: {Money.show me.savings}</span><span class="badge">Pts: {me.points}</span>
+    </Top>
+    <main class="content">
+      <div class="grid grid-4">
+        <Stat label="Total Savings & CBU" value={Money.show total} note={"CBU " ^ Money.show me.capital ^ " · Reg " ^ Money.show me.savings} />
+        <Stat label="Active Loan Balance" value={Money.show d.debt} note={"Net Member Equity: " ^ Money.show (total - d.debt)} />
+        <Stat label="Co-Maker Exposure" value={Money.show d.exposure} note={string_of_int (List.length d.asked) ^ " pending invitation(s)"} />
+        <Stat label="Raffle & Rewards" value={string_of_int d.tickets ^ " Tickets"} note={string_of_int me.points ^ " Coop Mart points"} />
+      </div>
+      <div class="card">
+        <div class="card-header"><div><h2 class="card-title">Quick Role Switcher (Demo)</h2><div class="card-sub">Sign in as a member, the loan officer, the store clerk, or somebody of the board</div></div></div>
+        <div class="row-actions">
+          {List.map (fun (p : Accounts.person) -> <button class="btn btn-sm" type="button" onClick={fun _ -> Account.sign_in p.address demo; Browser.load "/"}>{p.name} ({p.title})</button>) (Accounts.demo ())}
+        </div>
+      </div>
+      <Notice good={!good} bad={!bad} />
+      <div class="grid grid-2">
+        <div class="card">
+          <div class="card-header"><div><h2 class="card-title">Co-Maker Guarantee Requests</h2><div class="card-sub">Members asking you to co-guarantee their loan</div></div><a class="btn btn-sm" href="/loans">Open Loans Portal</a></div>
+          {if d.asked = [] then <div class="empty-state">No pending co-maker invitations right now.</div>
+           else
+            <div class="table-wrap"><table>
+              <thead><tr><th>Loan #</th><th>Borrower</th><th class="num">Guaranteed Share</th><th>Action</th></tr></thead>
+              <tbody>
+                {List.map (fun (r : Credit.request) ->
+                  <tr key={string_of_int r.id}><td class="mono">{r.code}</td><td>{r.borrower}</td><td class="num">{Money.show r.amount}</td>
+                    <td><div class="row-actions"><button type="button" class="btn btn-primary btn-sm" onClick={fun _ -> answer r.id true}>Accept</button><button type="button" class="btn btn-danger btn-sm" onClick={fun _ -> answer r.id false}>Decline</button></div></td></tr>) d.asked}
+              </tbody>
+            </table></div>}
+        </div>
+        <div class="card">
+          <div class="card-header"><div><h2 class="card-title">Recent Account Transactions</h2><div class="card-sub">Latest movements in your ledger</div></div><a class="btn btn-sm" href="/balances">Full Balance View</a></div>
+          <div class="table-wrap"><table>
+            <thead><tr><th>Ref</th><th>Account</th><th>Description</th><th class="num">Amount</th></tr></thead>
+            <tbody>{List.map (fun (e : Books.entry) -> <tr key={string_of_int e.id}><td class="mono">{e.reference}</td><td>{Books.label e.account}</td><td>{e.note}</td><td class="num">{Money.show e.amount}</td></tr>) d.entries}</tbody>
+          </table></div>
+        </div>
+      </div>
+      <div class="grid grid-2">
+        <div class="card" permission="board.view">
+          <div class="card-header"><div><h2 class="card-title">Open Board Resolutions</h2><div class="card-sub">Motions that wait for votes</div></div><a class="btn btn-sm" href="/board">Board Portal</a></div>
+          {if d.resolutions = [] then <div class="empty-state">No open board resolutions.</div>
+           else
+            <div class="table-wrap"><table>
+              <thead><tr><th>Code</th><th>Title</th><th>Votes</th></tr></thead>
+              <tbody>{List.map (fun (r : Council.resolution) -> <tr key={string_of_int r.id}><td class="mono">{r.code}</td><td>{r.title}</td><td><span class="badge badge-info">{r.votes} cast</span></td></tr>) d.resolutions}</tbody>
+            </table></div>}
+        </div>
+        <div class="card">
+          <div class="card-header"><div><h2 class="card-title">Cooperative Activity Feed</h2><div class="card-sub">What happened lately</div></div></div>
+          {if d.events = [] then <div class="empty-state">Nothing happened yet.</div>
+           else
+            <div class="table-wrap"><table>
+              <thead><tr><th>Actor</th><th>Action</th><th>Detail</th></tr></thead>
+              <tbody>{List.map (fun (e : Overview.event) -> <tr key={string_of_int e.id}><td><strong>{e.actor}</strong></td><td><span class="badge">{e.action}</span></td><td>{e.text}</td></tr>) d.events}</tbody>
+            </table></div>}
+        </div>
+      </div>
+    </main>
+  </>

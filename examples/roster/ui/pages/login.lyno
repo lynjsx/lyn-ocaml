@@ -1,0 +1,32 @@
+open Ui.Actions
+
+[@route "GET", "/login"]
+let Login ?(next = "/") () =
+  let email = state "elena@shiftgrid.example" in
+  let password = state Db.demo_password in
+  let error = state "" in
+  let busy = state false in
+  let enter address word =
+    busy := true;
+    error := "";
+    (try
+       Account.sign_in address word;
+       Browser.load (if String.starts_with ~prefix:"/" next && not (String.starts_with ~prefix:"//" next) then next else "/")
+     with Refused why -> error := why);
+    busy := false
+  in
+  let demo = Db.demo_password in
+  Page.title "Sign in - ShiftGrid";
+  <div class="login-card">
+    <div class="brand" style="margin-bottom: 18px"><span class="brand-mark">SG</span><div><div class="brand-name">ShiftGrid</div><div class="brand-sub">Workforce Roster &amp; Shift Scheduler</div></div></div>
+    <form class="stack" onSubmit={fun e -> Event.prevent e; enter !email !password}>
+      <label class="field"><span>Email</span><input type="email" value={email} onInput={fun e -> email := Event.value e} required /></label>
+      <label class="field"><span>Password (demo1234)</span><input type="password" value={password} onInput={fun e -> password := Event.value e} required /></label>
+      {if !error <> "" then <div class="alert alert-danger">{error}</div>}
+      <button type="submit" class="btn btn-primary btn-block" disabled={!busy}>{if !busy then "Signing in..." else "Sign In"}</button>
+    </form>
+    <div class="divider">Or as somebody of the demo</div>
+    <div class="demo-grid">
+      {List.map (fun (p : Accounts.person) -> <button type="button" class="demo-btn" onClick={fun _ -> enter p.address demo}><strong>{p.name}</strong><span class="small muted">{String.uppercase_ascii p.role} · {p.title}</span></button>) (Accounts.demo ())}
+    </div>
+  </div>

@@ -1,0 +1,78 @@
+open Ui.Actions
+
+type line = { title : string; color : string; hours : float; cost : float; budget : int }
+type extra = { name : string; code : string; worked : float; cap : int; over : float; pay : float }
+type entry = { id : int; actor : string; text : string; time : string }
+type report = { total : float; hours : float; overtime : float; lines : line list; extras : extra list; entries : entry list; jobs : Work.job list }
+
+[@server] [@permission "payroll.view"]
+let load_report week =
+  let w = Roster.load ~drafts:true week in
+  let costs = List.combine w.workers (Payroll.of_week w) in
+  { total = Payroll.sum (List.map snd costs); hours = Roster.total (fun (p : Roster.worker) -> p.hours) w.workers; overtime = Roster.total (fun (p : Roster.worker) -> p.over) w.workers;
+    lines = List.map (fun (d : Roster.department) ->
+        let l = List.filter (fun ((p : Roster.worker), _) -> p.department = d.id) costs in
+        { title = d.title; color = d.color; hours = Roster.total (fun (p : Roster.worker) -> p.hours) (List.map fst l); cost = Payroll.sum (List.map snd l); budget = d.budget }) w.departments;
+    extras = List.filter_map (fun ((p : Roster.worker), (c : Payroll.cost)) -> if p.over > 0. then Some { name = p.name; code = p.code; worked = p.hours; cap = p.cap; over = p.over; pay = c.pay } else None) costs;
+    entries = Sql.all "SELECT * FROM log ORDER BY id DESC LIMIT 12" [] (fun r -> { id = Sql.int r "id"; actor = Sql.text r "actor"; text = Sql.text r "text"; time = Dates.moment (Sql.int r "at") });
+    jobs = Work.mine () }
+
+[@route "GET", "/analytics"] [@permission "payroll.view"]
+let Analytics ?(week = "") () =
+  let report = live "roster" (load_report week) in
+  let toast = context "toast" "" in
+  let monday = Dates.week week in
+  let r = !report in
+  let export _ = try ignore (Work.start_payroll week); report := load_report week; toast := "The file is on its way" with Refused why -> toast := why in
+  Page.title "Budget & Payroll - ShiftGrid";
+  <div class="page">
+    <header class="page-head">
+      <div>
+        <div class="week-nav"><a href={"/analytics?week=" ^ Dates.add (-7) monday} class="btn btn-sm btn-ghost">← Prev</a><h1 class="week-title">Budget &amp; Payroll · {Dates.short monday}</h1><a href={"/analytics?week=" ^ Dates.add 7 monday} class="btn btn-sm btn-ghost">Next →</a></div>
+        <p class="muted">What the week costs, with overtime at one and a half times.</p>
+      </div>
+      <button type="button" class="btn btn-primary" onClick={export}>⤓ Export Payroll CSV</button>
+    </header>
+    <section class="kpi-strip">
+      <div class="kpi-card"><div class="kpi-label">Total Weekly Payroll</div><div class="kpi-val">${Roster.thousands r.total}</div><div class="kpi-sub">Regular and overtime</div></div>
+      <div class="kpi-card"><div class="kpi-label">Scheduled Hours</div><div class="kpi-val">{Roster.show r.hours}h</div><div class="kpi-sub">Drafts too</div></div>
+      <div class="kpi-card"><div class="kpi-label">Overtime</div><div class={classes [ ("kpi-val", true); ("text-danger", r.overtime > 0.) ]}>{Roster.show r.overtime}h</div><div class="kpi-sub">{List.length r.extras} employees over their cap</div></div>
+    </section>
+    <div class="two-col">
+      <section class="panel">
+        <h2>Department Budget Utilization</h2>
+        <div class="stack">
+          {List.map (fun l ->
+            let used = Roster.percent l.cost (float_of_int l.budget) in
+            <div key={l.title} class="budget-row">
+              <div class="row-between"><strong><span class="dot" style={"background: " ^ l.color}></span>{l.title} ({Roster.show l.hours}h)</strong><span>${Roster.thousands l.cost} / ${Roster.thousands (float_of_int l.budget)} ({used}%)</span></div>
+              <div class="progress-track"><div class={classes [ ("progress-fill", true); ("fill-danger", used > 100); ("fill-warn", used > 85 && used <= 100) ]} style={Printf.sprintf "width: %d%%" (min 100 used)}></div></div>
+            </div>) r.lines}
+        </div>
+      </section>
+      <section class="panel">
+        <h2>Overtime Watchlist</h2>
+        {if r.extras = [] then <p class="muted">Nobody is over their cap this week.</p>
+         else
+          <table class="simple-table">
+            <thead><tr><th>Employee</th><th>Dept</th><th>Hours</th><th>Overtime</th><th>Cost</th></tr></thead>
+            <tbody>{List.map (fun e -> <tr key={e.name}><td><strong>{e.name}</strong></td><td>{e.code}</td><td>{Roster.show e.worked} / {e.cap}h</td><td><span class="pill pill-danger">+{Roster.show e.over}h</span></td><td>${Printf.sprintf "%.2f" e.pay}</td></tr>) r.extras}</tbody>
+          </table>}
+      </section>
+    </div>
+    <div class="two-col">
+      <section class="panel">
+        <h2>Your Background Jobs</h2>
+        {if r.jobs = [] then <p class="muted">Nothing started yet.</p>}
+        <div class="req-list">
+          {List.map (fun (j : Work.job) -> <div key={string_of_int j.id} class="req-card row-between"><div><strong>#{j.id} · {j.label}</strong><div class="small muted">{j.note}</div></div><div class="row-gap"><span class={"pill pill-" ^ j.status}>{j.status} {j.percent}%</span><a href={Printf.sprintf "/jobs/%d" j.id} class="btn btn-sm btn-ghost">Open</a></div></div>) r.jobs}
+        </div>
+      </section>
+      <section class="panel">
+        <h2>Live Audit Trail</h2>
+        <div class="audit-list">
+          {List.map (fun a -> <div key={string_of_int a.id} class="audit-row"><div class="row-between"><strong>{a.actor}</strong><span class="small muted">{a.time}</span></div><div class="small">{a.text}</div></div>) r.entries}
+        </div>
+      </section>
+    </div>
+  </div>

@@ -1,0 +1,73 @@
+(* What runs in the background: balancing, exports, and what happens by the clock *)
+
+type job = { id : int; label : string; status : string; percent : int; note : string; file : bool }
+
+let job r = { id = Sql.int r "id"; label = Sql.text r "label"; status = Sql.text r "status"; percent = Sql.int r "progress"; note = (if Sql.text r "error" <> "" then "It didn't work. It may be tried again." else Sql.text r "note"); file = Sql.text r "key" <> "" }
+
+(* Only the jobs of who is asking *)
+let mine () =
+  ignore (Queue.recent 1);
+  Sql.all "SELECT j.*, q.status, q.progress, q.note, q.error FROM jobs j JOIN lyn_jobs q ON q.id = j.id WHERE j.user = ? ORDER BY j.id DESC LIMIT 15" [ `Int (Accounts.my_id ()) ] job
+
+let find id = List.find_opt (fun j -> j.id = id) (mine ())
+
+[@server] [@auth]
+let job_progress id = match find id with Some j -> j | None -> Page.not_found ()
+
+let started label id =
+  ignore (Sql.insert "INSERT INTO jobs (id, user, label) VALUES (?, ?, ?)" [ `Int id; `Int (Accounts.my_id ()); `Text label ]);
+  Live.send "jobs";
+  id
+
+[@job]
+let balance project actor =
+  Queue.progress 25 "Looking for tasks nobody has";
+  let free = Sql.all "SELECT t.id FROM tasks t JOIN columns c ON c.id = t.col WHERE t.project = ? AND t.assignee = 0 AND NOT c.done ORDER BY t.id LIMIT 8" [ `Int project ] (fun r -> Sql.int r "id") in
+  (* each goes to who has most room left *)
+  List.iter
+    (fun task ->
+      match Sql.one "SELECT u.id FROM users u WHERE u.role IN ('developer', 'lead') ORDER BY u.capacity - (SELECT coalesce(sum(t.points), 0) FROM tasks t JOIN columns c ON c.id = t.col WHERE t.assignee = u.id AND NOT c.done) DESC, u.id LIMIT 1" [] (fun r -> Sql.int r "id") with
+      | Some user -> ignore (Sql.run "UPDATE tasks SET assignee = ? WHERE id = ?" [ `Int user; `Int task ])
+      | None -> ())
+    free;
+  let text = Printf.sprintf "Gave %d tasks to the team" (List.length free) in
+  Queue.progress 100 text;
+  Db.log actor text;
+  Live.send "board"; Live.send "jobs"
+
+[@job]
+let export project actor =
+  Queue.progress 40 "Writing the file";
+  let rows =
+    Sql.all "SELECT t.code, t.title, c.name AS col, t.priority, t.points, coalesce(u.name, 'Unassigned') AS who FROM tasks t JOIN columns c ON c.id = t.col LEFT JOIN users u ON u.id = t.assignee WHERE t.project = ? ORDER BY c.place, t.place" [ `Int project ]
+      (fun r -> [ Sql.text r "code"; Sql.text r "title"; Sql.text r "col"; Sql.text r "priority"; string_of_int (Sql.int r "points"); Sql.text r "who" ])
+  in
+  let id = Queue.current () in
+  let key = Printf.sprintf "exports/%d.csv" id in
+  Storage.put key (Response.csv ~name:"tasks.csv" ([ "Code"; "Title"; "Column"; "Priority"; "Points"; "Assignee" ] :: rows)).body;
+  ignore (Sql.run "UPDATE jobs SET key = ? WHERE id = ?" [ `Text key; `Int id ]);
+  Queue.progress 100 (Printf.sprintf "%d tasks are in the file" (List.length rows));
+  Db.log actor "Exported a project";
+  Live.send "jobs"
+
+[@server] [@permission "sprints.edit"]
+let start_balance project = Sql.transaction (fun () -> started "Spread work over the team" (Queue.push (balance_job project (Accounts.my_name ()))))
+
+[@server] [@permission "insights.export"]
+let start_export project = Sql.transaction (fun () -> started "Export as CSV" (Queue.push (export_job project (Accounts.my_name ()))))
+
+[@schedule "*/15 * * * *"]
+let check_limits () =
+  let n = Sql.count "SELECT count(*) FROM columns c WHERE c.most > 0 AND (SELECT count(*) FROM tasks t WHERE t.col = c.id) > c.most" [] in
+  Db.log "Clock" (Printf.sprintf "%d columns are over their limit" n);
+  Live.send "board"
+
+[@schedule "0 9 * * 1-5"]
+let remind () =
+  let n = Sql.count "SELECT count(*) FROM tasks t JOIN columns c ON c.id = t.col WHERE NOT c.done AND t.due <> '' AND t.due < ?" [ `Text (Dates.today ()) ] in
+  Db.log "Clock" (Printf.sprintf "%d tasks are late" n)
+
+let clock = [ ("*/15 * * * *", "Looks for columns over their limit"); ("0 9 * * 1-5", "Counts the tasks that are late") ]
+
+[@server] [@permission "insights.run"]
+let run_clock () = check_limits (); remind ()

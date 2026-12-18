@@ -1,0 +1,6 @@
+{
+  "name": "site",
+  "title": "Tea shop",
+  "version": "0.1.0",
+  "styles": ["/site.css"]
+}

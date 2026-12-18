@@ -1,0 +1,62 @@
+(* Savings. In this demo a deposit counts at once: there is no bank behind it. *)
+type savings = { me : Accounts.me; entries : Books.entry list; people : (int * string) list; posted : bool }
+
+[@server] [@permission "member.use"]
+let load_savings () = { me = Accounts.me (); entries = Books.entries (Accounts.my_id ()); people = (if allowed "savings.post" then Accounts.others () else []); posted = Sql.count "SELECT count(*) FROM dividends WHERE year = ?" [ `Int (Dates.year ()) ] > 0 }
+
+let amount n = if n < 10000 then refuse "The least is ₱100"; if n > 100000000 then refuse "The most is ₱1,000,000"
+let note_of text other = let t = String.trim text in Validate.need [ ("Note", Validate.at_most 200 t) ]; if t = "" then other else t
+
+(* Somebody else's account is for the staff *)
+[@server] [@permission "member.use"]
+let deposit who account sum note =
+  let me = Accounts.my_id () in
+  let who = if who = 0 then me else who in
+  if who <> me then Auth.need "savings.post";
+  if not (Accounts.active who) then refuse "There is no such member";
+  amount sum;
+  let note = note_of note "Savings deposit" in
+  Sql.transaction (fun () ->
+      let reference = Books.next "DEP" in
+      Books.move who account "deposit" sum reference note;
+      Books.points who (sum / 100000 * 5);
+      Books.cash sum;
+      Books.changed "Savings" (Printf.sprintf "Deposit %s of %s" reference (Money.show sum)))
+
+[@server] [@permission "member.use"]
+let withdraw account sum note =
+  amount sum;
+  let note = note_of note "Member withdrawal" in
+  Sql.transaction (fun () ->
+      let reference = Books.next "WDR" in
+      Books.move (Accounts.my_id ()) account "withdrawal" (-sum) reference note;
+      Books.cash (-sum);
+      Books.changed "Savings" (Printf.sprintf "Withdrawal %s of %s" reference (Money.show sum)))
+
+[@server] [@permission "member.use"]
+let transfer from account sum =
+  if from = account then refuse "Choose two accounts";
+  amount sum;
+  Sql.transaction (fun () ->
+      let reference = Books.next "TRF" and me = Accounts.my_id () in
+      Books.move me from "transfer" (-sum) reference ("To " ^ Books.label account);
+      Books.move me account "transfer" sum reference ("From " ^ Books.label from);
+      Books.changed "Savings" (Printf.sprintf "Transfer %s of %s" reference (Money.show sum)))
+
+(* Once a year: the year is the key of its table *)
+[@server] [@permission "savings.post"]
+let post_dividends savings_rate capital_rate =
+  if not (savings_rate >= 0. && savings_rate <= 20. && capital_rate >= 0. && capital_rate <= 20. && savings_rate +. capital_rate > 0.) then refuse "From 0 to 20 percent";
+  let year = Dates.year () in
+  Sql.transaction (fun () ->
+      if Sql.count "SELECT count(*) FROM dividends WHERE year = ?" [ `Int year ] > 0 then refuse (Printf.sprintf "The dividends of %d are posted already" year);
+      let total = ref 0 in
+      let credit who account rate kind =
+        let n = Money.round (float_of_int (Books.balance who account) *. rate /. 100.) in
+        if n > 0 then (total := !total + n; Books.move who account kind n (Printf.sprintf "DIV-%d" year) (Printf.sprintf "%g%% for %d" rate year))
+      in
+      List.iter (fun who -> credit who "savings" savings_rate "interest"; credit who "capital" capital_rate "dividend") (Sql.all "SELECT id FROM members WHERE role <> 'pending' AND NOT gone ORDER BY id" [] (fun r -> Sql.int r "id"));
+      ignore (Sql.insert "INSERT INTO dividends (year, total) VALUES (?, ?)" [ `Int year; `Int !total ]);
+      ignore (Sql.run "UPDATE treasury SET dividends = dividends + ?" [ `Int !total ]);
+      Books.changed "Savings" (Printf.sprintf "Posted %s of interest and dividends" (Money.show !total));
+      !total)

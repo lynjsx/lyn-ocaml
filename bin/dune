@@ -1,0 +1,5 @@
+(executable
+ (name main)
+ (public_name lyno)
+ (package lyn_ocaml)
+ (libraries lyn lyn_compiler unix threads.posix))

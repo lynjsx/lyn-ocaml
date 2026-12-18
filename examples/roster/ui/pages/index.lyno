@@ -1,0 +1,155 @@
+(* The week: who works when, open shifts, what the rules say, and how many are there each day *)
+open Ui.Actions
+
+[@route "GET", "/"] [@permission "roster.view"]
+let Index ?(week = "") () =
+  let w = live "roster" (Shifts.load_week week) in
+  let toast = context "toast" "" in
+  let department = state "all" in
+  let search = state "" in
+  let view = state "grid" in
+  let country = state "US" in
+  let job = state 0 in
+  let opened = state (None : Roster.shift option) in
+  let plans = allowed "roster.edit" in
+  let money = allowed "payroll.view" in
+  let cost = state (if allowed "payroll.view" then Shifts.week_cost week else 0.) in
+  let r = !w in
+  let needle = String.lowercase_ascii (String.trim !search) in
+  let visible = List.filter (fun (p : Roster.worker) -> (!department = "all" || p.code = !department) && contains (String.lowercase_ascii (p.name ^ " " ^ p.job ^ " " ^ p.skills)) needle) r.workers in
+  let free = Roster.of_ r.shifts 0 in
+  let over = Roster.total (fun (p : Roster.worker) -> p.over) r.workers in
+  let budget = List.fold_left (fun n (d : Roster.department) -> n + d.budget) 0 r.departments in
+  let refresh text =
+    w := Shifts.load_week week;
+    if money then cost := Shifts.week_cost week;
+    toast := text
+  in
+  let fresh employee department day status = opened := Some { id = 0; employee; department; code = ""; color = ""; day; first = "07:00"; last = "15:30"; pause = 30; kind = "morning"; status; notes = ""; hours = 8. } in
+  let publish _ = try refresh (match Shifts.publish_week week with 0 -> "There are no drafts" | n -> Printf.sprintf "Published %d shifts" n) with Refused why -> toast := why in
+  let copy _ = try refresh (Printf.sprintf "Copied %d shifts from the week before" (Shifts.copy_week week)) with Refused why -> toast := why in
+  let fill _ = try job := Work.start_fill week; toast := "Open shifts are being filled" with Refused why -> toast := why in
+  let claim id = try Shifts.claim_shift id; refresh "The shift is yours" with Refused why -> toast := why in
+  Page.title ("Week of " ^ r.label ^ " - ShiftGrid");
+  <div class="page">
+    <header class="page-head">
+      <div>
+        <div class="week-nav">
+          <a href={"/?week=" ^ r.before} class="btn btn-sm btn-ghost">← Prev</a><h1 class="week-title">{r.label}</h1>
+          <a href={"/?week=" ^ r.after} class="btn btn-sm btn-ghost">Next →</a><a href="/" class="btn btn-sm btn-ghost">This Week</a>
+        </div>
+        <p class="muted">{if plans then "Click a shift to change it, or + to plan one." else "Take an open shift with Claim."}</p>
+      </div>
+      <div class="head-actions">
+        {if plans then
+          <>
+            <button type="button" class="btn btn-ghost" onClick={copy}>⧉ Copy Prev Week</button>
+            <button type="button" class="btn btn-ghost" onClick={fill}>⚡ Auto-Fill Open Shifts</button>
+            <button type="button" class="btn btn-ghost" onClick={publish}>✓ Publish Drafts ({Roster.count r.shifts "draft"})</button>
+            <button type="button" class="btn btn-primary" onClick={fun _ -> fresh 0 1 r.monday "open"}>+ New Shift</button>
+          </>
+         else <span class="pill pill-info">Staff View</span>}
+      </div>
+    </header>
+    {if !job > 0 then <div class="alert alert-ok row-between"><span>Job <strong>#{job}</strong> fills open shifts.</span><a href={Printf.sprintf "/jobs/%d" !job} class="btn btn-sm btn-primary">Follow it</a></div>}
+    <section class="kpi-strip">
+      <div class="kpi-card"><div class="kpi-label">Assigned Shifts</div><div class="kpi-val">{List.length r.shifts - List.length free}</div><div class="kpi-sub">{Roster.count r.shifts "published"} published · {Roster.count r.shifts "draft"} draft</div></div>
+      <div class="kpi-card"><div class="kpi-label">Open Shifts</div><div class={classes [ ("kpi-val", true); ("text-warn", free <> []) ]}>{List.length free}</div><div class="kpi-sub">Ready to claim</div></div>
+      <div class="kpi-card"><div class="kpi-label">Weekly Hours &amp; OT</div><div class="kpi-val">{Roster.show (Roster.total (fun (p : Roster.worker) -> p.hours) r.workers)}h</div><div class={classes [ ("kpi-sub", true); ("text-danger", over > 0.) ]}>{Roster.show over}h overtime</div></div>
+      {if money then <div class="kpi-card"><div class="kpi-label">Projected Budget</div><div class="kpi-val">${Roster.thousands !cost}</div><div class="kpi-sub">{Roster.percent !cost (float_of_int budget)}% of ${Roster.thousands (float_of_int budget)} · {Roster.short_days r} understaffed days</div></div>
+       else <div class="kpi-card"><div class="kpi-label">Understaffed Days</div><div class="kpi-val">{Roster.short_days r}</div><div class="kpi-sub">Fewer than {Roster.target r} people</div></div>}
+    </section>
+    <section class="toolbar">
+      <div class="dept-pills">
+        <button type="button" class={classes [ ("chip", true); ("active", !department = "all") ]} onClick={fun _ -> department := "all"}>All Depts</button>
+        {List.map (fun (d : Roster.department) -> <button type="button" class={classes [ ("chip", true); ("active", !department = d.code) ]} onClick={fun _ -> department := d.code}><span class="dot" style={"background: " ^ d.color}></span>{d.code}</button>) r.departments}
+      </div>
+      <div class="toolbar-right">
+        <input type="search" class="search-input" aria-label="Search" placeholder="Filter employee, role, skill..." value={search} onInput={fun e -> search := Event.value e} />
+        <select class="compact-select" aria-label="Holidays" value={country} onChange={fun e -> country := Event.value e}><option value="US">Holidays: US</option><option value="PH">Holidays: PH</option><option value="GB">Holidays: UK</option></select>
+        <div class="seg">
+          <button type="button" class={classes [ ("seg-btn", true); ("active", !view = "grid") ]} onClick={fun _ -> view := "grid"}>Grid</button>
+          <button type="button" class={classes [ ("seg-btn", true); ("active", !view = "coverage") ]} onClick={fun _ -> view := "coverage"}>Coverage</button>
+        </div>
+      </div>
+    </section>
+    {if !view = "grid" then
+      <div class="roster-wrap">
+        <table class="roster-table">
+          <thead>
+            <tr>
+              <th class="col-emp">Employee ({List.length visible})</th>
+              {List.map (fun (d : Roster.day) ->
+                <th class={classes [ ("col-day", true); ("today", d.today); ("weekend", d.weekend) ]}>
+                  <div class="day-head"><span class="day-dow">{d.dow}</span><span class="day-num">{d.name}</span></div>
+                  {List.map (fun (_, name) -> <div class="holiday-pill">★ {name}</div>) (List.filter (fun (c, _) -> c = !country) d.feasts)}
+                </th>) r.days}
+            </tr>
+          </thead>
+          <tbody>
+            <tr class="open-row">
+              <td class="emp-cell"><div class="emp-title"><span class="open-badge">OPEN</span><strong>Unassigned Shifts</strong></div></td>
+              {List.map (fun (d : Roster.day) ->
+                <td class={classes [ ("shift-cell", true); ("weekend", d.weekend) ]}>
+                  {List.map (fun (s : Roster.shift) ->
+                    <div key={string_of_int s.id} class="shift-pill shift-open" style={"border-left-color: " ^ s.color}>
+                      <div class="shift-top"><span class="shift-time">{s.first}–{s.last}</span><span class="shift-dept">{s.code}</span></div>
+                      <div class="shift-meta">{Roster.show s.hours}h · {if s.notes <> "" then s.notes else "Open"}</div>
+                      <div class="shift-actions">
+                        <button type="button" class="mini-btn mini-claim" onClick={fun _ -> claim s.id}>Claim</button>
+                        {if plans then <button type="button" class="mini-btn" onClick={fun _ -> opened := Some s}>Assign</button>}
+                      </div>
+                    </div>) (List.filter (fun (s : Roster.shift) -> !department = "all" || s.code = !department) (Roster.on free d.date))}
+                  {if plans then <button type="button" class="cell-add" onClick={fun _ -> fresh 0 1 d.date "open"}>+ Open</button>}
+                </td>) r.days}
+            </tr>
+            {List.map (fun (p : Roster.worker) ->
+              let mine = Roster.of_ r.shifts p.id in
+              <tr key={string_of_int p.id} data-name={p.name}>
+                <td class="emp-cell">
+                  <div class="emp-top"><span class="dot" style={"background: " ^ p.color}></span><strong>{p.name}</strong>{if p.over > 0. then <span class="pill pill-danger">OT +{Roster.show p.over}h</span>}</div>
+                  <div class="muted small">{p.code} · {p.job}</div>
+                  <div class="util-row">
+                    <div class="util-bar"><div class={classes [ ("util-fill", true); ("over", p.over > 0.) ]} style={Printf.sprintf "width: %d%%" (min 100 (Roster.percent p.hours (float_of_int p.cap)))}></div></div>
+                    <span class="small muted">{Roster.show p.hours}/{p.cap}h</span>
+                  </div>
+                </td>
+                {List.map (fun (d : Roster.day) ->
+                  let off = List.assoc_opt d.date p.off in
+                  <td data-day={d.dow} class={classes [ ("shift-cell", true); ("today", d.today); ("weekend", d.weekend) ]}>
+                    {match off with Some kind -> <div class="off-pill">⊘ {kind} Approved</div> | None -> <></>}
+                    {List.map (fun (s : Roster.shift) ->
+                      <button key={string_of_int s.id} type="button" disabled={not plans} class={classes [ ("shift-pill", true); ("shift-" ^ s.kind, true); ("shift-draft", s.status = "draft") ]} style={"border-left-color: " ^ s.color} onClick={fun _ -> opened := Some s}>
+                        <div class="shift-top"><span class="shift-time">{s.first}–{s.last}</span><span class="shift-dept">{if s.status = "draft" then "DRAFT" else s.code}</span></div>
+                        <div class="shift-meta">{Roster.show s.hours}h · {String.capitalize_ascii s.kind}{if s.notes <> "" then " · " ^ s.notes else ""}</div>
+                      </button>) (Roster.on mine d.date)}
+                    {if plans && off = None then <button type="button" class="cell-add" onClick={fun _ -> fresh p.id p.department d.date "draft"}>+</button>}
+                  </td>) r.days}
+              </tr>) visible}
+          </tbody>
+          <tfoot>
+            <tr class="coverage-row">
+              <td class="emp-cell"><strong>Daily Staffing Coverage</strong><div class="muted small">Assigned vs Min Target</div></td>
+              {List.map (fun (d : Roster.day) ->
+                let here = Roster.assigned r d.date in
+                <td class="cov-cell"><span class={classes [ ("pill", true); ("pill-warn", here < Roster.target r); ("pill-ok", here >= Roster.target r) ]}>{here} / {Roster.target r}</span></td>) r.days}
+            </tr>
+          </tfoot>
+        </table>
+      </div>
+     else
+      <section class="panel">
+        <h2>Daily Coverage ({r.label})</h2>
+        <div class="cov-grid">
+          {List.map (fun (d : Roster.day) ->
+            let here = Roster.assigned r d.date in
+            let least = Roster.target r in
+            <div class="cov-card">
+              <div class="row-between"><strong>{d.dow} {d.name}</strong><span class={classes [ ("pill", true); ("pill-warn", here < least); ("pill-ok", here >= least) ]}>{if here < least then Printf.sprintf "%d missing" (least - here) else "Covered"}</span></div>
+              <div class="progress-track"><div class={classes [ ("progress-fill", true); ("fill-warn", here < least) ]} style={Printf.sprintf "width: %d%%" (min 100 (100 * here / least))}></div></div>
+              <div class="small muted">{here} of {least} assigned · {List.length (Roster.on free d.date)} open</div>
+            </div>) r.days}
+        </div>
+      </section>}
+    {match !opened with Some s -> <ShiftForm shift={s} week={r} onClose={fun () -> opened := None} onChange={refresh} /> | None -> <></>}
+  </div>

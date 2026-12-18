@@ -1,0 +1,7 @@
+(* For an address that isn't there, and for Page.not_found () *)
+let NotFound () =
+  Page.title "Not found - Tea shop";
+  <section>
+    <h1>Nothing here</h1>
+    <p>There is no page at {Request.path ()}. <a href="/">Go home</a></p>
+  </section>

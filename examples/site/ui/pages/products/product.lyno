@@ -1,0 +1,26 @@
+open Catalog
+
+(* /products/tea was the address of green tea once *)
+[@endpoint "GET", "/products/tea"]
+let tea () = Response.redirect "/products/green-tea"
+
+[@route "GET", "/products/:sku"]
+let Product ~sku () =
+  let product = match find sku with Some p -> p | None -> Page.not_found () in
+  let qty = state 1 in
+  let cart = context "cart" ([] : (string * int) list) in
+  let mine = Option.value ~default:0 (List.assoc_opt product.sku !cart) in
+  Page.title (product.name ^ " - Tea shop");
+  <article>
+    <h1>{product.name}</h1>
+    <p>{product.note}</p>
+    <p>
+      <button type="button" class="btn" disabled={!qty <= 1} onClick={fun _ -> decr qty}>-</button>
+      {" "}<output>{qty}</output>{" "}
+      <button type="button" class="btn" onClick={fun _ -> incr qty}>+</button>
+      {" "}{usd product.price} each{" "}
+      <button type="button" class="btn btn-primary" onClick={fun _ -> cart := (product.sku, mine + !qty) :: List.remove_assoc product.sku !cart}>Add to cart</button>
+    </p>
+    {if mine > 0 then <p class="in-cart">{mine} in your cart</p>}
+    <p><a href="/products">Back to products</a></p>
+  </article>

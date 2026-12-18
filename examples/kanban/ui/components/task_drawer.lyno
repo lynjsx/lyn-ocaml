@@ -1,0 +1,144 @@
+open Ui.Actions
+
+(* One task: its fields, its list of steps, its files and what was said about it *)
+let TaskDrawer ~(opened : Board.detail) ~(board : Board.board) ~(can_edit : bool) ~(can_delete : bool) ~(onClose : unit -> unit) ~(onChange : string -> unit) () =
+  let detail = state opened in
+  let t = opened.task in
+  let title = state t.title in
+  let description = state opened.description in
+  let col = state t.col in
+  let sprint = state t.sprint in
+  let priority = state t.priority in
+  let kind = state t.kind in
+  let points = state t.points in
+  let assignee = state t.assignee in
+  let due = state t.due in
+  let labels = state (String.concat ", " t.labels) in
+  let step = state "" in
+  let comment = state "" in
+  let saving = state false in
+  let error = state "" in
+  let number e = Option.value ~default:0 (int_of_string_opt (Event.value e)) in
+  let save e =
+    Event.prevent e;
+    saving := true;
+    error := "";
+    (try
+       Tasks.save_task t.id ~title:!title ~description:!description ~col:!col ~sprint:!sprint ~priority:!priority ~kind:!kind ~points:!points ~assignee:!assignee ~due:!due ~labels:!labels;
+       onChange ("Saved " ^ t.code);
+       onClose ()
+     with Refused why -> error := why);
+    saving := false
+  in
+  let remove _ =
+    if Browser.confirm ("Delete " ^ t.code ^ "?") then
+      try Tasks.delete_task t.id; onChange ("Deleted " ^ t.code); onClose () with Refused why -> error := why
+  in
+  let add_step e =
+    Event.prevent e;
+    try detail := Tasks.add_check t.id !step; step := ""; onChange "" with Refused why -> error := why
+  in
+  let tick id = try detail := Tasks.tick_check t.id id; onChange "" with Refused why -> error := why in
+  let say e =
+    Event.prevent e;
+    try detail := Tasks.add_comment t.id !comment; comment := ""; onChange "" with Refused why -> error := why
+  in
+  let attach e =
+    try
+      List.iter (fun f -> ignore (Browser.upload (Printf.sprintf "/api/tasks/%d/files" t.id) f)) (Event.files e);
+      detail := Tasks.open_task t.id;
+      onChange "Added the file"
+    with Refused why -> error := why
+  in
+  <div class="drawer-backdrop" onClick={fun _ -> onClose ()}>
+    <div class="drawer-panel" role="dialog" aria-modal="true" aria-label={t.code} onClick={fun e -> Event.stop e}>
+      <div class="drawer-head">
+        <div class="row-gap">
+          <span class="proj-key-badge" style={"background: " ^ board.project.color}>{t.code}</span>
+          <h2>{if can_edit then "Edit Task" else "Task"}</h2>
+        </div>
+        <button type="button" class="icon-btn" aria-label="Close" onClick={fun _ -> onClose ()}>×</button>
+      </div>
+      <div class="drawer-body">
+        <form class="stack" onSubmit={save}>
+          <label class="field"><span>Title</span><input name="title" type="text" value={title} disabled={not can_edit} onInput={fun e -> title := Event.value e} required /></label>
+          <label class="field"><span>Description</span><textarea name="description" rows="3" value={description} disabled={not can_edit} onInput={fun e -> description := Event.value e}></textarea></label>
+          <div class="form-grid-2">
+            <label class="field"><span>Column</span>
+              <select name="col" value={string_of_int !col} disabled={not can_edit} onChange={fun e -> col := number e}>
+                {List.map (fun (c : Board.column) -> <option value={string_of_int c.id}>{c.name}</option>) board.columns}
+              </select></label>
+            <label class="field"><span>Sprint</span>
+              <select name="sprint" value={string_of_int !sprint} disabled={not can_edit} onChange={fun e -> sprint := number e}>
+                <option value="0">Backlog (Unscheduled)</option>
+                {List.map (fun (s : Board.sprint) -> <option value={string_of_int s.id}>{s.name}</option>) board.sprints}
+              </select></label>
+          </div>
+          <div class="form-grid-3">
+            <label class="field"><span>Priority</span>
+              <select name="priority" value={priority} disabled={not can_edit} onChange={fun e -> priority := Event.value e}>
+                {List.map (fun p -> <option value={p}>{String.capitalize_ascii p}</option>) Board.priorities}
+              </select></label>
+            <label class="field"><span>Type</span>
+              <select name="kind" value={kind} disabled={not can_edit} onChange={fun e -> kind := Event.value e}>
+                {List.map (fun k -> <option value={k}>{String.capitalize_ascii k}</option>) Board.kinds}
+              </select></label>
+            <label class="field"><span>Points</span><input name="points" type="number" min="0" max="40" value={points} disabled={not can_edit} onInput={fun e -> points := number e} /></label>
+          </div>
+          <div class="form-grid-2">
+            <label class="field"><span>Assignee</span>
+              <select name="assignee" value={string_of_int !assignee} disabled={not can_edit} onChange={fun e -> assignee := number e}>
+                <option value="0">Unassigned</option>
+                {List.map (fun (p : Accounts.person) -> <option value={string_of_int p.id}>{p.name}</option>) board.people}
+              </select></label>
+            <label class="field"><span>Due Date</span><input name="due" type="date" value={due} disabled={not can_edit} onInput={fun e -> due := Event.value e} /></label>
+          </div>
+          <label class="field"><span>Labels (comma-separated)</span><input name="labels" type="text" value={labels} disabled={not can_edit} onInput={fun e -> labels := Event.value e} placeholder="kanban, backend, ux" /></label>
+          {if !error <> "" then <div class="alert alert-danger">{error}</div>}
+          {if can_edit then
+            <div class="row-between">
+              {if can_delete then <button type="button" class="btn btn-sm btn-danger" onClick={remove}>Delete Task</button> else <span></span>}
+              <button type="submit" class="btn btn-primary" disabled={!saving}>{if !saving then "Saving..." else "Save Changes"}</button>
+            </div>}
+        </form>
+        <hr class="sep" />
+        <section class="drawer-section">
+          <h3>Subtask Checklist ({List.length !detail.checklist})</h3>
+          <div class="checklist">
+            {List.map (fun (c : Board.check) ->
+              <label key={string_of_int c.id} class={classes [ ("check-row", true); ("done", c.ticked) ]}>
+                <input type="checkbox" checked={c.ticked} disabled={not can_edit} onChange={fun _ -> tick c.id} /><span>{c.text}</span>
+              </label>) !detail.checklist}
+          </div>
+          {if can_edit then
+            <form class="inline-form" onSubmit={add_step}>
+              <input name="step" type="text" placeholder="Add subtask..." value={step} onInput={fun e -> step := Event.value e} required />
+              <button type="submit" class="btn btn-sm btn-ghost">Add</button>
+            </form>}
+        </section>
+        <hr class="sep" />
+        <section class="drawer-section">
+          <h3>Attachments ({List.length !detail.attached})</h3>
+          {if !detail.attached = [] then <div class="small muted">No files attached yet.</div>
+           else <div class="att-list">{List.map (fun (f : Board.file) -> <a key={string_of_int f.id} href={Printf.sprintf "/api/files/%d" f.id} class="att-item" data-reload><span>📎 {f.name}</span><span class="small muted">{f.size} B</span></a>) !detail.attached}</div>}
+          {if can_edit then <label class="field"><span>Attach a file (at most 2 MB)</span><input name="file" type="file" onChange={attach} /></label>}
+        </section>
+        <hr class="sep" />
+        <section class="drawer-section">
+          <h3>Discussion ({List.length !detail.discussion})</h3>
+          <div class="comment-list">
+            {List.map (fun (c : Board.comment) ->
+              <div key={string_of_int c.id} class="comment-card">
+                <div class="row-between small"><strong>{c.author}</strong><span class="muted">{c.time}</span></div>
+                <p>{c.text}</p>
+              </div>) !detail.discussion}
+          </div>
+          {if can_edit then
+            <form class="inline-form" onSubmit={say}>
+              <input name="comment" type="text" placeholder="Write a comment..." value={comment} onInput={fun e -> comment := Event.value e} required />
+              <button type="submit" class="btn btn-sm btn-primary">Post</button>
+            </form>}
+        </section>
+      </div>
+    </div>
+  </div>

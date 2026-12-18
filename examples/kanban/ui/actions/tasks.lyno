@@ -1,0 +1,109 @@
+(* What can be done with tasks. Each function says who may; what comes in is looked at again here. *)
+open Board
+
+[@server] [@permission "tasks.view"]
+let load_board code = Board.load code
+
+[@server] [@permission "tasks.view"]
+let open_task id = Board.detail id
+
+let changed text = Db.log (Accounts.my_name ()) text; Live.send "board"
+let title_of text = let t = String.trim text in Validate.need [ ("Title", Validate.required t); ("Title", Validate.at_most 200 t) ]; t
+
+(* A column or sprint of the task's own project *)
+let column_in project id = match List.find_opt (fun (c : column) -> c.id = id) (Board.columns_of project) with Some c -> c | None -> refuse "This column isn't on the board"
+let sprint_in project id = if id <> 0 && Sql.count "SELECT count(*) FROM sprints WHERE id = ? AND project = ?" [ `Int id; `Int project ] = 0 then refuse "This sprint isn't in the project"
+let project_of_task id = match Sql.one "SELECT project FROM tasks WHERE id = ?" [ `Int id ] (fun r -> Sql.int r "project") with Some p -> p | None -> refuse "This task isn't there any more"
+
+let add ~project ~col ~sprint ~priority ~points title =
+  Sql.transaction (fun () ->
+      let code = match Sql.one "SELECT code FROM projects WHERE id = ?" [ `Int project ] (fun r -> Sql.text r "code") with Some c -> c | None -> refuse "There is no such project" in
+      let n = 1 + Sql.count "SELECT coalesce(max(CAST(substr(code, ?) AS INTEGER)), 0) FROM tasks WHERE project = ?" [ `Int (String.length code + 2); `Int project ] in
+      let last = Sql.count "SELECT coalesce(max(place), 0) FROM tasks WHERE col = ?" [ `Int col ] in
+      Sql.insert "INSERT INTO tasks (project, col, sprint, code, title, priority, points, place) VALUES (?, ?, ?, ?, ?, ?, ?, ?)"
+        [ `Int project; `Int col; `Int sprint; `Text (code ^ "-" ^ string_of_int n); `Text title; `Text priority; `Int points; `Int (last + 10) ])
+
+[@server] [@permission "tasks.create"]
+let create_task ~project ~col ~sprint title =
+  let title = title_of title in
+  ignore (column_in project col);
+  sprint_in project sprint;
+  let t = Board.find (add ~project ~col ~sprint ~priority:"medium" ~points:3 title) in
+  changed ("Created " ^ t.code ^ ": " ^ t.title);
+  t
+
+(* Puts a task into a column, before another task or at the end: what to say about it *)
+[@server] [@permission "tasks.edit"]
+let move_task id col before =
+  let project = project_of_task id in
+  let c = column_in project col in
+  Sql.transaction (fun () ->
+      let others = Sql.all "SELECT id FROM tasks WHERE col = ? AND id <> ? ORDER BY place, id" [ `Int col; `Int id ] (fun r -> Sql.int r "id") in
+      let rec put = function [] -> [ id ] | x :: rest when x = before -> id :: x :: rest | x :: rest -> x :: put rest in
+      ignore (Sql.run "UPDATE tasks SET col = ? WHERE id = ?" [ `Int col; `Int id ]);
+      List.iteri (fun i x -> ignore (Sql.run "UPDATE tasks SET place = ? WHERE id = ?" [ `Int (i * 10); `Int x ])) (put others));
+  let t = Board.find id in
+  changed (Printf.sprintf "Moved %s to %s" t.code c.name);
+  if Board.full c (Sql.count "SELECT count(*) FROM tasks WHERE col = ?" [ `Int col ]) then c.name ^ " has more tasks than its limit" else Printf.sprintf "Moved %s to %s" t.code c.name
+
+[@server] [@permission "tasks.edit"]
+let save_task id ~title ~description ~col ~sprint ~priority ~kind ~points ~assignee ~due ~labels =
+  let title = title_of title and project = project_of_task id in
+  ignore (column_in project col);
+  sprint_in project sprint;
+  if assignee <> 0 && Accounts.find assignee = None then refuse "There is no such person";
+  Validate.need
+    [ ("Priority", Validate.one_of Board.priorities priority); ("Type", Validate.one_of Board.kinds kind); ("Points", Validate.between 0 40 points);
+      ("Due date", if due = "" then None else Validate.date due); ("Description", Validate.at_most 5000 description); ("Labels", Validate.at_most 200 labels) ];
+  ignore
+    (Sql.run "UPDATE tasks SET title = ?, description = ?, col = ?, sprint = ?, priority = ?, kind = ?, points = ?, assignee = ?, due = ?, labels = ? WHERE id = ?"
+       [ `Text title; `Text description; `Int col; `Int sprint; `Text priority; `Text kind; `Int points; `Int assignee; `Text due; `Text (String.concat "," (Board.labels labels)); `Int id ]);
+  changed ("Changed " ^ (Board.find id).code)
+
+[@server] [@permission "tasks.delete"]
+let delete_task id =
+  let t = Board.find id in
+  let keys = Sql.all "SELECT key FROM files WHERE task = ?" [ `Int id ] (fun r -> Sql.text r "key") in
+  Sql.transaction (fun () ->
+      List.iter (fun table -> ignore (Sql.run ("DELETE FROM " ^ table ^ " WHERE task = ?") [ `Int id ])) [ "checks"; "comments"; "files" ];
+      ignore (Sql.run "DELETE FROM tasks WHERE id = ?" [ `Int id ]));
+  List.iter Storage.delete keys;
+  changed ("Deleted " ^ t.code)
+
+[@server] [@permission "tasks.edit"]
+let add_check id text =
+  let text = title_of text in
+  ignore (Board.find id);
+  ignore (Sql.insert "INSERT INTO checks (task, text) VALUES (?, ?)" [ `Int id; `Text text ]);
+  Live.send "board";
+  Board.detail id
+
+[@server] [@permission "tasks.edit"]
+let tick_check id check =
+  ignore (Sql.run "UPDATE checks SET finished = NOT finished WHERE id = ? AND task = ?" [ `Int check; `Int id ]);
+  Live.send "board";
+  Board.detail id
+
+[@server] [@permission "tasks.edit"]
+let add_comment id text =
+  let text = String.trim text in
+  Validate.need [ ("Comment", Validate.required text); ("Comment", Validate.at_most 2000 text) ];
+  let t = Board.find id in
+  ignore (Sql.insert "INSERT INTO comments (task, user, text, at) VALUES (?, ?, ?, ?)" [ `Int id; `Int (Accounts.my_id ()); `Text text; `Int (Dates.now ()) ]);
+  changed ("Commented on " ^ t.code);
+  Board.detail id
+
+[@server] [@permission "columns.edit"]
+let save_column ~project ~id ~name ~color ~most =
+  let name = title_of name in
+  if not (String.length color = 7 && color.[0] = '#' && String.for_all (fun c -> contains "0123456789abcdefABCDEF" (String.make 1 c)) (String.sub color 1 6)) then refuse "This isn't a colour";
+  Validate.need [ ("Limit", Validate.between 0 50 most) ];
+  if id = 0 then (
+    if Sql.count "SELECT count(*) FROM projects WHERE id = ?" [ `Int project ] = 0 then refuse "There is no such project";
+    let place = 1 + Sql.count "SELECT coalesce(max(place), 0) FROM columns WHERE project = ?" [ `Int project ] in
+    ignore (Sql.insert "INSERT INTO columns (project, name, done, color, place, most) VALUES (?, ?, 0, ?, ?, ?)" [ `Int project; `Text name; `Text color; `Int place; `Int most ]);
+    changed ("Added the column " ^ name))
+  else (
+    ignore (column_in project id);
+    ignore (Sql.run "UPDATE columns SET name = ?, color = ?, most = ? WHERE id = ?" [ `Text name; `Text color; `Int most; `Int id ]);
+    changed ("Changed the column " ^ name))

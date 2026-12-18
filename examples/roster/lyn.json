@@ -1,0 +1,12 @@
+{
+  "name": "roster",
+  "title": "ShiftGrid",
+  "version": "0.1.0",
+  "styles": ["/style.css"],
+  "login": "/login",
+  "roles": {
+    "manager": ["*"],
+    "lead": ["roster.*", "requests.*", "staff.view", "payroll.view", "payroll.export"],
+    "staff": ["roster.view", "roster.claim", "requests.create", "staff.view"]
+  }
+}

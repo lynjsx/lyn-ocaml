@@ -1,0 +1,12 @@
+(* Who started an export gets its file *)
+[@endpoint "GET", "/api/payroll/:id"] [@permission "payroll.export"]
+let payroll ~(id : int) () =
+  let key = Sql.one "SELECT key FROM jobs WHERE id = ? AND employee = ?" [ `Int id; `Int (Accounts.my_id ()) ] (fun r -> Sql.text r "key") in
+  match Option.bind key (fun k -> if k = "" then None else Storage.get k) with
+  | Some csv -> Response.download ~name:(Printf.sprintf "payroll-%d.csv" id) ~kind:"text/csv; charset=utf-8" csv
+  | None -> Page.not_found ()
+
+[@endpoint "GET", "/api/forecast"] [@permission "payroll.view"]
+let forecast ?(week = "") () =
+  let w = Roster.load ~drafts:true week in
+  Response.json (Json.Obj [ ("week", Str w.monday); ("cost", Float (Payroll.sum (Payroll.of_week w))); ("open", Json.int (Roster.count w.shifts "open")); ("understaffed_days", Json.int (Roster.short_days w)) ])

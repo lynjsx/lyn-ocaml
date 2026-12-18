@@ -1,0 +1,55 @@
+open Ui.Actions
+open Ui.Components.Parts
+
+[@route "GET", "/balances"] [@permission "member.use"]
+let Balances () =
+  let data = live "coop" (Overview.load_balances ()) in
+  let account = state "all" in
+  let d = !data in
+  let me = d.me and sheet = d.sheet in
+  let total = me.capital + me.savings + me.deposit in
+  let shown = List.filter (fun (e : Books.entry) -> !account = "all" || e.account = !account) d.entries in
+  Page.title "Balances - BayaniCoop";
+  <>
+    <Top title="Balance View & Member Equity" text="Your accounts, your loans, and the ledger as a file">
+      <a class="btn btn-primary btn-sm" href="/export/ledger.csv" data-reload>⤓ Export Ledger CSV</a>
+    </Top>
+    <main class="content">
+      <div class="grid grid-4">
+        <Stat label="Share Capital (CBU)" value={Money.show me.capital} note="Earns annual dividends" />
+        <Stat label="Regular Savings" value={Money.show me.savings} note="Withdrawable & store spend" />
+        <Stat label="Time Deposit" value={Money.show me.deposit} note="Fixed-term high yield" />
+        <Stat label="Net Member Equity" value={Money.show (total - d.debt)} note={"Savings " ^ Money.show total ^ " − Loans " ^ Money.show d.debt} />
+      </div>
+      <div class="grid grid-2">
+        <div class="card">
+          <div class="card-header"><div><h2 class="card-title">Active &amp; Pending Loans</h2><div class="card-sub">Guaranteed for others: {Money.show d.exposure}</div></div></div>
+          {if d.loans = [] then <div class="empty-state">No active or pending loans.</div>
+           else
+            <div class="table-wrap"><table>
+              <thead><tr><th>Loan #</th><th>Product</th><th>Status</th><th class="num">Remaining</th></tr></thead>
+              <tbody>{List.map (fun (l : Credit.loan) -> <tr key={string_of_int l.id}><td class="mono">{l.code}</td><td>{l.product}</td><td><span class={state_class l.status}>{Lending.words l.status}</span></td><td class="num">{Money.show l.left}</td></tr>) d.loans}</tbody>
+            </table></div>}
+        </div>
+        <div class="card">
+          <div class="card-header"><div><h2 class="card-title">Cooperative Balance Sheet</h2><div class="card-sub">{sheet.members} active members · {sheet.loans} active loans</div></div></div>
+          <div class="table-wrap"><table><tbody>
+            <tr><td>Cash on Hand</td><td class="num">{Money.show sheet.cash}</td></tr>
+            <tr><td>Petty Cash Fund</td><td class="num">{Money.show sheet.petty}</td></tr>
+            <tr><td>Loans Receivable</td><td class="num">{Money.show sheet.receivable}</td></tr>
+            <tr><td>Store Inventory Value</td><td class="num">{Money.show sheet.stock}</td></tr>
+            <tr><td><strong>Total Assets</strong></td><td class="num"><strong>{Money.show sheet.assets}</strong></td></tr>
+            <tr><td>Member Deposits &amp; CBU</td><td class="num">{Money.show sheet.owed}</td></tr>
+            <tr><td><strong>Net Surplus</strong></td><td class="num"><strong>{Money.show sheet.surplus}</strong></td></tr>
+          </tbody></table></div>
+        </div>
+      </div>
+      <div class="card">
+        <div class="card-header">
+          <div><h2 class="card-title">Complete Member Transaction Ledger</h2><div class="card-sub">Showing {List.length shown} entries</div></div>
+          <div class="row-actions">{List.map (fun (id, text) -> <button type="button" class={classes [ ("btn btn-sm", true); ("btn-primary", !account = id) ]} onClick={fun _ -> account := id}>{text}</button>) [ ("all", "All"); ("capital", "CBU"); ("savings", "Savings"); ("deposit", "Time Deposit") ]}</div>
+        </div>
+        <Entries entries={shown} />
+      </div>
+    </main>
+  </>

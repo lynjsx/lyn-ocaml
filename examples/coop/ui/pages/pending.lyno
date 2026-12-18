@@ -1,0 +1,16 @@
+open Ui.Actions
+
+[@route "GET", "/pending"] [@auth]
+let Pending () =
+  if allowed "member.use" then Page.redirect "/";
+  let me = live "coop" (Account.my_application ()) in
+  Page.title "Your application - BayaniCoop";
+  <div class="auth-page"><div class="auth-card">
+    <h1>Membership Application Pending Approval</h1>
+    <p class="muted">Welcome, <strong>{(!me).name}</strong> ({(!me).code}). Your application, with a share capital pledge of <strong>{Money.show (!me).pledge}</strong>, waits for the staff or the board.</p>
+    <div class="alert alert-info">Tip: sign in as <strong>Marco Reyes</strong> (staff) or <strong>Elena Santos</strong> (chair) to accept it in the Approvals Queue.</div>
+    <div class="row-actions auth-foot">
+      <a class="btn btn-primary" href="/pending" data-reload>Refresh Status</a>
+      <button class="btn" type="button" onClick={fun _ -> Account.sign_out (); Browser.load "/login"}>Sign Out</button>
+    </div>
+  </div></div>

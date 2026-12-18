@@ -1,0 +1,22 @@
+# New versions
+
+```bash
+cd lyn-ocaml
+git pull
+make install PREFIX=$HOME/.local
+```
+
+Then, in your app:
+
+```bash
+lyno version
+lyno check && lyno test
+```
+
+`lyno` compiles your app anew when Lyn or OCaml changed. Build and deploy it again: the program in `dist/` has its own copy of Lyn.
+
+Before 1.0 a version may change how something is written. This page will say what and how.
+
+## 0.1.0
+
+The first one.

@@ -1,0 +1,16 @@
+(* Around every page. A link changes only the page: the theme and the cart stay. *)
+let Layout ~children () =
+  let dark = state false in
+  let cart = context "cart" ([] : (string * int) list) in
+  let count = List.fold_left (fun n (_, k) -> n + k) 0 !cart in
+  <div class={if !dark then "site dark" else "site"}>
+    <nav>
+      <a href="/">Home</a>
+      <a href="/products">Products</a>
+      <a href="/about">About</a>
+      <span class="spacer"></span>
+      <span class="cart">Cart: {count}</span>
+      <button type="button" class="btn" onClick={fun _ -> dark := not !dark}>{if !dark then "Light" else "Dark"}</button>
+    </nav>
+    <main>{children}</main>
+  </div>

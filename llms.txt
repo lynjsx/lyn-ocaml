@@ -1,0 +1,64 @@
+# Lyn OCaml (.lyno)
+
+> Web framework: OCaml with HTML in it. One file has the page, its state and its server functions. `lyno` compiles the
+> app with the OCaml compiler to one program. No opam packages.
+
+Commands: lyno new my-app, lyno serve [--port 8000], lyno check, lyno test, lyno build, lyno key.
+
+Files: lyn.json (name, title, styles, login, roles), db.ml (tables), ui/pages/*.lyno (pages), ui/components/*.lyno,
+ui/pages/layout.lyno (Layout ~children ()), ui/pages/not_found.lyno (NotFound ()), public/, tests/*.ml.
+A file is a module by its path: ui/pages/teas.lyno is Ui.Pages.Teas. In its own folder the nearest name wins, so
+don't name a page or folder like a module it uses. `.ml` files have no markup.
+
+```ocaml
+(* ui/pages/teas.lyno *)
+type tea = { id : int; name : string }
+
+let () = Sql.migrate [ ("001_teas", "CREATE TABLE teas (id INTEGER PRIMARY KEY, name TEXT NOT NULL)") ]
+
+let find_teas word =
+  Sql.all "SELECT id, name FROM teas WHERE name LIKE '%' || ? || '%' ORDER BY name" [ `Text word ] (fun r ->
+      { id = Sql.int r "id"; name = Sql.text r "name" })
+
+[@server] [@public]
+let search_teas word = find_teas word
+
+[@server] [@permission "teas.edit"]
+let add_tea name =
+  Validate.need [ ("Name", Validate.required name) ];
+  ignore (Sql.insert "INSERT INTO teas (name) VALUES (?)" [ `Text name ]);
+  Live.send "teas"
+
+let TeaLine ~(tea : tea) ~onPick () = <li><button onClick={fun _ -> onPick tea.name}>{tea.name}</button></li>
+
+[@route "GET", "/teas"]
+let Teas ?(word = "") () =
+  let word = state word in
+  let error = state "" in
+  let found = live "teas" (search_teas "") in
+  let shown = List.filter (fun t -> contains (String.lowercase_ascii t.name) (String.lowercase_ascii !word)) !found in
+  let add e = Event.prevent e; try add_tea (Event.field e "name"); Event.reset e with Refused why -> error := why in
+  Page.title "Teas";
+  <section>
+    <input value={word} onInput={fun e -> word := Event.value e} />
+    {if shown = [] then <p>None</p> else <ul>{List.map (fun t -> <TeaLine key={string_of_int t.id} tea={t} onPick={fun name -> word := name} />) shown}</ul>}
+    <form permission="teas.edit" onSubmit={add}><input name="name" /><button>Add</button></form>
+    <p role="alert">{error}</p>
+  </section>
+```
+
+Rules:
+
+- Component: `let Name ~needed ?(optional = 1) ~children () = ...`. A function is given as `~onPick`.
+- `state x`, `context "key" x`, `live "channel" (server_function args)`, `call (fun () -> ...)` stand at the start of a
+  component. Read with `!x`; change with `x := ...` in a handler only. `{x}` and `value={x}` take the state itself.
+- Handlers: `onClick={fun _ -> ...}`, `onInput={fun e -> x := Event.value e}`. Attributes as in HTML: `class`, `for`.
+- `key` is a string. `{if c then <p/>}` needs no else. Fragments: `<>...</>`.
+- `[@server]` needs `[@public]`, `[@auth]`, `[@permission "x"]` or `[@role "x"]`. Check whose row it is in the SQL.
+- `refuse "why"` on the server arrives as `Refused why` in the handler.
+- SQL values: `?` and [ `` `Int 1; `Text s; `Float f; `Bool b; `Null `` ]. Never put them into the text.
+- Say the type of a record from another file: `fun (t : Teas.tea) -> t.name`.
+- In handlers: OCaml's language, `List`, `String`, `Option`, `Printf.sprintf`; not `Hashtbl`, `Map`, `Unix`, files, `Sql`.
+
+Guides: [all](docs/README.md), [components](docs/components.md), [server functions](docs/server-functions.md),
+[database](docs/database.md), [accounts](docs/auth.md), [every function](docs/reference.md), [limits](docs/limits.md).

@@ -1,0 +1,13 @@
+[@route "GET", "/"]
+let Index () =
+  let query = state "" in
+  let search e = Event.prevent e; Browser.navigate ("/products?q=" ^ url_encode !query) in
+  Page.title "Tea shop";
+  <section>
+    <h1>Welcome</h1>
+    <p>Tea, and things to make it in.</p>
+    <form onSubmit={search}>
+      <input value={query} onInput={fun e -> query := Event.value e} placeholder="Search products" aria-label="Search products" />
+      {" "}<button class="btn">Search</button>
+    </form>
+  </section>

@@ -1,0 +1,70 @@
+open Ui.Actions
+
+(* A new shift (id 0), or one that changes. Says at once what the rules think of it. *)
+let ShiftForm ~(shift : Roster.shift) ~(week : Roster.week) ~(onClose : unit -> unit) ~(onChange : string -> unit) () =
+  let employee = state shift.employee in
+  let department = state shift.department in
+  let day = state shift.day in
+  let first = state shift.first in
+  let last = state shift.last in
+  let pause = state shift.pause in
+  let kind = state shift.kind in
+  let status = state shift.status in
+  let notes = state shift.notes in
+  let verdict = state { Roster.paid = shift.hours; no = []; careful = [] } in
+  let error = state "" in
+  let busy = state false in
+  let number e = Option.value ~default:0 (int_of_string_opt (Event.value e)) in
+  let judge () = try verdict := Shifts.judge_shift ~employee:!employee ~day:!day ~first:!first ~last:!last ~pause:!pause ~except:shift.id; error := "" with Refused why -> error := why in
+  let save e =
+    Event.prevent e;
+    busy := true;
+    error := "";
+    (try
+       Shifts.save_shift shift.id ~employee:!employee ~department:!department ~day:!day ~first:!first ~last:!last ~pause:!pause ~kind:!kind ~status:!status ~notes:!notes;
+       onChange (if shift.id = 0 then "The shift is planned" else "The shift is changed");
+       onClose ()
+     with Refused why -> error := why);
+    busy := false
+  in
+  let remove _ = try Shifts.delete_shift shift.id; onChange "The shift is deleted"; onClose () with Refused why -> error := why in
+  <div class="modal-backdrop" onClick={fun _ -> onClose ()}>
+    <div class="modal-card" role="dialog" aria-modal="true" aria-label="Shift" onClick={fun e -> Event.stop e}>
+      <div class="modal-head">
+        <h2>{if shift.id > 0 then Printf.sprintf "Edit Shift #%d" shift.id else "Schedule New Shift"}</h2>
+        <button type="button" class="btn btn-sm btn-ghost" aria-label="Close" onClick={fun _ -> onClose ()}>×</button>
+      </div>
+      <form class="stack" onSubmit={save}>
+        <div class="form-grid">
+          <label class="field"><span>Employee</span>
+            <select name="employee" value={string_of_int !employee} onChange={fun e -> employee := number e; judge ()}>
+              <option value="0">— Open / Unassigned —</option>
+              {List.map (fun (w : Roster.worker) -> <option value={string_of_int w.id}>{w.name} ({w.code})</option>) week.workers}
+            </select></label>
+          <label class="field"><span>Department</span>
+            <select name="department" value={string_of_int !department} onChange={fun e -> department := number e}>
+              {List.map (fun (d : Roster.department) -> <option value={string_of_int d.id}>{d.title}</option>) week.departments}
+            </select></label>
+          <label class="field"><span>Work Date</span><input name="day" type="date" value={day} onChange={fun e -> day := Event.value e; judge ()} required /></label>
+          <label class="field"><span>Shift Type</span>
+            <select name="kind" value={kind} onChange={fun e -> kind := Event.value e}><option value="morning">Morning</option><option value="afternoon">Afternoon</option><option value="night">Night</option></select></label>
+          <label class="field"><span>Start Time</span><input name="first" type="time" value={first} onChange={fun e -> first := Event.value e; judge ()} required /></label>
+          <label class="field"><span>End Time</span><input name="last" type="time" value={last} onChange={fun e -> last := Event.value e; judge ()} required /></label>
+          <label class="field"><span>Unpaid Break (mins)</span><input name="pause" type="number" min="0" max="120" value={pause} onChange={fun e -> pause := number e; judge ()} /></label>
+          <label class="field"><span>Status</span>
+            <select name="status" value={status} onChange={fun e -> status := Event.value e}><option value="draft">Draft</option><option value="published">Published</option><option value="open">Open</option></select></label>
+        </div>
+        <label class="field"><span>Shift Notes</span><input name="notes" type="text" value={notes} onInput={fun e -> notes := Event.value e} placeholder="Optional handoff note..." /></label>
+        {if !verdict.no <> [] then <div class="alert alert-danger"><strong>This can't be:</strong>{List.map (fun m -> <div>{m}</div>) !verdict.no}</div>}
+        {if !verdict.careful <> [] then <div class="alert alert-warn"><strong>Careful:</strong>{List.map (fun m -> <div>{m}</div>) !verdict.careful}</div>}
+        {if !error <> "" then <div class="alert alert-danger">{error}</div>}
+        <div class="modal-foot">
+          {if shift.id > 0 then <button type="button" class="btn btn-sm btn-danger" onClick={remove}>Delete</button> else <span></span>}
+          <div class="row-gap">
+            <button type="button" class="btn btn-ghost" onClick={fun _ -> onClose ()}>Cancel</button>
+            <button type="submit" class="btn btn-primary" disabled={!busy || !verdict.no <> []}>{if !busy then "Saving..." else "Save Shift (" ^ Roster.show !verdict.paid ^ "h)"}</button>
+          </div>
+        </div>
+      </form>
+    </div>
+  </div>

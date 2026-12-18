@@ -1,0 +1,3 @@
+(* Two buttons, for a yes and a no *)
+let Decide ~(yes : string) ~(onAnswer : bool -> unit) () =
+  <div class="row-actions"><button type="button" class="btn btn-primary btn-sm" onClick={fun _ -> onAnswer true}>{yes}</button><button type="button" class="btn btn-danger btn-sm" onClick={fun _ -> onAnswer false}>Reject</button></div>

@@ -1,0 +1,32 @@
+(* Signing in and out, and applying for membership *)
+[@server] [@public] [@rate_limit 20, 60]
+let sign_in email password =
+  let found = Sql.one "SELECT * FROM members WHERE email = ? AND NOT gone" [ `Text (String.lowercase_ascii (String.trim email)) ] (fun r -> (Accounts.user r, Sql.text r "hash")) in
+  if not (Auth.check password (Option.map snd found)) then refuse "The e-mail address or the password is wrong";
+  Auth.login (fst (Option.get found))
+
+[@server] [@auth]
+let sign_out () = Auth.logout ()
+
+[@server] [@public] [@rate_limit 10, 3600]
+let sign_up ~name ~email ~phone ~department ~address ~pledge ~password =
+  let name = String.trim name and email = String.lowercase_ascii (String.trim email) and department = String.trim department in
+  Validate.need
+    [ ("Name", Validate.required name); ("Name", Validate.at_most 100 name); ("E-mail", Validate.email email); ("Mobile number", Validate.at_most 40 phone); ("Address", Validate.at_most 200 address);
+      ("Department", Validate.at_most 100 department); ("Password", Validate.at_least 8 password); ("Password", Validate.at_most 200 password) ];
+  if pledge < 50000 || pledge > 100000000 then refuse "Pledge from ₱500 to ₱1,000,000";
+  if Sql.count "SELECT count(*) FROM members WHERE email = ?" [ `Text email ] > 0 then refuse "Somebody has this e-mail address already";
+  let hash = Auth.hash password in
+  let id =
+    Sql.transaction (fun () ->
+        let code = Printf.sprintf "COOP-%03d" (Sql.count "SELECT max(id) + 1 FROM members" []) in
+        Sql.insert "INSERT INTO members (code, name, email, hash, phone, address, department, role, title, pledge) VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', 'Applicant', ?)"
+          [ `Text code; `Text name; `Text email; `Text hash; `Text (String.trim phone); `Text (String.trim address); `Text (if department = "" then "General" else department); `Int pledge ])
+  in
+  Auth.login (Option.get (Auth.find (string_of_int id)));
+  Db.log name "Members" "Applied for membership";
+  Live.send "coop"
+
+(* What an applicant sees *)
+[@server] [@auth]
+let my_application () = Accounts.me ()

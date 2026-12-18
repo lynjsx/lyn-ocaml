@@ -1,0 +1,66 @@
+(* Swaps and days off: everybody sees their own, who reviews them sees all *)
+type swap = { id : int; who : string; target : string; code : string; color : string; shift : string; reason : string; status : string; reviewer : string }
+type off = { id : int; who : string; first : string; last : string; kind : string; reason : string; status : string; reviewer : string }
+type asked = { swaps : swap list; off : off list; mine : (int * string) list; people : (int * string) list }
+
+let reviews () = allowed "requests.review"
+
+[@server] [@permission "requests.create"]
+let count_pending () =
+  let me = Accounts.my_id () and all = reviews () in
+  Sql.count "SELECT (SELECT count(*) FROM swaps WHERE status = 'pending' AND (? OR employee = ?)) + (SELECT count(*) FROM days_off WHERE status = 'pending' AND (? OR employee = ?))" [ `Bool all; `Int me; `Bool all; `Int me ]
+
+[@server] [@permission "requests.create"]
+let load_requests () =
+  let me = Accounts.my_id () in
+  { swaps = Sql.all "SELECT w.*, e.name AS who, coalesce(t.name, 'Open pool') AS target_name, d.code, d.color, s.day, s.first, s.last FROM swaps w JOIN shifts s ON s.id = w.shift JOIN departments d ON d.id = s.department JOIN employees e ON e.id = w.employee LEFT JOIN employees t ON t.id = w.target WHERE ? OR w.employee = ? OR w.target = ? ORDER BY w.id DESC" [ `Bool (reviews ()); `Int me; `Int me ] (fun r : swap ->
+        { id = Sql.int r "id"; who = Sql.text r "who"; target = Sql.text r "target_name"; code = Sql.text r "code"; color = Sql.text r "color"; shift = Printf.sprintf "%s, %s-%s" (Sql.text r "day") (Sql.text r "first") (Sql.text r "last"); reason = Sql.text r "reason"; status = Sql.text r "status"; reviewer = Sql.text r "reviewer" });
+    off = Sql.all "SELECT o.*, e.name AS who FROM days_off o JOIN employees e ON e.id = o.employee WHERE ? OR o.employee = ? ORDER BY o.id DESC" [ `Bool (reviews ()); `Int me ] (fun r : off ->
+        { id = Sql.int r "id"; who = Sql.text r "who"; first = Sql.text r "first"; last = Sql.text r "last"; kind = Sql.text r "kind"; reason = Sql.text r "reason"; status = Sql.text r "status"; reviewer = Sql.text r "reviewer" });
+    mine = Sql.all "SELECT * FROM shifts WHERE employee = ? AND status = 'published' AND day >= ? ORDER BY day LIMIT 12" [ `Int me; `Text (Dates.week "") ] (fun r -> (Sql.int r "id", Printf.sprintf "%s, %s-%s" (Sql.text r "day") (Sql.text r "first") (Sql.text r "last")));
+    people = Sql.all "SELECT id, name, title FROM employees WHERE active AND id <> ? ORDER BY name" [ `Int me ] (fun r -> (Sql.int r "id", Sql.text r "name" ^ " (" ^ Sql.text r "title" ^ ")")) }
+
+let reason_of text = let t = String.trim text in Validate.need [ ("Reason", Validate.required t); ("Reason", Validate.at_most 300 t) ]; t
+
+[@server] [@permission "requests.create"]
+let ask_swap shift target reason =
+  let reason = reason_of reason in
+  if shift = 0 then refuse "Choose a shift";
+  if (Roster.find shift).employee <> Accounts.my_id () then refuse "This shift isn't yours";
+  Shifts.employee target;
+  if Sql.count "SELECT count(*) FROM swaps WHERE shift = ? AND status = 'pending'" [ `Int shift ] > 0 then refuse "This shift is in a request already";
+  ignore (Sql.insert "INSERT INTO swaps (shift, employee, target, reason) VALUES (?, ?, ?, ?)" [ `Int shift; `Int (Accounts.my_id ()); `Int target; `Text reason ]);
+  Shifts.changed "Asked for a swap"
+
+[@server] [@permission "requests.create"]
+let ask_off ~first ~last ~kind reason =
+  let reason = reason_of reason in
+  Validate.need [ ("First day", Validate.date first); ("Last day", Validate.date last); ("Type", Validate.one_of [ "pto"; "sick"; "unpaid" ] kind) ];
+  if last < first then refuse "The last day is before the first";
+  ignore (Sql.insert "INSERT INTO days_off (employee, first, last, kind, reason) VALUES (?, ?, ?, ?, ?)" [ `Int (Accounts.my_id ()); `Text first; `Text last; `Text kind; `Text reason ]);
+  Shifts.changed "Asked for days off"
+
+let decision yes = if yes then "approved" else "rejected"
+
+(* Nobody decides about their own request *)
+[@server] [@permission "requests.review"]
+let review_swap id yes =
+  Sql.transaction (fun () ->
+      match Sql.one "SELECT * FROM swaps WHERE id = ? AND status = 'pending'" [ `Int id ] (fun r -> (Sql.int r "shift", Sql.int r "employee", Sql.int r "target")) with
+      | None -> refuse "This request is decided"
+      | Some (_, who, _) when who = Accounts.my_id () -> refuse "Somebody else decides about your own request"
+      | Some (shift, _, target) ->
+          let s = Roster.find shift in
+          if yes then (
+            (match (Roster.judge ~employee:target ~day:s.day ~first:s.first ~last:s.last ~pause:s.pause ~except:shift).no with why :: _ -> refuse why | [] -> ());
+            ignore (Sql.run "UPDATE shifts SET employee = ?, status = ? WHERE id = ?" [ `Int target; `Text (if target = 0 then "open" else s.status); `Int shift ]));
+          ignore (Sql.run "UPDATE swaps SET status = ?, reviewer = ? WHERE id = ?" [ `Text (decision yes); `Text (Accounts.my_name ()); `Int id ]));
+  Shifts.changed ("A swap is " ^ decision yes)
+
+[@server] [@permission "requests.review"]
+let review_off id yes =
+  (match Sql.one "SELECT employee FROM days_off WHERE id = ? AND status = 'pending'" [ `Int id ] (fun r -> Sql.int r "employee") with
+   | None -> refuse "This request is decided"
+   | Some who when who = Accounts.my_id () -> refuse "Somebody else decides about your own request"
+   | Some _ -> ignore (Sql.run "UPDATE days_off SET status = ?, reviewer = ? WHERE id = ?" [ `Text (decision yes); `Text (Accounts.my_name ()); `Int id ]));
+  Shifts.changed ("Days off are " ^ decision yes)

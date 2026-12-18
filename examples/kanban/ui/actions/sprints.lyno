@@ -1,0 +1,31 @@
+(* Sprints: planning, starting, ending *)
+[@server] [@permission "sprints.edit"]
+let create_sprint ~project ~name ~goal ~first ~last =
+  let name = Tasks.title_of name in
+  Validate.need [ ("Start", Validate.date first); ("End", Validate.date last); ("Goal", Validate.at_most 300 goal) ];
+  if last < first then refuse "The end is before the start";
+  if Sql.count "SELECT count(*) FROM projects WHERE id = ?" [ `Int project ] = 0 then refuse "There is no such project";
+  ignore (Sql.insert "INSERT INTO sprints (project, name, goal, status, first, last) VALUES (?, ?, ?, 'planned', ?, ?)" [ `Int project; `Text name; `Text goal; `Text first; `Text last ]);
+  Tasks.changed ("Planned " ^ name)
+
+(* A planned sprint can start, an active one can end; a project has one active sprint at a time *)
+[@server] [@permission "sprints.edit"]
+let set_status id status =
+  Sql.transaction (fun () ->
+      match Sql.one "SELECT * FROM sprints WHERE id = ?" [ `Int id ] (fun r -> (Sql.int r "project", Sql.text r "name", Sql.text r "status")) with
+      | Some (project, name, "planned") when status = "active" ->
+          if Sql.count "SELECT count(*) FROM sprints WHERE project = ? AND status = 'active'" [ `Int project ] > 0 then refuse "Complete the active sprint first";
+          ignore (Sql.run "UPDATE sprints SET status = 'active' WHERE id = ?" [ `Int id ]);
+          Tasks.changed ("Started " ^ name)
+      | Some (_, name, "active") when status = "completed" ->
+          ignore (Sql.run "UPDATE sprints SET status = 'completed' WHERE id = ?" [ `Int id ]);
+          Tasks.changed ("Completed " ^ name)
+      | Some _ -> refuse "A sprint goes from planned to active to completed"
+      | None -> refuse "There is no such sprint")
+
+[@server] [@permission "tasks.edit"]
+let schedule_task id sprint =
+  let project = Tasks.project_of_task id in
+  Tasks.sprint_in project sprint;
+  ignore (Sql.run "UPDATE tasks SET sprint = ? WHERE id = ?" [ `Int sprint; `Int id ]);
+  Tasks.changed ((Board.find id).code ^ if sprint = 0 then " went back to the backlog" else " is in a sprint")

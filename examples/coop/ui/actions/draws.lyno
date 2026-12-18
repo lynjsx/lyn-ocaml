@@ -1,0 +1,70 @@
+(* Raffles: the staff gives tickets and draws, everybody sees who won *)
+type prize = { id : int; tier : string; name : string; winner : string; ticket : string }
+type raffle = { id : int; title : string; text : string; day : string; tickets : int; mine : int; prizes : prize list }
+
+let raffles () =
+  Sql.all "SELECT r.*, (SELECT count(*) FROM tickets t WHERE t.raffle = r.id) AS tickets, (SELECT count(*) FROM tickets t WHERE t.raffle = r.id AND t.member = ?) AS mine FROM raffles r ORDER BY r.day DESC, r.id DESC" [ `Int (Accounts.my_id ()) ] (fun r : raffle ->
+      { id = Sql.int r "id"; title = Sql.text r "title"; text = Sql.text r "text"; day = Sql.text r "day"; tickets = Sql.int r "tickets"; mine = Sql.int r "mine";
+        prizes = Sql.all "SELECT p.*, coalesce(t.number, '') AS number, coalesce(m.name, '') AS winner FROM prizes p LEFT JOIN tickets t ON t.id = p.ticket LEFT JOIN members m ON m.id = t.member WHERE p.raffle = ? ORDER BY p.id" [ `Int (Sql.int r "id") ] (fun p : prize ->
+            { id = Sql.int p "id"; tier = Sql.text p "tier"; name = Sql.text p "name"; winner = Sql.text p "winner"; ticket = Sql.text p "number" }) })
+
+type page = { raffles : raffle list; people : (int * string) list }
+
+[@server] [@permission "member.use"]
+let load_raffles () = { raffles = raffles (); people = (if allowed "raffles.run" then Sql.all "SELECT id, name FROM members WHERE role <> 'pending' AND NOT gone ORDER BY name" [] (fun r -> (Sql.int r "id", Sql.text r "name")) else []) }
+
+let open_ id = if Sql.count "SELECT count(*) FROM prizes WHERE raffle = ? AND ticket IS NULL" [ `Int id ] = 0 then refuse "There is no such raffle, or it is over"
+let ticket raffle who reason = ignore (Sql.insert "INSERT INTO tickets (raffle, number, member, reason) SELECT ?, printf('RF%d-%04d', ?, coalesce(max(id), 0) + 1), ?, ? FROM tickets" [ `Int raffle; `Int raffle; `Int who; `Text reason ])
+
+(* A line for each prize, as `Grand Prize: a bicycle` *)
+[@server] [@permission "raffles.run"]
+let new_raffle ~title ~text ~day prizes =
+  let title = String.trim title and lines = List.filter (( <> ) "") (List.map String.trim (String.split_on_char '\n' prizes)) in
+  Validate.need [ ("Title", Validate.required title); ("Title", Validate.at_most 100 title); ("Description", Validate.at_most 300 text); ("Day", Validate.date day); ("Prizes", Validate.required prizes); ("Prizes", Validate.at_most 2000 prizes) ];
+  Sql.transaction (fun () ->
+      let id = Sql.insert "INSERT INTO raffles (title, text, day) VALUES (?, ?, ?)" [ `Text title; `Text (String.trim text); `Text day ] in
+      List.iteri (fun i line ->
+          let tier, name = match String.index_opt line ':' with Some n -> (String.trim (String.sub line 0 n), String.trim (String.sub line (n + 1) (String.length line - n - 1))) | None -> (Printf.sprintf "Prize %d" (i + 1), line) in
+          ignore (Sql.insert "INSERT INTO prizes (raffle, tier, name) VALUES (?, ?, ?)" [ `Int id; `Text tier; `Text name ])) lines;
+      Books.changed "Raffles" ("Started " ^ title))
+
+[@server] [@permission "raffles.run"]
+let give_tickets raffle who n reason =
+  let reason = String.trim reason in
+  Validate.need [ ("Tickets", Validate.between 1 25 n); ("Reason", Validate.required reason); ("Reason", Validate.at_most 100 reason) ];
+  if not (Accounts.active who) then refuse "There is no such member";
+  Sql.transaction (fun () ->
+      open_ raffle;
+      for _ = 1 to n do ticket raffle who reason done;
+      Books.changed "Raffles" (Printf.sprintf "Gave %d tickets to %s" n (Accounts.name_of who)))
+
+(* One for each ₱5,000 in savings and share capital: from 1 to 5 *)
+[@server] [@permission "raffles.run"]
+let give_to_all raffle =
+  Sql.transaction (fun () ->
+      open_ raffle;
+      let l = Sql.all "SELECT id, max(1, min(5, (capital + savings) / 500000)) AS n FROM members WHERE role <> 'pending' AND NOT gone ORDER BY id" [] (fun r -> (Sql.int r "id", Sql.int r "n")) in
+      List.iter (fun (who, n) -> for _ = 1 to n do ticket raffle who "Savings Loyalty" done) l;
+      let n = Lending.sum snd l in
+      Books.changed "Raffles" (Printf.sprintf "Gave %d tickets to everybody" n);
+      n)
+
+(* A ticket wins once. The number comes from the system's random source, and every ticket is as likely. *)
+let random n =
+  let limit = 0x40000000 / n * n in
+  let rec go () = let x = int_of_string ("0x" ^ Crypto.random_hex 4) land 0x3fffffff in if x < limit then x mod n else go () in
+  go ()
+
+[@server] [@permission "raffles.run"]
+let draw prize =
+  Sql.transaction (fun () ->
+      match Sql.one "SELECT raffle, name FROM prizes WHERE id = ? AND ticket IS NULL" [ `Int prize ] (fun r -> (Sql.int r "raffle", Sql.text r "name")) with
+      | None -> refuse "This prize has a winner"
+      | Some (raffle, name) -> (
+          match Sql.all "SELECT t.id, t.number, m.name FROM tickets t JOIN members m ON m.id = t.member WHERE t.raffle = ? AND t.id NOT IN (SELECT ticket FROM prizes WHERE ticket IS NOT NULL) ORDER BY t.id" [ `Int raffle ] (fun r -> (Sql.int r "id", Sql.text r "number", Sql.text r "name")) with
+          | [] -> refuse "There are no tickets to draw from"
+          | pool ->
+              let id, number, who = List.nth pool (random (List.length pool)) in
+              ignore (Sql.run "UPDATE prizes SET ticket = ? WHERE id = ?" [ `Int id; `Int prize ]);
+              Books.changed "Raffles" (Printf.sprintf "%s won %s with %s" who name number);
+              Printf.sprintf "%s wins %s with ticket %s" who name number))

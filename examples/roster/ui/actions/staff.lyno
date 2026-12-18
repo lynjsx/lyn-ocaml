@@ -1,0 +1,34 @@
+(* The staff. What somebody earns goes only to who may see it. *)
+type member = { id : int; name : string; email : string; role : string; title : string; department : int; code : string; color : string; cap : int; skills : string; active : bool; hours : float; rate : float option }
+
+[@server] [@permission "staff.view"]
+let load_staff () =
+  let w = Roster.load ~drafts:(allowed "roster.edit") "" and money = allowed "payroll.view" in
+  Sql.all "SELECT e.*, d.code, d.color FROM employees e JOIN departments d ON d.id = e.department ORDER BY e.active DESC, e.department, e.name" [] (fun r ->
+      let id = Sql.int r "id" in
+      { id; name = Sql.text r "name"; email = Sql.text r "email"; role = Sql.text r "role"; title = Sql.text r "title"; department = Sql.int r "department"; code = Sql.text r "code"; color = Sql.text r "color"; cap = Sql.int r "cap";
+        skills = Sql.text r "skills"; active = Sql.bool r "active"; rate = (if money then Some (Sql.float r "rate") else None);
+        hours = (match List.find_opt (fun (p : Roster.worker) -> p.id = id) w.workers with Some p -> p.hours | None -> 0.) })
+
+(* A new employee gets a password nobody knows; somebody would send a link to choose one *)
+[@server] [@permission "staff.edit"]
+let save_employee id ~name ~email ~department ~role ~title ~rate ~cap ~skills =
+  let name = String.trim name and email = String.lowercase_ascii (String.trim email) and title = String.trim title in
+  Validate.need
+    [ ("Name", Validate.required name); ("Name", Validate.at_most 100 name); ("E-mail", Validate.email email); ("Job title", Validate.required title); ("Role", Validate.one_of [ "staff"; "lead"; "manager" ] role);
+      ("Hours", Validate.between 8 72 cap); ("Skills", Validate.at_most 300 skills) ];
+  if not (rate >= 10. && rate <= 500.) then refuse "The rate is between 10 and 500";
+  Shifts.department department;
+  if id = Accounts.my_id () && role <> (Auth.need_user ()).role then refuse "You can't change your own role";
+  if Sql.count "SELECT count(*) FROM employees WHERE email = ? AND id <> ?" [ `Text email; `Int id ] > 0 then refuse "Somebody has this e-mail address already";
+  let values = [ `Text name; `Text email; `Int department; `Text role; `Text title; `Float rate; `Int cap; `Text skills ] in
+  if id = 0 then ignore (Sql.insert "INSERT INTO employees (name, email, department, role, title, rate, cap, skills, hash) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)" (values @ [ `Text (Auth.hash (Crypto.random_token ())) ]))
+  else if Sql.run "UPDATE employees SET name = ?, email = ?, department = ?, role = ?, title = ?, rate = ?, cap = ?, skills = ? WHERE id = ?" (values @ [ `Int id ]) = 0 then refuse "There is no such employee";
+  Shifts.changed ("Saved " ^ name)
+
+(* Who isn't active can't sign in any more, and is signed out *)
+[@server] [@permission "staff.edit"]
+let set_active id active =
+  if id = Accounts.my_id () then refuse "You can't do this to yourself";
+  if Sql.run "UPDATE employees SET active = ? WHERE id = ?" [ `Bool active; `Int id ] = 0 then refuse "There is no such employee";
+  Shifts.changed (if active then "Somebody is back" else "Somebody left")

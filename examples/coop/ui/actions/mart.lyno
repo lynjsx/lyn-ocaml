@@ -1,0 +1,65 @@
+(* Coop Mart. Prices and stock are the server's: a browser sends only which products, and how many. *)
+type product = { id : int; sku : string; name : string; category : string; retail : int; price : int; stock : int; appliance : bool; warranty : int }
+type order = { id : int; code : string; who : string; what : string; total : int; payment : string; status : string }
+type store = { me : Accounts.me; products : product list; orders : order list; people : (int * string) list }
+
+let product r : product = { id = Sql.int r "id"; sku = Sql.text r "sku"; name = Sql.text r "name"; category = Sql.text r "category"; retail = Sql.int r "retail"; price = Sql.int r "price"; stock = Sql.int r "stock"; appliance = Sql.bool r "appliance"; warranty = Sql.int r "warranty" }
+let products () = Sql.all "SELECT * FROM products ORDER BY id" [] product
+let code id = Printf.sprintf "ORD-%04d" id
+
+(* Everybody sees their orders, the staff sees all *)
+let orders () =
+  Sql.all "SELECT o.*, m.name AS who, (SELECT group_concat(i.qty || ' × ' || p.name, ', ') FROM items i JOIN products p ON p.id = i.product WHERE i.order_id = o.id) AS what FROM orders o JOIN members m ON m.id = o.member WHERE ? OR o.member = ? ORDER BY o.id DESC LIMIT 100"
+    [ `Bool (allowed "orders.fulfil"); `Int (Accounts.my_id ()) ] (fun r : order ->
+      { id = Sql.int r "id"; code = code (Sql.int r "id"); who = Sql.text r "who"; what = Sql.text r "what"; total = Sql.int r "total"; payment = Sql.text r "payment"; status = Sql.text r "status" })
+
+[@server] [@permission "member.use"]
+let load_store () = { me = Accounts.me (); products = products (); orders = orders (); people = Accounts.others () }
+
+[@server] [@permission "member.use"]
+let place_order lines ~payment ~address ~months ~down ~maker =
+  let address = String.trim address and me = Accounts.my_id () in
+  Validate.need [ ("Payment", Validate.one_of [ "savings"; "cash"; "loan" ] payment); ("Address", Validate.at_most 200 address) ];
+  if lines = [] || List.length lines > 50 || List.length (List.sort_uniq compare (List.map fst lines)) <> List.length lines then refuse "There is nothing to order";
+  Sql.transaction (fun () ->
+      let items = List.map (fun (id, qty) ->
+          if qty < 1 || qty > 100 then refuse "From 1 to 100 of each";
+          match Sql.one "SELECT * FROM products WHERE id = ?" [ `Int id ] product with
+          | None -> refuse "There is no such product"
+          | Some p when p.stock < qty -> refuse (Printf.sprintf "%s: %d in stock" p.name p.stock)
+          | Some p when payment = "loan" && not p.appliance -> refuse (p.name ^ " can't be paid with an appliance loan")
+          | Some p -> (p, qty)) lines
+      in
+      let total = Lending.sum (fun ((p : product), qty) -> p.price * qty) items in
+      let id = Sql.insert "INSERT INTO orders (member, total, payment, address, status, at) VALUES (?, ?, ?, ?, ?, ?)" [ `Int me; `Int total; `Text payment; `Text address; `Text (if payment = "loan" then "loan" else "pending"); `Int (Dates.now ()) ] in
+      List.iter (fun ((p : product), qty) -> ignore (Sql.insert "INSERT INTO items (order_id, product, qty, price) VALUES (?, ?, ?, ?)" [ `Int id; `Int p.id; `Int qty; `Int p.price ])) items;
+      if payment = "loan" then (
+        if down < 0 || down >= total then refuse "The down payment is less than the price";
+        ignore (Credit.start (Lending.for_appliances ()) (total - down) months ~purpose:(String.concat ", " (List.map (fun ((p : product), _) -> p.name) items)) ~makers:[ maker ] ~order:id ~down))
+      else (
+        List.iter (fun ((p : product), qty) -> ignore (Sql.run "UPDATE products SET stock = stock - ? WHERE id = ?" [ `Int qty; `Int p.id ])) items;
+        if payment = "savings" then (
+          Books.move me "savings" "store" (-total) (code id) "Coop Mart";
+          Books.points me (total / 20000);
+          ignore (Sql.run "UPDATE treasury SET sales = sales + ?" [ `Int total ])));
+      Books.changed "Store" (Printf.sprintf "Ordered %s" (code id));
+      code id)
+
+(* Cash is paid when the order is handed over *)
+[@server] [@permission "orders.fulfil"]
+let hand_over id =
+  Sql.transaction (fun () ->
+      match Sql.one "SELECT payment, total FROM orders WHERE id = ? AND status IN ('pending', 'ready')" [ `Int id ] (fun r -> (Sql.text r "payment", Sql.int r "total")) with
+      | None -> refuse "This order can't be handed over"
+      | Some (payment, total) ->
+          ignore (Sql.run "UPDATE orders SET status = 'completed' WHERE id = ?" [ `Int id ]);
+          if payment = "cash" then (Books.cash total; ignore (Sql.run "UPDATE treasury SET sales = sales + ?" [ `Int total ]));
+          Books.changed "Store" ("Handed over " ^ code id))
+
+[@server] [@permission "catalog.edit"]
+let add_product ~sku ~name ~category ~retail ~price ~stock =
+  let sku = String.uppercase_ascii (String.trim sku) and name = String.trim name in
+  Validate.need [ ("SKU", Validate.required sku); ("SKU", Validate.at_most 30 sku); ("Name", Validate.required name); ("Name", Validate.at_most 100 name); ("Category", Validate.one_of [ "Groceries"; "Appliances"; "Tech & Work"; "Home & Living" ] category); ("Stock", Validate.between 0 100000 stock) ];
+  if price < 100 || retail < price || retail > 100000000 then refuse "The member price is at least ₱1, and not more than the retail price";
+  if Sql.run "INSERT OR IGNORE INTO products (sku, name, category, retail, price, stock, appliance, warranty) VALUES (?, ?, ?, ?, ?, ?, 0, 0)" [ `Text sku; `Text name; `Text category; `Int retail; `Int price; `Int stock ] = 0 then refuse "There is a product with this SKU";
+  Books.changed "Store" ("Added " ^ name)

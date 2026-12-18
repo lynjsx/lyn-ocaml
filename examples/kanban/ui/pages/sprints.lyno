@@ -1,0 +1,109 @@
+open Ui.Actions
+
+[@route "GET", "/sprints"] [@permission "sprints.view"]
+let Sprints ?(project = "SFL") () =
+  let board = live "board" (Tasks.load_board project) in
+  let toast = context "toast" "" in
+  let job = state 0 in
+  let dragged = state 0 in
+  let over = state (-1) in
+  let planning = state false in
+  let name = state "" in
+  let goal = state "" in
+  let first = state (Dates.in_days 8) in
+  let last = state (Dates.in_days 21) in
+  let error = state "" in
+  let lead = allowed "sprints.edit" in
+  let can_edit = allowed "tasks.edit" in
+  let b = !board in
+  let active = Board.active b in
+  let done_ids = List.map (fun (t : Board.task) -> t.id) (Board.finished b) in
+  let refresh text = board := Tasks.load_board project; toast := text in
+  let move id sprint =
+    dragged := 0;
+    over := -1;
+    if id > 0 then try Sprints.schedule_task id sprint; refresh (if sprint = 0 then "Back in the backlog" else "In the sprint") with Refused why -> toast := why
+  in
+  let status id s = try Sprints.set_status id s; refresh ("The sprint is " ^ s) with Refused why -> toast := why in
+  let balance _ = try job := Work.start_balance b.project.id; toast := "The work is being spread" with Refused why -> toast := why in
+  let plan e =
+    Event.prevent e;
+    error := "";
+    try
+      Sprints.create_sprint ~project:b.project.id ~name:!name ~goal:!goal ~first:!first ~last:!last;
+      planning := false;
+      refresh ("Planned " ^ !name)
+    with Refused why -> error := why
+  in
+  let row (t : Board.task) into text =
+    <div key={string_of_int t.id} data-task={t.code} draggable={if can_edit then "true" else "false"} class="sprint-row"
+      onDragStart={fun e -> dragged := t.id; Event.set_data e (string_of_int t.id)} onDragEnd={fun _ -> dragged := 0; over := -1}>
+      <div class="row-gap"><span class={"prio-dot prio-" ^ t.priority}></span><span class="task-code">{t.code}</span><span>{t.title}</span></div>
+      <div class="row-gap">
+        <span class="pts-pill">{t.points}pt</span><span class="small muted">{t.who}</span>
+        {if can_edit && into >= 0 then <button type="button" class="btn btn-sm btn-ghost" onClick={fun _ -> move t.id into}>{text}</button>}
+      </div>
+    </div>
+  in
+  let backlog = List.filter (fun (t : Board.task) -> t.sprint = 0 && not (List.mem t.id done_ids)) b.tasks in
+  Page.title "Sprints & Backlog - SprintFlow";
+  <div class="page">
+    <header class="page-head">
+      <div>
+        <div class="row-gap"><span class="proj-key-badge" style={"background: " ^ b.project.color}>{b.project.code}</span><h1>Sprints &amp; Backlog</h1></div>
+        <p class="muted">Drag tasks between sprints and the backlog, start and complete sprints, or spread the work.</p>
+      </div>
+      <div class="head-actions">
+        <ProjectChips page="/sprints" code={project} />
+        {if lead then <button type="button" class="btn btn-ghost" onClick={balance}>⚡ Auto-Balance Unassigned</button>}
+        {if lead then <button type="button" class="btn btn-primary" onClick={fun _ -> name := ""; goal := ""; error := ""; planning := true}>+ New Sprint</button>}
+      </div>
+    </header>
+    {if !job > 0 then <div class="alert alert-ok row-between"><span>Job <strong>#{job}</strong> spreads the work.</span><a href={Printf.sprintf "/jobs/%d" !job} class="btn btn-sm btn-primary">Follow it</a></div>}
+    <div class="sprint-stack">
+      {List.map (fun (s : Board.sprint) ->
+        let tasks = List.filter (fun (t : Board.task) -> t.sprint = s.id) b.tasks in
+        <section key={string_of_int s.id} data-sprint={s.name} class={classes [ ("panel", true); ("drop-target", !over = s.id && !dragged > 0) ]}
+          onDragOver={fun e -> Event.prevent e; over := s.id} onDrop={fun e -> Event.prevent e; move !dragged s.id}>
+          <div class="row-between">
+            <div>
+              <div class="row-gap"><h2>{s.name}</h2><span class={"pill pill-" ^ s.status}>{String.uppercase_ascii s.status}</span></div>
+              <p class="small muted">{s.first} → {s.last} · {s.goal}</p>
+            </div>
+            <div class="row-gap">
+              <span class="small"><strong>{Board.points tasks} pts</strong> ({List.length tasks} tasks)</span>
+              {if lead && s.status = "planned" then <button type="button" class="btn btn-sm btn-primary" onClick={fun _ -> status s.id "active"}>Start Sprint</button>}
+              {if lead && s.status = "active" then <button type="button" class="btn btn-sm btn-ghost" onClick={fun _ -> status s.id "completed"}>Complete Sprint</button>}
+            </div>
+          </div>
+          <div class="sprint-rows">
+            {if tasks = [] then <div class="small muted">Drop tasks here to schedule them.</div>}
+            {List.map (fun t -> row t 0 "→ Backlog") tasks}
+          </div>
+        </section>) b.sprints}
+      <section data-sprint="backlog" class={classes [ ("panel", true); ("drop-target", !over = 0 && !dragged > 0) ]}
+        onDragOver={fun e -> Event.prevent e; over := 0} onDrop={fun e -> Event.prevent e; move !dragged 0}>
+        <div class="row-between"><h2>Product Backlog ({List.length backlog})</h2><span class="small muted">Drag into any sprint above</span></div>
+        <div class="sprint-rows">
+          {if backlog = [] then <div class="small muted">The backlog is empty.</div>}
+          {List.map (fun t -> row t (if active > 0 then active else -1) "+ Active Sprint") backlog}
+        </div>
+      </section>
+    </div>
+    {if !planning then
+      <div class="modal-backdrop" onClick={fun _ -> planning := false}>
+        <div class="modal-card" role="dialog" aria-modal="true" aria-label="Plan a sprint" onClick={fun e -> Event.stop e}>
+          <div class="modal-head"><h2>Plan New Sprint</h2><button type="button" class="icon-btn" aria-label="Close" onClick={fun _ -> planning := false}>×</button></div>
+          <form class="stack" onSubmit={plan}>
+            <label class="field"><span>Sprint Name</span><input name="name" type="text" value={name} onInput={fun e -> name := Event.value e} placeholder="Sprint 17 - Mobile" required /></label>
+            <label class="field"><span>Sprint Goal</span><input name="goal" type="text" value={goal} onInput={fun e -> goal := Event.value e} /></label>
+            <div class="form-grid-2">
+              <label class="field"><span>Start Date</span><input name="first" type="date" value={first} onInput={fun e -> first := Event.value e} required /></label>
+              <label class="field"><span>End Date</span><input name="last" type="date" value={last} onInput={fun e -> last := Event.value e} required /></label>
+            </div>
+            {if !error <> "" then <div class="alert alert-danger">{error}</div>}
+            <div class="row-between"><button type="button" class="btn btn-ghost" onClick={fun _ -> planning := false}>Cancel</button><button type="submit" class="btn btn-primary">Create Sprint</button></div>
+          </form>
+        </div>
+      </div>}
+  </div>

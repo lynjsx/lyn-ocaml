@@ -1,0 +1,21 @@
+[@server] [@public] [@rate_limit 60, 60]
+let quote_delivery items =
+  if items < 1 || items > 100 then refuse "Between 1 and 100 items";
+  if items >= 5 then "Free delivery in 2 days" else "Delivery in 2 days for $4"
+
+(* Asks the server, and shows its answer: the `if` follows the state in the browser *)
+let DeliveryQuote () =
+  let items = state 1 in
+  let answer = state "" in
+  if !answer <> "" then
+    <div class="card">
+      <strong>{answer}</strong>
+      {" "}<button type="button" class="btn" onClick={fun _ -> answer := ""}>Change</button>
+    </div>
+  else
+    <div class="card">
+      <strong>Delivery:</strong> {items} items
+      {" "}<button type="button" class="btn" disabled={!items <= 1} onClick={fun _ -> decr items}>Less</button>
+      {" "}<button type="button" class="btn" onClick={fun _ -> incr items}>More</button>
+      {" "}<button type="button" class="btn btn-primary" onClick={fun _ -> answer := quote_delivery !items}>Ask the shop</button>
+    </div>

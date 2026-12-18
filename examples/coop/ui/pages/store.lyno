@@ -1,0 +1,90 @@
+open Ui.Actions
+open Ui.Components.Parts
+
+[@route "GET", "/store"] [@permission "member.use"]
+let Store () =
+  let data = live "coop" (Mart.load_store ()) in
+  let category = state "All" in
+  let cart = state [] in
+  let payment = state "savings" in
+  let delivery = state false in
+  let address = state "" in
+  let months = state "12" in
+  let down = state "2000" in
+  let maker = state 0 in
+  let good = state "" in
+  let bad = state "" in
+  let d = !data in
+  let shown = List.filter (fun (p : Mart.product) -> !category = "All" || p.category = !category) d.products in
+  let lines = List.filter_map (fun (id, qty) -> Option.map (fun (p : Mart.product) -> (p, qty)) (List.find_opt (fun (p : Mart.product) -> p.id = id) d.products)) !cart in
+  let total = Lending.sum (fun ((p : Mart.product), qty) -> p.price * qty) lines in
+  let in_cart id = Option.value ~default:0 (List.assoc_opt id !cart) in
+  let add id = cart := if in_cart id > 0 then List.map (fun (p, qty) -> (p, if p = id then qty + 1 else qty)) !cart else !cart @ [ (id, 1) ] in
+  let less id = cart := List.filter (fun (_, qty) -> qty > 0) (List.map (fun (p, qty) -> (p, if p = id then qty - 1 else qty)) !cart) in
+  let checkout e =
+    Event.prevent e;
+    good := ""; bad := "";
+    try
+      let code = Mart.place_order !cart ~payment:!payment ~address:(if !delivery then !address else "") ~months:(Money.whole !months) ~down:(if !payment = "loan" then Money.read !down else 0) ~maker:!maker in
+      cart := [];
+      data := Mart.load_store ();
+      good := "Your order is " ^ code ^ "."
+    with Refused why -> bad := why
+  in
+  let hand_over id = good := ""; bad := ""; try Mart.hand_over id; data := Mart.load_store (); good := "The order is handed over." with Refused why -> bad := why in
+  Page.title "Store - BayaniCoop";
+  <>
+    <Top title="Coop Mart Online Store" text="Groceries, home goods and appliances at member prices">
+      <span class="badge badge-success">Savings: {Money.show d.me.savings}</span><span class="badge badge-primary">Cart: {Lending.sum snd !cart} item(s)</span>
+    </Top>
+    <main class="content">
+      <Notice good={!good} bad={!bad} />
+      <div class="row-actions">{List.map (fun name -> <button type="button" class={classes [ ("btn btn-sm", true); ("btn-primary", !category = name) ]} onClick={fun _ -> category := name}>{name}</button>) ("All" :: categories)}</div>
+      <div class="grid grid-2">
+        <div class="card">
+          <div class="card-header"><h2 class="card-title">Catalog ({List.length shown})</h2></div>
+          <div class="table-wrap"><table>
+            <thead><tr><th>Product</th><th class="num">Member Price</th><th class="num">Stock</th><th>Add</th></tr></thead>
+            <tbody>
+              {List.map (fun (p : Mart.product) ->
+                <tr key={string_of_int p.id} data-sku={p.sku}><td><strong>{p.name}</strong><div class="card-sub">{p.category} · Retail {Money.show p.retail}</div></td><td class="num"><strong>{Money.show p.price}</strong></td><td class="num">{p.stock}</td>
+                  <td><button type="button" class="btn btn-primary btn-sm" disabled={p.stock <= in_cart p.id} onClick={fun _ -> add p.id}>+ Cart</button></td></tr>) shown}
+            </tbody>
+          </table></div>
+        </div>
+        <div class="card">
+          <div class="card-header"><div><h2 class="card-title">Checkout Cart</h2><div class="card-sub">Total: {Money.show total}</div></div>{if lines <> [] then <button type="button" class="btn btn-sm" onClick={fun _ -> cart := []}>Clear</button>}</div>
+          {if lines = [] then <div class="empty-state">Add items from Coop Mart to place an order.</div>
+           else
+            <form class="form-grid" name="checkout" onSubmit={checkout}>
+              <div class="field full">
+                {List.map (fun ((p : Mart.product), qty) -> <div key={string_of_int p.id} class="row-actions row-middle"><button type="button" class="btn btn-sm" aria-label={"One less: " ^ p.name} onClick={fun _ -> less p.id}>−</button><span>{qty} × {p.name} — {Money.show (p.price * qty)}</span></div>) lines}
+              </div>
+              <label class="field"><span>Payment</span><select name="payment" value={payment} onChange={fun e -> payment := Event.value e}><option value="savings">Deduct Regular Savings</option><option value="cash">Cash on Pickup/Delivery</option><option value="loan">Appliance Loan Financing</option></select></label>
+              <label class="field"><span>Fulfillment</span><select name="delivery" value={if !delivery then "delivery" else "pickup"} onChange={fun e -> delivery := Event.value e = "delivery"}><option value="pickup">Coop Mart Counter Pickup</option><option value="delivery">Home Delivery</option></select></label>
+              {if !delivery then <label class="field full"><span>Delivery Address</span><input name="address" value={address} onInput={fun e -> address := Event.value e} placeholder="Street, Barangay, City" required /></label>}
+              {if !payment = "loan" then
+                <>
+                  <label class="field"><span>Down Payment (₱)</span><input name="down" type="number" min="0" step="any" value={down} onInput={fun e -> down := Event.value e} /></label>
+                  <label class="field"><span>Term (months)</span><input name="months" type="number" min="6" max="24" value={months} onInput={fun e -> months := Event.value e} /></label>
+                  <label class="field full"><span>Co-Maker</span><select name="maker" value={string_of_int !maker} onChange={fun e -> maker := Money.id (Event.value e)}><option value="0">— Select Co-Maker —</option>{people_options d.people}</select></label>
+                </>}
+              <div class="field full"><button type="submit" class="btn btn-primary">Place Order ({Money.show total})</button></div>
+            </form>}
+        </div>
+      </div>
+      <div class="card">
+        <div class="card-header"><h2 class="card-title">{if allowed "orders.fulfil" then "All Coop Mart Orders" else "My Orders"}</h2></div>
+        {if d.orders = [] then <div class="empty-state">There are no orders yet.</div>
+         else
+          <div class="table-wrap"><table>
+            <thead><tr><th>Order #</th><th>Member</th><th>Items</th><th class="num">Total</th><th>Payment</th><th>Status</th>{if allowed "orders.fulfil" then <th>Action</th>}</tr></thead>
+            <tbody>
+              {List.map (fun (o : Mart.order) ->
+                <tr key={string_of_int o.id}><td class="mono">{o.code}</td><td>{o.who}</td><td>{o.what}</td><td class="num">{Money.show o.total}</td><td>{payment_words o.payment}</td><td><span class={state_class o.status}>{order_words o.status}</span></td>
+                  {if allowed "orders.fulfil" then <td>{if o.status = "pending" || o.status = "ready" then <button type="button" class="btn btn-primary btn-sm" onClick={fun _ -> hand_over o.id}>Mark Completed</button> else <span class="muted">—</span>}</td>}</tr>) d.orders}
+            </tbody>
+          </table></div>}
+      </div>
+    </main>
+  </>

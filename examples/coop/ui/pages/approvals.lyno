@@ -1,0 +1,77 @@
+open Ui.Actions
+open Ui.Components.Parts
+open Ui.Components.Decide
+
+[@route "GET", "/approvals"] [@permission "loans.review"]
+let Approvals () =
+  let data = live "coop" (Desk.load_desk ()) in
+  let good = state "" in
+  let bad = state "" in
+  let start () = good := ""; bad := "" in
+  let finish text = data := Desk.load_desk (); good := text in
+  let member id yes = start (); try Desk.decide_member id yes; finish (if yes then "The member is in, with their share capital." else "The application is turned down.") with Refused why -> bad := why in
+  let review id yes = start (); try Credit.review id yes; finish "The review is recorded." with Refused why -> bad := why in
+  let vote id yes = start (); try Credit.vote_loan id yes; finish "Your vote is recorded." with Refused why -> bad := why in
+  let pay_out id = start (); try Credit.pay_out id; finish "The loan is paid out." with Refused why -> bad := why in
+  let voucher id yes = start (); try Fund.decide id yes; finish (if yes then "The voucher is approved." else "The voucher is rejected.") with Refused why -> bad := why in
+  let hand_out id = start (); try Fund.hand_out id; finish "The cash is handed out." with Refused why -> bad := why in
+  let director = allowed "board.vote" in
+  let my_id = Accounts.my_id () in
+  let d = !data in
+  Page.title "Approvals - BayaniCoop";
+  <>
+    <Top title="Approvals Queue" text="New members, credit reviews, votes of the board, payouts and petty cash"><></></Top>
+    <main class="content">
+      <Notice good={!good} bad={!bad} />
+      <div class="card" data-queue="members">
+        <div class="card-header"><h2 class="card-title">Pending Membership Applications ({List.length d.applicants})</h2></div>
+        {if d.applicants = [] then <div class="empty-state">No pending member signups.</div>
+         else
+          <div class="table-wrap"><table>
+            <thead><tr><th>Code</th><th>Applicant</th><th>Email</th><th class="num">CBU Pledge</th><th>Decision</th></tr></thead>
+            <tbody>{List.map (fun (m : Desk.applicant) -> <tr key={string_of_int m.id}><td class="mono">{m.code}</td><td><strong>{m.name}</strong><div class="card-sub">{m.department}</div></td><td>{m.email}</td><td class="num">{Money.show m.pledge}</td><td><Decide yes="Approve & Activate" onAnswer={fun yes -> member m.id yes} /></td></tr>) d.applicants}</tbody>
+          </table></div>}
+      </div>
+      <div class="grid grid-2">
+        <div class="card" data-queue="loans">
+          <div class="card-header"><h2 class="card-title">Credit Desk &amp; Disbursement ({List.length d.loans})</h2></div>
+          {if d.loans = [] then <div class="empty-state">No loans in the staff queue.</div>
+           else
+            <div class="table-wrap"><table>
+              <thead><tr><th>Loan #</th><th>Borrower</th><th class="num">Principal</th><th>Status</th><th>Action</th></tr></thead>
+              <tbody>
+                {List.map (fun (l : Credit.loan) ->
+                  <tr key={string_of_int l.id}><td class="mono">{l.code}</td><td>{l.borrower}<div class="card-sub">{l.purpose}</div></td><td class="num">{Money.show l.principal}</td><td><span class={state_class l.status}>{Lending.words l.status}</span></td>
+                    <td>{if l.who = my_id then <span class="muted">Yours: somebody else decides</span> else if l.status = "review" then <Decide yes="Approve" onAnswer={fun yes -> review l.id yes} /> else <button type="button" class="btn btn-primary btn-sm" onClick={fun _ -> pay_out l.id}>Disburse Funds</button>}</td></tr>) d.loans}
+              </tbody>
+            </table></div>}
+        </div>
+        <div class="card" data-queue="board">
+          <div class="card-header"><h2 class="card-title">Board Quorum Loan Approvals ({List.length d.board})</h2></div>
+          {if d.board = [] then <div class="empty-state">No large loans wait for the board.</div>
+           else
+            <div class="table-wrap"><table>
+              <thead><tr><th>Loan #</th><th>Borrower</th><th class="num">Principal</th><th>Votes</th><th>Action</th></tr></thead>
+              <tbody>
+                {List.map (fun (l : Credit.loan) ->
+                  <tr key={string_of_int l.id}><td class="mono">{l.code}</td><td>{l.borrower}</td><td class="num">{Money.show l.principal}</td><td>{l.votes} vote(s)</td>
+                    <td>{if not director then <span class="muted">Director required</span> else if l.voted then <span class="muted">You voted</span> else if l.who = my_id then <span class="muted">Yours</span> else <Decide yes="Vote Approve" onAnswer={fun yes -> vote l.id yes} />}</td></tr>) d.board}
+              </tbody>
+            </table></div>}
+        </div>
+      </div>
+      <div class="card" data-queue="vouchers">
+        <div class="card-header"><h2 class="card-title">Petty Cash Voucher Approvals ({List.length d.vouchers})</h2></div>
+        {if d.vouchers = [] then <div class="empty-state">No pending petty cash vouchers.</div>
+         else
+          <div class="table-wrap"><table>
+            <thead><tr><th>Voucher</th><th>Payee</th><th>Purpose</th><th class="num">Amount</th><th>Status</th><th>Action</th></tr></thead>
+            <tbody>
+              {List.map (fun (v : Fund.voucher) ->
+                <tr key={string_of_int v.id}><td class="mono">{v.code}</td><td>{v.payee}<div class="card-sub">by {v.who}</div></td><td>{v.purpose}</td><td class="num">{Money.show v.amount}</td><td><span class={state_class v.status}>{v.status}</span></td>
+                  <td>{if v.status = "approved" then <button type="button" class="btn btn-primary btn-sm" onClick={fun _ -> hand_out v.id}>Disburse</button> else if v.mine then <span class="muted">Yours: somebody else decides</span> else <Decide yes="Approve" onAnswer={fun yes -> voucher v.id yes} />}</td></tr>) d.vouchers}
+            </tbody>
+          </table></div>}
+      </div>
+    </main>
+  </>

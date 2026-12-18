@@ -1,0 +1,3 @@
+(* The same page for another project *)
+let ProjectChips ~(page : string) ~(code : string) () =
+  <>{List.map (fun (p : Board.project) -> <a href={page ^ "?project=" ^ url_encode p.code} class={classes [ ("chip", true); ("active", p.code = code) ]}>{p.code}</a>) (Board.projects ())}</>

@@ -1,0 +1,5 @@
+(library
+ (name lyn_compiler)
+ (public_name lyn_ocaml.compiler)
+ (libraries lyn unix threads.posix)
+ (flags (:standard -w -a+8+26-32)))

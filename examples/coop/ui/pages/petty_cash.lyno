@@ -1,0 +1,90 @@
+open Ui.Actions
+open Ui.Components.Parts
+open Ui.Components.Decide
+
+[@route "GET", "/petty-cash"] [@permission "fund.use"]
+let PettyCash () =
+  let data = live "coop" (Fund.load_fund ()) in
+  let payee = state "" in
+  let category = state "Office Supplies" in
+  let amount = state "1200" in
+  let purpose = state "" in
+  let receipt = state "" in
+  let refill = state "5000" in
+  let note = state "" in
+  let settling = state 0 in
+  let spent = state "" in
+  let bill = state "" in
+  let good = state "" in
+  let bad = state "" in
+  let start () = good := ""; bad := "" in
+  let finish text = data := Fund.load_fund (); good := text in
+  let ask e =
+    Event.prevent e; start ();
+    try Fund.ask ~payee:!payee ~category:!category ~amount:(Money.read !amount) ~purpose:!purpose ~receipt:!receipt; payee := ""; purpose := ""; receipt := ""; finish "The voucher waits for somebody else's approval." with Refused why -> bad := why
+  in
+  let decide id yes = start (); try Fund.decide id yes; finish (if yes then "The voucher is approved." else "The voucher is rejected.") with Refused why -> bad := why in
+  let hand_out id = start (); try Fund.hand_out id; finish "The cash is handed out." with Refused why -> bad := why in
+  let settle e = Event.prevent e; start (); try Fund.settle !settling (Money.read !spent) !bill; settling := 0; finish "The voucher is settled." with Refused why -> bad := why in
+  let fill e = Event.prevent e; start (); try Fund.refill (Money.read !refill) !note; note := ""; finish "The fund is replenished." with Refused why -> bad := why in
+  let d = !data in
+  let fund = d.money in
+  Page.title "Petty cash - BayaniCoop";
+  <>
+    <Top title="Petty Cash Revolving Fund" text={"At most " ^ Money.show fund.ceiling}>
+      <span class={if fund.petty <= fund.low then "badge badge-danger" else "badge badge-success"}>Balance: {Money.show fund.petty}</span>
+    </Top>
+    <main class="content">
+      <Notice good={!good} bad={!bad} />
+      <div class="grid grid-3">
+        <Stat label="Current Cash Balance" value={Money.show fund.petty} note={"Alert threshold: " ^ Money.show fund.low} />
+        <Stat label="Fund Ceiling" value={Money.show fund.ceiling} note={"Room for " ^ Money.show (fund.ceiling - fund.petty)} />
+        <Stat label="Total Vouchers" value={string_of_int (List.length d.vouchers)} note={string_of_int d.refills ^ " replenishment(s)"} />
+      </div>
+      <div class="card">
+        <div class="card-header"><h2 class="card-title">Petty Cash Vouchers</h2></div>
+        <div class="table-wrap"><table>
+          <thead><tr><th>Voucher</th><th>Payee</th><th>Purpose</th><th class="num">Amount</th><th>Receipt</th><th>Status</th><th>Action</th></tr></thead>
+          <tbody>
+            {List.map (fun (v : Fund.voucher) ->
+              <tr key={string_of_int v.id}><td class="mono">{v.code}</td><td><strong>{v.payee}</strong><div class="card-sub">{v.category} · {v.who}</div></td><td>{v.purpose}</td><td class="num">{Money.show v.amount}{if v.status = "liquidated" then <div class="card-sub">spent {Money.show v.spent}</div>}</td><td class="mono">{v.receipt}</td><td><span class={state_class v.status}>{v.status}</span></td>
+                <td>{match v.status with
+                     | "requested" -> if v.mine then <span class="muted">Yours: somebody else decides</span> else <Decide yes="Approve" onAnswer={fun yes -> decide v.id yes} />
+                     | "approved" -> <button type="button" class="btn btn-primary btn-sm" onClick={fun _ -> hand_out v.id}>Disburse</button>
+                     | "disbursed" -> <button type="button" class="btn btn-sm" onClick={fun _ -> settling := v.id; spent := string_of_int (v.amount / 100); bill := v.receipt}>Liquidate</button>
+                     | _ -> <span class="muted">—</span>}</td></tr>) d.vouchers}
+          </tbody>
+        </table></div>
+      </div>
+      {if !settling > 0 then
+        <div class="card">
+          <div class="card-header"><h2 class="card-title">Liquidate {Fund.code !settling}</h2></div>
+          <form class="form-grid" name="settle" onSubmit={settle}>
+            <label class="field"><span>Actually Spent (₱)</span><input name="spent" type="number" min="0" step="any" value={spent} onInput={fun e -> spent := Event.value e} required /></label>
+            <label class="field"><span>Official Receipt</span><input name="bill" value={bill} onInput={fun e -> bill := Event.value e} required /></label>
+            <div class="field full row-actions"><button type="submit" class="btn btn-primary">Settle Voucher</button><button type="button" class="btn" onClick={fun _ -> settling := 0}>Cancel</button></div>
+          </form>
+        </div>}
+      <div class="grid grid-2">
+        <div class="card">
+          <div class="card-header"><h2 class="card-title">Request Petty Cash Voucher</h2></div>
+          <form class="form-grid" name="voucher" onSubmit={ask}>
+            <label class="field"><span>Payee</span><input name="payee" value={payee} onInput={fun e -> payee := Event.value e} placeholder="Vendor / Courier" required /></label>
+            <label class="field"><span>Category</span><input name="category" value={category} onInput={fun e -> category := Event.value e} required /></label>
+            <label class="field"><span>Amount (₱)</span><input name="amount" type="number" min="50" step="any" value={amount} onInput={fun e -> amount := Event.value e} required /></label>
+            <label class="field"><span>Receipt / Estimate Ref</span><input name="receipt" value={receipt} onInput={fun e -> receipt := Event.value e} placeholder="OR-12345" /></label>
+            <label class="field full"><span>Purpose</span><input name="purpose" value={purpose} onInput={fun e -> purpose := Event.value e} placeholder="What it is for" required /></label>
+            <div class="field full"><button type="submit" class="btn btn-primary">Submit Voucher</button></div>
+          </form>
+        </div>
+        <div class="card">
+          <div class="card-header"><h2 class="card-title">Replenish Revolving Fund</h2></div>
+          <form class="form-grid" name="refill" onSubmit={fill}>
+            <label class="field full"><span>Replenishment Amount (₱)</span><input name="refill" type="number" min="100" step="any" value={refill} onInput={fun e -> refill := Event.value e} required /></label>
+            <label class="field full"><span>Treasury Note</span><input name="note" value={note} onInput={fun e -> note := Event.value e} placeholder="Mid-month replenishment" /></label>
+            <div class="field full"><button type="submit" class="btn btn-primary">Replenish Fund</button></div>
+          </form>
+        </div>
+      </div>
+    </main>
+  </>

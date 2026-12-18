@@ -1,0 +1,45 @@
+open Ui.Actions
+
+[@route "GET", "/team"] [@permission "tasks.view"]
+let Team () =
+  let members = live "board" (Team.load_team ()) in
+  let toast = context "toast" "" in
+  let address = state (Auth.need_user ()).email in
+  let sending = state false in
+  let error = state "" in
+  let send e =
+    Event.prevent e;
+    sending := true;
+    error := "";
+    (try Team.send_digest !address; toast := "Sent the digest to " ^ !address with Refused why -> error := why);
+    sending := false
+  in
+  Page.title "Team & Digest - SprintFlow";
+  <div class="page">
+    <header class="page-head"><div><h1>Team Capacity &amp; Digest</h1><p class="muted">Story points of {List.length !members} people, as they are now.</p></div></header>
+    <section class="team-grid">
+      {List.map (fun (m : Team.member) ->
+        <article key={string_of_int m.person.id} class="panel">
+          <div class="row-between">
+            <div class="row-gap"><div class="avatar" style={"background: " ^ m.person.color}>{Accounts.initials m.person.name}</div><div><strong>{m.person.name}</strong><div class="small muted">{m.person.title}</div></div></div>
+            <span class={classes [ ("pill", true); ("pill-danger", m.used > 100); ("pill-active", m.used <= 100) ]}>{m.used}%</span>
+          </div>
+          <div class="util-bar-wrap">
+            <div class="row-between small"><span>Active Load</span><strong>{m.left} / {m.person.capacity} pts</strong></div>
+            <div class="progress-track"><div class={classes [ ("progress-fill", true); ("fill-danger", m.used > 100) ]} style={Printf.sprintf "width: %d%%" (min 100 m.used)}></div></div>
+          </div>
+          <div class="row-between small muted"><span>{m.tasks} open tasks</span><span>{m.finished} pts done</span></div>
+        </article>) !members}
+    </section>
+    <section class="panel">
+      <h2>Email Digest</h2>
+      <p class="small muted">Who has how much to do, by mail.</p>
+      {if allowed "team.digest" then
+        <form class="inline-form" onSubmit={send}>
+          <input name="address" type="email" value={address} onInput={fun e -> address := Event.value e} required />
+          <button type="submit" class="btn btn-primary" disabled={!sending}>{if !sending then "Sending..." else "✉ Send Digest Email"}</button>
+        </form>
+       else <p class="small muted">Admins and leads can send it.</p>}
+      {if !error <> "" then <div class="alert alert-danger">{error}</div>}
+    </section>
+  </div>

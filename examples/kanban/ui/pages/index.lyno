@@ -1,0 +1,149 @@
+(* The board: drag and drop, filters, quick add, the drawer of a task and the form of a column *)
+open Ui.Actions
+
+[@route "GET", "/"] [@permission "tasks.view"]
+let Index ?(project = "SFL") () =
+  let board = live "board" (Tasks.load_board project) in
+  let toast = context "toast" "" in
+  let priority = state "all" in
+  let sprint = state "all" in
+  let assignee = state 0 in
+  let search = state "" in
+  let dragged = state 0 in
+  let over_col = state 0 in
+  let over_task = state 0 in
+  let quick = state 0 in
+  let quick_title = state "" in
+  let opened = state (None : Board.detail option) in
+  let form = state (None : Board.column option) in
+  let can_edit = allowed "tasks.edit" in
+  let can_create = allowed "tasks.create" in
+  let can_delete = allowed "tasks.delete" in
+  let can_columns = allowed "columns.edit" in
+  let b = !board in
+  let active = Board.active b in
+  let needle = String.lowercase_ascii (String.trim !search) in
+  let visible =
+    List.filter
+      (fun (t : Board.task) ->
+        (!sprint = "all" || (!sprint = "backlog" && t.sprint = 0) || (!sprint = "active" && t.sprint = active) || !sprint = string_of_int t.sprint)
+        && (!priority = "all" || t.priority = !priority)
+        && (!assignee = 0 || t.assignee = !assignee)
+        && contains (String.lowercase_ascii (String.concat " " (t.code :: t.title :: t.who :: t.labels))) needle)
+      b.tasks
+  in
+  let finished = Board.finished b in
+  let all = List.length b.tasks in
+  let refresh text = board := Tasks.load_board project; if text <> "" then toast := text in
+  let end_drag _ = dragged := 0; over_col := 0; over_task := 0 in
+  let move id col before =
+    end_drag ();
+    if id > 0 && id <> before then try refresh (Tasks.move_task id col before) with Refused why -> toast := why
+  in
+  let add e =
+    Event.prevent e;
+    try
+      let t = Tasks.create_task ~project:b.project.id ~col:!quick ~sprint:active !quick_title in
+      quick := 0;
+      quick_title := "";
+      refresh ("Created " ^ t.code ^ ": " ^ t.title)
+    with Refused why -> toast := why
+  in
+  let show id = try opened := Some (Tasks.open_task id) with Refused why -> toast := why in
+  Page.title (b.project.name ^ " - SprintFlow");
+  <div class="page">
+    <header class="page-head">
+      <div>
+        <div class="row-gap"><span class="proj-key-badge" style={"background: " ^ b.project.color}>{b.project.code}</span><h1>{b.project.name}</h1></div>
+        <p class="muted">Drag cards across columns, or drop one onto another to put it before that one.</p>
+      </div>
+      <div class="head-actions">
+        {if can_columns then <button type="button" class="btn btn-ghost" onClick={fun _ -> form := Some { id = 0; name = ""; color = "#6366f1"; most = 0; finished = false; before = 0; after = 0 }}>+ Add Column</button>}
+        {if can_create then <button type="button" class="btn btn-primary" onClick={fun _ -> (match b.columns with _ :: c :: _ -> quick := c.id | c :: _ -> quick := c.id | [] -> ()); quick_title := ""}>+ New Task</button>}
+      </div>
+    </header>
+    <section class="kpi-strip">
+      <div class="kpi-card"><div class="kpi-label">Open Tasks</div><div class="kpi-val">{all - List.length finished}</div><div class="kpi-sub">{List.length finished} completed · {all} total</div></div>
+      <div class="kpi-card"><div class="kpi-label">Completion</div><div class="kpi-val">{Board.percent (Board.points finished) (Board.points b.tasks)}%</div><div class="kpi-sub">{Board.points finished} / {Board.points b.tasks} story points</div></div>
+      <div class="kpi-card"><div class="kpi-label">Active Cards</div><div class="kpi-val">{List.length visible}</div><div class="kpi-sub">Matching current filters</div></div>
+      <div class="kpi-card"><div class="kpi-label">WIP Alerts</div><div class={classes [ ("kpi-val", true); ("text-danger", Board.too_full b > 0) ]}>{Board.too_full b}</div><div class="kpi-sub">Columns over WIP limit</div></div>
+    </section>
+    <section class="toolbar">
+      <div class="filter-group">
+        {List.map (fun p -> <button type="button" class={classes [ ("chip", true); ("prio-" ^ p, p <> "all"); ("active", !priority = p) ]} onClick={fun _ -> priority := p}>{if p = "all" then "All Priorities" else String.capitalize_ascii p}</button>) ("all" :: Board.priorities)}
+      </div>
+      <div class="toolbar-right">
+        <select class="compact-select" aria-label="Sprint" value={sprint} onChange={fun e -> sprint := Event.value e}>
+          <option value="all">All Sprints &amp; Backlog</option><option value="active">Active Sprint Only</option><option value="backlog">Backlog Only</option>
+          {List.map (fun (s : Board.sprint) -> <option value={string_of_int s.id}>{s.name}</option>) b.sprints}
+        </select>
+        <select class="compact-select" aria-label="Assignee" value={string_of_int !assignee} onChange={fun e -> assignee := Option.value ~default:0 (int_of_string_opt (Event.value e))}>
+          <option value="0">All Assignees</option>
+          {List.map (fun (p : Accounts.person) -> <option value={string_of_int p.id}>{p.name}</option>) b.people}
+        </select>
+        <input type="search" class="search-input" aria-label="Search" placeholder="Search code, title, label..." value={search} onInput={fun e -> search := Event.value e} />
+      </div>
+    </section>
+    <section class="kanban-board">
+      {List.map (fun (col : Board.column) ->
+        let cards = Board.in_column visible col.id in
+        let full = Board.full col (List.length (Board.in_column b.tasks col.id)) in
+        <div key={string_of_int col.id} data-col={col.name} class={classes [ ("kanban-col", true); ("drop-target", !over_col = col.id && !dragged > 0); ("wip-exceeded", full) ]}
+          onDragOver={fun e -> Event.prevent e; over_col := col.id; over_task := 0}
+          onDrop={fun e -> Event.prevent e; move !dragged col.id 0}>
+          <div class="col-head">
+            <div class="row-gap">
+              <span class="dot" style={"background: " ^ col.color}></span><h2 class="col-title">{col.name}</h2>
+              <span class={classes [ ("col-count", true); ("wip-warn", full) ]}>{List.length cards}{if col.most > 0 then Printf.sprintf "/%d" col.most else ""}</span>
+            </div>
+            <div class="row-gap">
+              {if can_columns then <button type="button" class="icon-btn" title="Edit column and WIP limit" onClick={fun _ -> form := Some col}>✎</button>}
+              {if can_create then <button type="button" class="icon-btn" title="Quick-add task" onClick={fun _ -> quick := col.id; quick_title := ""}>+</button>}
+            </div>
+          </div>
+          {if !quick = col.id then
+            <form class="quick-form" onSubmit={add}>
+              <input name="quick" type="text" class="quick-input" placeholder="Task title (Enter to add)..." value={quick_title} onInput={fun e -> quick_title := Event.value e} required />
+              <div class="row-gap"><button type="submit" class="btn btn-sm btn-primary">Add</button><button type="button" class="btn btn-sm btn-ghost" onClick={fun _ -> quick := 0}>Cancel</button></div>
+            </form>}
+          <div class="col-cards">
+            {if cards = [] then <div class="empty-col">Drop task here</div>}
+            {List.map (fun (t : Board.task) ->
+              <article key={string_of_int t.id} data-task={t.code} draggable={if can_edit then "true" else "false"}
+                class={classes [ ("task-card", true); ("prio-border-" ^ t.priority, true); ("dragging", !dragged = t.id); ("drop-before", !over_task = t.id && !dragged <> t.id) ]}
+                onDragStart={fun e -> dragged := t.id; Event.set_data e (string_of_int t.id)}
+                onDragOver={fun e -> Event.prevent e; Event.stop e; over_col := col.id; over_task := t.id}
+                onDrop={fun e -> Event.prevent e; Event.stop e; move !dragged col.id t.id}
+                onDragEnd={end_drag}
+                onClick={fun _ -> show t.id}>
+                <div class="card-top">
+                  <span class="task-code">{t.code}</span>
+                  <div class="row-gap"><span class={"type-pill type-" ^ t.kind}>{String.uppercase_ascii t.kind}</span><span class="pts-pill">{t.points}pt</span></div>
+                </div>
+                <h3 class="card-title">{t.title}</h3>
+                {if t.labels <> [] then <div class="label-row">{List.map (fun l -> <span class="label-chip">{l}</span>) t.labels}</div>}
+                <div class="card-foot">
+                  <div class="card-meta">
+                    <span class={"prio-dot prio-" ^ t.priority} title={t.priority}></span>
+                    {if t.checks > 0 then <span class={classes [ ("meta-tag", true); ("meta-done", t.checked = t.checks) ]}>☑ {t.checked}/{t.checks}</span>}
+                    {if t.comments > 0 then <span class="meta-tag">💬 {t.comments}</span>}
+                    {if t.files > 0 then <span class="meta-tag">📎 {t.files}</span>}
+                    {if t.due <> "" then <span class="meta-tag">📅 {String.sub t.due 5 5}</span>}
+                  </div>
+                  <div class="card-controls">
+                    {if can_edit && col.before > 0 then <button type="button" class="move-btn" title="Move left" onClick={fun e -> Event.stop e; move t.id col.before 0}>←</button>}
+                    {if can_edit && col.after > 0 then <button type="button" class="move-btn" title="Move right" onClick={fun e -> Event.stop e; move t.id col.after 0}>→</button>}
+                    <span class="mini-avatar" style={"background: " ^ t.who_color} title={t.who}>{Accounts.initials t.who}</span>
+                  </div>
+                </div>
+              </article>) cards}
+          </div>
+        </div>) b.columns}
+    </section>
+    {match !opened with
+     | Some d -> <TaskDrawer opened={d} board={b} can_edit={can_edit} can_delete={can_delete} onClose={fun () -> opened := None} onChange={refresh} />
+     | None -> <></>}
+    {match !form with
+     | Some c -> <ColumnForm project={b.project.id} id={c.id} named={c.name} tint={c.color} limit={c.most} onClose={fun () -> form := None} onChange={refresh} />
+     | None -> <></>}
+  </div>

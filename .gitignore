@@ -1,0 +1,8 @@
+_build/
+build/
+.lyn-cache/
+node_modules/
+/examples/*/data/
+/examples/*/dist/
+.env
+.DS_Store

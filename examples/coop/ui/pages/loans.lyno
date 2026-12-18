@@ -1,0 +1,86 @@
+open Ui.Actions
+open Ui.Components.Parts
+open Ui.Components.Co_maker_check
+
+[@route "GET", "/loans"] [@permission "member.use"]
+let Loans () =
+  let data = live "coop" (Credit.load_loans ()) in
+  let terms = state 1 in
+  let principal = state "20000" in
+  let months = state "12" in
+  let purpose = state "" in
+  let first = state 0 in
+  let second = state 0 in
+  let quote = state None in
+  let good = state "" in
+  let bad = state "" in
+  let d = !data in
+  let start () = good := ""; bad := "" in
+  let finish text = data := Credit.load_loans (); good := text in
+  let compute _ = start (); try quote := Some (Credit.quote !terms (Money.read !principal) (Money.whole !months)) with Refused why -> quote := None; bad := why in
+  let apply e =
+    Event.prevent e;
+    start ();
+    try
+      let code = Credit.apply !terms (Money.read !principal) (Money.whole !months) !purpose [ !first; !second ] in
+      purpose := "";
+      finish ("Your application is " ^ code ^ ".")
+    with Refused why -> bad := why
+  in
+  let answer id yes = start (); try Credit.answer_co_maker id yes; finish (if yes then "You are a co-maker now." else "You declined.") with Refused why -> bad := why in
+  let repay id from_savings = start (); try let paid = Credit.repay id from_savings in finish ("Paid " ^ Money.show paid ^ " (+10 points).") with Refused why -> bad := why in
+  Page.title "Loans - BayaniCoop";
+  <>
+    <Top title="Loans & Co-Makers" text="Calculator, co-maker guarantees, and installments">
+      <span class="badge badge-primary">CBU: {Money.show d.me.capital}</span><span class="badge badge-success">Savings: {Money.show d.me.savings}</span>
+    </Top>
+    <main class="content">
+      <Notice good={!good} bad={!bad} />
+      <div class="grid grid-2">
+        <div class="card">
+          <div class="card-header"><div><h2 class="card-title">Apply for a Member Loan</h2><div class="card-sub">See what it costs before you send it</div></div></div>
+          <form class="form-grid" name="apply" onSubmit={apply}>
+            <label class="field full"><span>Loan Product</span>
+              <select name="terms" value={string_of_int !terms} onChange={fun e -> terms := Money.id (Event.value e); quote := None}>{List.map (fun (t : Lending.terms) -> <option value={string_of_int t.id}>{t.code} · {t.name} ({Printf.sprintf "%g%%" t.rate} {if t.flat then "flat" else "diminishing"})</option>) (List.filter (fun (t : Lending.terms) -> not t.appliance) d.terms)}</select></label>
+            <label class="field"><span>Principal (₱)</span><input name="principal" type="number" min="2000" step="500" value={principal} onInput={fun e -> principal := Event.value e; quote := None} required /></label>
+            <label class="field"><span>Term (months)</span><input name="months" type="number" min="3" max="36" value={months} onInput={fun e -> months := Event.value e; quote := None} required /></label>
+            <label class="field"><span>Co-Maker #1</span><select name="first" value={string_of_int !first} onChange={fun e -> first := Money.id (Event.value e)}><option value="0">— Select Member —</option>{people_options d.people}</select></label>
+            <label class="field"><span>Co-Maker #2</span><select name="second" value={string_of_int !second} onChange={fun e -> second := Money.id (Event.value e)}><option value="0">— Optional —</option>{people_options d.people}</select></label>
+            <label class="field full"><span>Loan Purpose</span><input name="purpose" value={purpose} onInput={fun e -> purpose := Event.value e} placeholder="Tuition, home repair, emergency..." required /></label>
+            <div class="field full row-actions"><button type="button" class="btn" onClick={compute}>Compute Live Quote</button><button type="submit" class="btn btn-primary">Submit Loan Application</button></div>
+          </form>
+          {match !quote with
+           | None -> <></>
+           | Some q -> <div class="alert alert-info quote"><strong>Monthly Payment: {Money.show q.monthly}</strong> · Net Proceeds: {Money.show q.net} · Total Interest: {Money.show q.interest} · Total Payable: {Money.show q.total}</div>}
+        </div>
+        <div class="card">
+          <div class="card-header"><div><h2 class="card-title">Incoming Co-Maker Requests</h2><div class="card-sub">Guarantees that members ask you for</div></div></div>
+          {if d.asked = [] then <div class="empty-state">No co-maker invitations yet.</div>
+           else
+            <div class="table-wrap"><table>
+              <thead><tr><th>Loan #</th><th>Borrower</th><th class="num">Share</th><th>Status</th><th>Action</th></tr></thead>
+              <tbody>
+                {List.map (fun (r : Credit.request) ->
+                  <tr key={string_of_int r.id}><td class="mono">{r.code}</td><td>{r.borrower}</td><td class="num">{Money.show r.amount}</td><td><span class={state_class r.status}>{r.status}</span></td>
+                    <td>{if r.status = "pending" then <div class="row-actions"><button type="button" class="btn btn-primary btn-sm" onClick={fun _ -> answer r.id true}>Accept</button><button type="button" class="btn btn-danger btn-sm" onClick={fun _ -> answer r.id false}>Decline</button></div> else <span class="muted">—</span>}</td></tr>) d.asked}
+              </tbody>
+            </table></div>}
+        </div>
+      </div>
+      <CoMakerCheck />
+      <div class="card">
+        <div class="card-header"><h2 class="card-title">My Loans &amp; Repayment</h2></div>
+        {if d.mine = [] then <div class="empty-state">You have no loan records yet.</div>
+         else
+          <div class="table-wrap"><table>
+            <thead><tr><th>Loan #</th><th>Product</th><th class="num">Principal</th><th class="num">Monthly</th><th class="num">Remaining</th><th>Status</th><th>Repay</th></tr></thead>
+            <tbody>
+              {List.map (fun (l : Credit.loan) ->
+                <tr key={string_of_int l.id}><td class="mono">{l.code}</td><td>{l.product}<div class="card-sub">{l.purpose}</div></td><td class="num">{Money.show l.principal}</td><td class="num">{Money.show l.monthly}</td><td class="num">{Money.show l.left}</td>
+                  <td><span class={state_class l.status}>{Lending.words l.status}</span>{if l.reason <> "" then <div class="card-sub">{l.reason}</div>}</td>
+                  <td>{if l.status = "active" then <div class="row-actions"><button type="button" class="btn btn-primary btn-sm" onClick={fun _ -> repay l.id true}>Pay via Savings</button><button type="button" class="btn btn-sm" onClick={fun _ -> repay l.id false}>Pay Cash</button></div> else <span class="muted">—</span>}</td></tr>) d.mine}
+            </tbody>
+          </table></div>}
+      </div>
+    </main>
+  </>

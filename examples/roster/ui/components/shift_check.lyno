@@ -1,0 +1,21 @@
+[@server] [@permission "staff.view"]
+let check_shift_length hours =
+  if hours < 1 || hours > 24 then refuse "Between 1 and 24 hours";
+  if hours >= 9 then "Too long: split this shift" else "Allowed, with a 30-minute break"
+
+(* Asks the server, and shows its answer: the `if` follows the state in the browser *)
+let ShiftCheck () =
+  let hours = state 4 in
+  let answer = state "" in
+  if !answer <> "" then
+    <section class="panel"><div class="row-gap">
+      <strong>{answer}</strong>
+      <button type="button" class="btn btn-sm" onClick={fun _ -> answer := ""}>Change</button>
+    </div></section>
+  else
+    <section class="panel"><div class="row-gap">
+      <span><strong>Shift length:</strong> {hours} hours</span>
+      <button type="button" class="btn btn-sm" disabled={!hours <= 1} onClick={fun _ -> decr hours}>Less</button>
+      <button type="button" class="btn btn-sm" onClick={fun _ -> incr hours}>More</button>
+      <button type="button" class="btn btn-sm btn-primary" onClick={fun _ -> answer := check_shift_length !hours}>Check the rules</button>
+    </div></section>

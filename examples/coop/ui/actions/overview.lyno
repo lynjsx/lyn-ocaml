@@ -1,0 +1,30 @@
+(* The first page, the balances, and the numbers in the menu *)
+type event = { id : int; actor : string; action : string; text : string }
+type dashboard = { me : Accounts.me; debt : int; exposure : int; tickets : int; asked : Credit.request list; resolutions : Council.resolution list; entries : Books.entry list; events : event list }
+
+let mine sql = Sql.count sql [ `Int (Accounts.my_id ()) ]
+let debt () = mine "SELECT coalesce(sum(left_to_pay), 0) FROM loans WHERE member = ? AND status = 'active'"
+let exposure () = mine "SELECT coalesce(sum(k.amount), 0) FROM makers k JOIN loans l ON l.id = k.loan WHERE k.member = ? AND k.status = 'accepted' AND l.status NOT IN ('paid', 'rejected')"
+
+(* What others do is for the staff: a member sees their own lines *)
+let events () = Sql.all "SELECT * FROM log WHERE ? OR actor = ? ORDER BY id DESC LIMIT 6" [ `Bool (allowed "loans.review"); `Text (Accounts.my_name ()) ] (fun r -> { id = Sql.int r "id"; actor = Sql.text r "actor"; action = Sql.text r "action"; text = Sql.text r "text" })
+
+[@server] [@permission "member.use"]
+let load_dashboard () =
+  { me = Accounts.me (); debt = debt (); exposure = exposure (); tickets = mine "SELECT count(*) FROM tickets t WHERE t.member = ? AND t.raffle IN (SELECT raffle FROM prizes WHERE ticket IS NULL)"; asked = List.filter (fun (r : Credit.request) -> r.status = "pending") (Credit.requests ());
+    resolutions = (if allowed "board.view" then Council.resolutions "r.status = 'open'" else []); entries = Books.entries ~limit:5 (Accounts.my_id ()); events = events () }
+
+type balances = { me : Accounts.me; debt : int; exposure : int; loans : Credit.loan list; sheet : Books.sheet; entries : Books.entry list }
+
+[@server] [@permission "member.use"]
+let load_balances () = { me = Accounts.me (); debt = debt (); exposure = exposure (); loans = Credit.loans "l.member = ? AND l.status NOT IN ('paid', 'rejected')" [ `Int (Accounts.my_id ()) ]; sheet = Books.sheet (); entries = Books.entries (Accounts.my_id ()) }
+
+type badges = { asked : int; orders : int; desk : int; board : int }
+
+[@server] [@permission "member.use"]
+let load_badges () =
+  let staff = allowed "loans.review" in
+  { asked = mine "SELECT count(*) FROM makers WHERE member = ? AND status = 'pending'";
+    orders = (if staff then Sql.count "SELECT count(*) FROM orders WHERE status IN ('pending', 'ready')" [] else 0);
+    desk = (if staff then Sql.count "SELECT (SELECT count(*) FROM members WHERE role = 'pending' AND NOT gone) + (SELECT count(*) FROM loans WHERE status IN ('review', 'approved')) + (SELECT count(*) FROM vouchers WHERE status IN ('requested', 'approved'))" [] else 0);
+    board = (if allowed "board.vote" then mine "SELECT (SELECT count(*) FROM loans l WHERE l.status = 'board' AND l.member <> ?1 AND NOT EXISTS (SELECT 1 FROM votes v WHERE v.subject = 'loan' AND v.subject_id = l.id AND v.member = ?1)) + (SELECT count(*) FROM resolutions r WHERE r.status = 'open' AND NOT EXISTS (SELECT 1 FROM votes v WHERE v.subject = 'resolution' AND v.subject_id = r.id AND v.member = ?1))" else 0) }

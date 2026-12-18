@@ -1,0 +1,92 @@
+# Database
+
+SQLite, in `data/app.db`. `DATABASE` in the [environment](configuration.md) names another file.
+
+```ocaml
+(* db.ml *)
+let () =
+  Sql.migrate
+    [ ("001_teas", "CREATE TABLE teas (id INTEGER PRIMARY KEY, name TEXT NOT NULL, cents INTEGER NOT NULL, stock INTEGER NOT NULL, note TEXT)");
+      ("002_orders", "CREATE TABLE orders (id INTEGER PRIMARY KEY, tea INTEGER NOT NULL REFERENCES teas(id), who TEXT NOT NULL, packs INTEGER NOT NULL)") ]
+
+let () =
+  Sql.seed "teas" (fun () ->
+      List.iter
+        (fun (name, cents) -> ignore (Sql.insert "INSERT INTO teas (name, cents, stock) VALUES (?, ?, 40)" [ `Text name; `Int cents ]))
+        [ ("Assam", 450); ("Sencha", 600); ("Rooibos", 300) ])
+```
+
+- Each change to the tables has a name and runs one time, in order. Add new ones at the end; don't edit old ones.
+- `Sql.seed` runs one time for a database.
+
+## Reading and writing
+
+`open Db` lets `db.ml` run first, so the tables are there.
+
+```ocaml
+(* teas.ml *)
+open Db
+
+type tea = { id : int; name : string; cents : int; stock : int; note : string option }
+
+let tea r = { id = Sql.int r "id"; name = Sql.text r "name"; cents = Sql.int r "cents"; stock = Sql.int r "stock"; note = Sql.opt Sql.text r "note" }
+
+let all () = Sql.all "SELECT * FROM teas ORDER BY name" [] tea
+let find id = Sql.one "SELECT * FROM teas WHERE id = ?" [ `Int id ] tea
+let search word = Sql.all "SELECT * FROM teas WHERE name LIKE '%' || ? || '%' ORDER BY name LIMIT 50" [ `Text word ] tea
+let count () = Sql.count "SELECT count(*) FROM teas" []
+let average () = Sql.one "SELECT avg(cents) AS a FROM teas" [] (fun r -> Sql.float r "a")
+let add name cents = Sql.insert "INSERT INTO teas (name, cents, stock) VALUES (?, ?, 0)" [ `Text name; `Int cents ]
+let rename id name = ignore (Sql.run "UPDATE teas SET name = ? WHERE id = ?" [ `Text name; `Int id ])
+let describe id note = ignore (Sql.run "UPDATE teas SET note = ? WHERE id = ?" [ Sql.null (fun s -> `Text s) note; `Int id ])
+```
+
+Values go where a `?` stands, never into the text of the query.
+
+| | |
+|---|---|
+| `Sql.all`, `Sql.one` | rows; the first row as an option |
+| `Sql.insert` | the new row's id |
+| `Sql.run` | how many rows it changed |
+| `Sql.count` | the first column of the first row, a number |
+| `Sql.int`, `Sql.float`, `Sql.text`, `Sql.bool` | a column of a row |
+| `Sql.opt Sql.text r "note"` | a column that may be `NULL` |
+| `` `Int `Float `Text `Bool `Blob `Null `` | values |
+
+## All or nothing
+
+```ocaml
+(* shop/buying.ml *)
+let buy ~who tea packs =
+  Sql.transaction (fun () ->
+      if Sql.run "UPDATE teas SET stock = stock - ? WHERE id = ? AND stock >= ?" [ `Int packs; `Int tea; `Int packs ] = 0 then refuse "Not enough in stock";
+      let id = Sql.insert "INSERT INTO orders (tea, who, packs) VALUES (?, ?, ?)" [ `Int tea; `Text who; `Int packs ] in
+      Sql.after_commit (fun () -> Log.info "order %d" id);
+      id)
+```
+
+Any exception, also `refuse`, takes everything back. A transaction inside another one is part of it.
+`Sql.after_commit` is for what can't be taken back, such as mail.
+
+## On a page
+
+```ocaml
+(* ui/pages/shelf.lyno *)
+[@route "GET", "/teas"]
+let TeasPage ?(word = "") () =
+  <section>
+    <h1>{Teas.count ()} teas</h1>
+    <ul>{List.map (fun (t : Teas.tea) -> <li key={string_of_int t.id}>{t.name}: {Money.show t.cents}</li>) (Teas.search word)}</ul>
+    <TeaSearch />
+  </section>
+```
+
+Ask for what the page shows, not for whole tables: state made of rows travels to the browser with all its fields.
+
+## Backup
+
+```bash
+sqlite3 data/app.db ".backup 'backup.db'"
+```
+
+Copying the file while the app runs isn't enough: what was written last may stand in `app.db-wal`.

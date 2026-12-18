@@ -1,0 +1,50 @@
+open Ui.Actions
+
+[@route "GET", "/staff"] [@permission "staff.view"]
+let Staff () =
+  let staff = live "roster" (Staff.load_staff ()) in
+  let toast = context "toast" "" in
+  let department = state "all" in
+  let search = state "" in
+  let opened = state (None : Staff.member option) in
+  let edits = allowed "staff.edit" in
+  let departments = Roster.departments () in
+  let needle = String.lowercase_ascii (String.trim !search) in
+  let visible = List.filter (fun (m : Staff.member) -> (!department = "all" || m.code = !department) && contains (String.lowercase_ascii (m.name ^ " " ^ m.title ^ " " ^ m.skills)) needle) !staff in
+  let refresh text = staff := Staff.load_staff (); toast := text in
+  let set id active = try Staff.set_active id active; refresh (if active then "Back on the roster" else "Off the roster") with Refused why -> toast := why in
+  Page.title "Staff & Departments - ShiftGrid";
+  <div class="page">
+    <header class="page-head">
+      <div><h1>Staff &amp; Departments</h1><p class="muted">Skills, hours of this week and the most a week may have.</p></div>
+      {if edits then <button type="button" class="btn btn-primary" onClick={fun _ -> opened := Some { id = 0; name = ""; email = ""; role = "staff"; title = ""; department = 1; code = ""; color = ""; cap = 40; skills = ""; active = true; hours = 0.; rate = Some 30. }}>+ Add Employee</button>}
+    </header>
+    <ShiftCheck />
+    <section class="dept-cards">
+      {List.map (fun (d : Roster.department) ->
+        <button type="button" class={classes [ ("dept-card", true); ("active", !department = d.code) ]} onClick={fun _ -> department := if !department = d.code then "all" else d.code}>
+          <div class="row-between"><strong><span class="dot" style={"background: " ^ d.color}></span>{d.title}</strong><span class="pill pill-subtle">{d.code}</span></div>
+          <div class="small muted">At least {d.least} a day</div>
+        </button>) departments}
+    </section>
+    <div class="toolbar"><input type="search" class="search-input" aria-label="Search" placeholder="Search staff by name, title, or skill (ACLS)..." value={search} onInput={fun e -> search := Event.value e} /></div>
+    <div class="staff-grid">
+      {List.map (fun (m : Staff.member) ->
+        let used = Roster.percent m.hours (float_of_int m.cap) in
+        <article key={string_of_int m.id} data-name={m.name} class={classes [ ("staff-card", true); ("inactive", not m.active) ]}>
+          <div class="row-between">
+            <div class="row-gap"><div class="avatar" style={"background: " ^ m.color}>{Accounts.initials m.name}</div><div><strong>{m.name}</strong><div class="small muted">{m.title} · {m.code}</div></div></div>
+            <span class={classes [ ("pill", true); ("pill-ok", m.active); ("pill-subtle", not m.active) ]}>{if m.active then String.uppercase_ascii m.role else "INACTIVE"}</span>
+          </div>
+          <div class="staff-stats">
+            {match m.rate with Some r -> <div><span class="muted">Rate</span><strong>${Printf.sprintf "%.2f" r}/h</strong></div> | None -> <></>}
+            <div><span class="muted">Cap</span><strong>{m.cap}h/wk</strong></div>
+            <div><span class="muted">Scheduled</span><strong>{Roster.show m.hours}h ({used}%)</strong></div>
+          </div>
+          <div class="progress-track"><div class={classes [ ("progress-fill", true); ("fill-danger", used > 100) ]} style={Printf.sprintf "width: %d%%" (min 100 used)}></div></div>
+          <div class="skill-row">{List.map (fun s -> <span class="pill pill-subtle">{s}</span>) (List.filter (fun s -> s <> "") (String.split_on_char ',' m.skills))}</div>
+          {if edits then <div class="row-between" style="margin-top: 10px"><button type="button" class="btn btn-sm btn-ghost" onClick={fun _ -> opened := Some m}>Edit Profile</button><button type="button" class="btn btn-sm btn-ghost" onClick={fun _ -> set m.id (not m.active)}>{if m.active then "Deactivate" else "Reactivate"}</button></div>}
+        </article>) visible}
+    </div>
+    {match !opened with Some m -> <EmployeeForm member={m} departments={departments} onClose={fun () -> opened := None} onChange={refresh} /> | None -> <></>}
+  </div>

@@ -1,0 +1,67 @@
+(* The roster: who may plan sees drafts too *)
+[@server] [@permission "roster.view"]
+let load_week week = Roster.load ~drafts:(allowed "roster.edit") week
+
+[@server] [@permission "payroll.view"]
+let week_cost week = Payroll.sum (Payroll.of_week (Roster.load ~drafts:true week))
+
+let changed text = Db.log (Accounts.my_name ()) text; Live.send "roster"
+let employee id = if id <> 0 && Sql.count "SELECT count(*) FROM employees WHERE id = ? AND active" [ `Int id ] = 0 then refuse "There is no such employee"
+let department id = if Sql.count "SELECT count(*) FROM departments WHERE id = ?" [ `Int id ] = 0 then refuse "There is no such department"
+
+[@server] [@permission "roster.edit"]
+let judge_shift ~employee ~day ~first ~last ~pause ~except = Roster.judge ~employee ~day ~first ~last ~pause ~except
+
+[@server] [@permission "roster.edit"]
+let save_shift id ~employee:who ~department:dep ~day ~first ~last ~pause ~kind ~status ~notes =
+  Validate.need
+    [ ("Day", Validate.date day); ("Break", Validate.between 0 120 pause); ("Type", Validate.one_of [ "morning"; "afternoon"; "night" ] kind); ("Status", Validate.one_of [ "draft"; "published"; "open" ] status); ("Notes", Validate.at_most 200 notes) ];
+  if first = last then refuse "A shift needs a start and an end";
+  department dep;
+  employee who;
+  Sql.transaction (fun () ->
+      (match (Roster.judge ~employee:who ~day ~first ~last ~pause ~except:id).no with why :: _ -> refuse why | [] -> ());
+      let status = if who = 0 then "open" else if status = "open" then "draft" else status in
+      let values = [ `Int who; `Int dep; `Text day; `Text first; `Text last; `Int pause; `Text kind; `Text status; `Text notes ] in
+      if id = 0 then ignore (Sql.insert "INSERT INTO shifts (employee, department, day, first, last, pause, kind, status, notes) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)" values)
+      else (
+        ignore (Roster.find id);
+        ignore (Sql.run "UPDATE shifts SET employee = ?, department = ?, day = ?, first = ?, last = ?, pause = ?, kind = ?, status = ?, notes = ? WHERE id = ?" (values @ [ `Int id ]))));
+  changed (Printf.sprintf "Saved a shift on %s, %s-%s" day first last)
+
+[@server] [@permission "roster.edit"]
+let delete_shift id =
+  let s = Roster.find id in
+  ignore (Sql.run "DELETE FROM swaps WHERE shift = ?" [ `Int id ]);
+  ignore (Sql.run "DELETE FROM shifts WHERE id = ?" [ `Int id ]);
+  changed (Printf.sprintf "Deleted a shift on %s, %s-%s" s.day s.first s.last)
+
+(* An open shift goes to who asks first, if the rules allow it *)
+[@server] [@permission "roster.claim"]
+let claim_shift id =
+  Sql.transaction (fun () ->
+      let s = Roster.find id in
+      if s.status <> "open" then refuse "Somebody else has this shift now";
+      (match (Roster.judge ~employee:(Accounts.my_id ()) ~day:s.day ~first:s.first ~last:s.last ~pause:s.pause ~except:id).no with why :: _ -> refuse why | [] -> ());
+      ignore (Sql.run "UPDATE shifts SET employee = ?, status = 'published' WHERE id = ?" [ `Int (Accounts.my_id ()); `Int id ]);
+      changed (Printf.sprintf "Took the open shift on %s, %s-%s" s.day s.first s.last))
+
+[@server] [@permission "roster.publish"]
+let publish_week week =
+  let monday = Dates.week week in
+  let n = Sql.run "UPDATE shifts SET status = 'published' WHERE status = 'draft' AND day >= ? AND day <= ?" [ `Text monday; `Text (Dates.add 6 monday) ] in
+  changed (Printf.sprintf "Published %d shifts" n);
+  n
+
+(* Copies the week before as drafts: where the rules say no, the shift is open *)
+[@server] [@permission "roster.edit"]
+let copy_week week =
+  let before = Roster.shifts ~drafts:true (Dates.add (-7) (Dates.week week)) in
+  Sql.transaction (fun () ->
+      List.iter (fun (s : Roster.shift) ->
+          let day = Dates.add 7 s.day in
+          let free = s.employee > 0 && Sql.count "SELECT count(*) FROM employees WHERE id = ? AND active" [ `Int s.employee ] = 1 && (Roster.judge ~employee:s.employee ~day ~first:s.first ~last:s.last ~pause:s.pause ~except:0).no = [] in
+          ignore (Sql.insert "INSERT INTO shifts (employee, department, day, first, last, pause, kind, status, notes) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)"
+            [ `Int (if free then s.employee else 0); `Int s.department; `Text day; `Text s.first; `Text s.last; `Int s.pause; `Text s.kind; `Text (if free then "draft" else "open"); `Text s.notes ])) before);
+  changed (Printf.sprintf "Copied %d shifts from the week before" (List.length before));
+  List.length before

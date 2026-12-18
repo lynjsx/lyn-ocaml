@@ -1,0 +1,52 @@
+(* What waits for the staff and the board, and who is who *)
+type applicant = { id : int; code : string; name : string; email : string; department : string; pledge : int }
+type desk = { applicants : applicant list; loans : Credit.loan list; board : Credit.loan list; vouchers : Fund.voucher list }
+
+[@server] [@permission "loans.review"]
+let load_desk () =
+  { applicants = Sql.all "SELECT * FROM members WHERE role = 'pending' AND NOT gone ORDER BY id" [] (fun r -> { id = Sql.int r "id"; code = Sql.text r "code"; name = Sql.text r "name"; email = Sql.text r "email"; department = Sql.text r "department"; pledge = Sql.int r "pledge" });
+    loans = Credit.loans "l.status IN ('review', 'approved')" []; board = Credit.loans "l.status = 'board'" []; vouchers = Fund.vouchers "v.status IN ('requested', 'approved')" }
+
+(* A new member brings the share capital they promised; who is turned down can't sign in any more *)
+[@server] [@permission "members.approve"]
+let decide_member id yes =
+  Sql.transaction (fun () ->
+      match Sql.one "SELECT code, pledge FROM members WHERE id = ? AND role = 'pending' AND NOT gone" [ `Int id ] (fun r -> (Sql.text r "code", Sql.int r "pledge")) with
+      | None -> refuse "This application is decided"
+      | Some (code, pledge) ->
+          if yes then (
+            let pledge = max 100000 pledge in
+            ignore (Sql.run "UPDATE members SET role = 'member', title = 'Member' WHERE id = ?" [ `Int id ]);
+            Books.move id "capital" "deposit" pledge "CBU-INIT" "First share capital";
+            Books.cash pledge)
+          else ignore (Sql.run "UPDATE members SET gone = 1 WHERE id = ?" [ `Int id ]);
+          Books.changed "Members" ((if yes then "Accepted " else "Turned down ") ^ code))
+
+type employee = { id : int; code : string; name : string; title : string; department : string; salary : int option }
+type staff = { employees : employee list; terms : Lending.terms list; people : (int * string) list }
+
+(* What somebody earns goes only to the board *)
+[@server] [@permission "catalog.edit"]
+let load_staff () =
+  let board = allowed "people.edit" in
+  { employees = Sql.all "SELECT * FROM members WHERE role IN ('staff', 'director') AND NOT gone ORDER BY id" [] (fun r -> { id = Sql.int r "id"; code = Sql.text r "code"; name = Sql.text r "name"; title = Sql.text r "title"; department = Sql.text r "department"; salary = (if board then Some (Sql.int r "salary") else None) });
+    terms = Lending.all (); people = (if board then Accounts.others () else []) }
+
+[@server] [@permission "catalog.edit"]
+let add_terms ~code ~name ~rate ~flat =
+  let code = String.uppercase_ascii (String.trim code) and name = String.trim name in
+  Validate.need [ ("Code", Validate.required code); ("Code", Validate.at_most 10 code); ("Name", Validate.required name); ("Name", Validate.at_most 100 name) ];
+  if not (rate >= 0. && rate <= 60.) then refuse "The rate is from 0 to 60 percent";
+  if Sql.run "INSERT OR IGNORE INTO terms (code, name, text, rate, flat, least, most, first_month, last_month, fee, makers, ratio, board) VALUES (?, ?, '', ?, ?, 500000, 10000000, 3, 24, 1.5, 1, 0.15, 5000000)" [ `Text code; `Text name; `Float rate; `Bool flat ] = 0 then refuse "There is a loan product with this code";
+  Books.changed "Loans" ("Added the loan product " ^ name)
+
+(* The board gives roles, and nobody changes their own *)
+[@server] [@permission "people.edit"]
+let set_role id ~role ~title ~salary =
+  let title = String.trim title in
+  Validate.need [ ("Role", Validate.one_of [ "member"; "staff"; "director" ] role); ("Title", Validate.required title); ("Title", Validate.at_most 60 title) ];
+  if id = Accounts.my_id () then refuse "You can't change your own role";
+  if not (Accounts.active id) then refuse "There is no such member";
+  if salary < 0 || salary > 100000000 then refuse "This isn't a salary";
+  ignore (Sql.run "UPDATE members SET role = ?, title = ?, salary = ? WHERE id = ?" [ `Text role; `Text title; `Int (if role = "member" then 0 else salary); `Int id ]);
+  Books.changed "Members" (Accounts.name_of id ^ " is now: " ^ title)

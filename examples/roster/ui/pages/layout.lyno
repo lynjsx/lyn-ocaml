@@ -1,0 +1,38 @@
+(* Around every page (the link to the page that is open gets aria-current by itself) *)
+open Ui.Actions
+
+let Side ~(me : Auth.user) () =
+  let theme = context "theme" "light" in
+  let pending = live "roster" (Requests.count_pending ()) in
+  let leave _ = Account.sign_out (); Browser.load "/login" in
+  <aside class="sidebar">
+    <div class="brand"><span class="brand-mark">SG</span><div><div class="brand-name">ShiftGrid</div><div class="brand-sub">Lyn for OCaml</div></div></div>
+    <nav class="nav-list">
+      <a href="/" class="nav-item"><span class="nav-ic">▦</span><span>Weekly Roster</span></a>
+      <a href="/requests" class="nav-item"><span class="nav-ic">⇄</span><span>Swaps &amp; Time Off</span>{if !pending > 0 then <span class="nav-badge">{pending}</span>}</a>
+      <a href="/staff" class="nav-item"><span class="nav-ic">◎</span><span>Staff &amp; Depts</span></a>
+      <a permission="payroll.view" href="/analytics" class="nav-item"><span class="nav-ic">◩</span><span>Budget &amp; Payroll</span></a>
+    </nav>
+    <div class="sidebar-spacer"></div>
+    <div class="sidebar-tools">
+      <button type="button" class="btn btn-ghost btn-block" onClick={fun _ -> theme := if !theme = "dark" then "light" else "dark"}>{if !theme = "dark" then "☀ Switch to Light" else "☾ Switch to Dark"}</button>
+      <a permission="admin.see" href="/_lyn/admin" class="btn btn-ghost btn-block" data-reload>Admin</a>
+    </div>
+    <div class="persona-box">
+      <div class="persona-row"><div class="avatar">{Accounts.initials me.name}</div><div class="persona-meta"><div class="persona-name">{me.name}</div><div class="persona-role">{String.uppercase_ascii me.role} · {Accounts.title ()}</div></div></div>
+      <div class="persona-actions"><button type="button" class="btn btn-sm btn-ghost" onClick={leave}>Sign Out</button></div>
+    </div>
+  </aside>
+
+let Toast () =
+  let toast = context "toast" "" in
+  <div>{if !toast <> "" then <div class="toast" role="status"><span>{toast}</span><button type="button" class="toast-close" aria-label="Close" onClick={fun _ -> toast := ""}>×</button></div>}</div>
+
+let Layout ~children () =
+  let theme = context "theme" "light" in
+  match Auth.current () with
+  | None -> <div class="app-shell auth-shell"><main class="main-area auth-main">{children}</main></div>
+  | Some me ->
+    <div class={if !theme = "dark" then "dark" else "light"}>
+      <div class="app-shell"><Side me={me} /><main class="main-area">{children}</main><Toast /></div>
+    </div>

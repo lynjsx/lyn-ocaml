@@ -1,0 +1,108 @@
+open Ui.Actions
+
+let Decision ~(status : string) ~(reviewer : string) ~(can : bool) ~(yes : string) ~(onDecide : bool -> unit) () =
+  if status = "pending" && can then
+    <div class="row-gap"><button type="button" class="btn btn-sm btn-primary" onClick={fun _ -> onDecide true}>{yes}</button><button type="button" class="btn btn-sm btn-danger" onClick={fun _ -> onDecide false}>Reject</button></div>
+  else if reviewer <> "" then <div class="small muted">Reviewed by {reviewer}</div>
+  else <></>
+
+[@route "GET", "/requests"] [@permission "requests.create"]
+let Requests () =
+  let data = live "roster" (Requests.load_requests ()) in
+  let toast = context "toast" "" in
+  let tab = state "pending" in
+  let shift = state 0 in
+  let target = state 0 in
+  let swap_reason = state "" in
+  let swap_error = state "" in
+  let first = state (Dates.add 3 (Dates.today ())) in
+  let last = state (Dates.add 4 (Dates.today ())) in
+  let kind = state "pto" in
+  let reason = state "" in
+  let error = state "" in
+  let can = allowed "requests.review" in
+  let d = !data in
+  let swaps = List.filter (fun (s : Requests.swap) -> !tab = "all" || !tab = "swaps" || (!tab = "pending" && s.status = "pending")) d.swaps in
+  let off = List.filter (fun (o : Requests.off) -> !tab = "all" || !tab = "off" || (!tab = "pending" && o.status = "pending")) d.off in
+  let pending = List.length (List.filter (fun (s : Requests.swap) -> s.status = "pending") d.swaps) + List.length (List.filter (fun (o : Requests.off) -> o.status = "pending") d.off) in
+  let refresh text = data := Requests.load_requests (); toast := text in
+  let ask_swap e =
+    Event.prevent e;
+    swap_error := "";
+    try
+      Requests.ask_swap !shift !target !swap_reason;
+      swap_reason := "";
+      refresh "Your request is in"
+    with Refused why -> swap_error := why
+  in
+  let ask_off e =
+    Event.prevent e;
+    error := "";
+    try Requests.ask_off ~first:!first ~last:!last ~kind:!kind !reason; reason := ""; refresh "Your request is in" with Refused why -> error := why
+  in
+  let decide_swap id yes = try Requests.review_swap id yes; refresh (if yes then "The swap is approved" else "The swap is rejected") with Refused why -> toast := why in
+  let decide_off id yes = try Requests.review_off id yes; refresh (if yes then "The days off are approved" else "The days off are rejected") with Refused why -> toast := why in
+  Page.title "Swaps & Time Off - ShiftGrid";
+  <div class="page">
+    <header class="page-head">
+      <div><h1>Shift Swaps &amp; Time Off</h1><p class="muted">{pending} pending · {if can then "You see everybody's requests." else "You see your own requests."}</p></div>
+      <div class="seg">
+        {List.map (fun (id, text) -> <button type="button" class={classes [ ("seg-btn", true); ("active", !tab = id) ]} onClick={fun _ -> tab := id}>{text}</button>) [ ("pending", "Pending"); ("swaps", "Swaps"); ("off", "Time Off"); ("all", "All") ]}
+      </div>
+    </header>
+    <div class="two-col">
+      <section class="panel">
+        <h2>Shift Swap Requests ({List.length swaps})</h2>
+        {if swaps = [] then <p class="muted">There are none.</p>}
+        <div class="req-list">
+          {List.map (fun (s : Requests.swap) ->
+            <div key={string_of_int s.id} class="req-card" data-who={s.who}>
+              <div class="row-between"><div><span class="dot" style={"background: " ^ s.color}></span> <strong>{s.who}</strong> → <strong>{s.target}</strong></div><span class={"pill pill-" ^ s.status}>{String.uppercase_ascii s.status}</span></div>
+              <div class="small muted">{s.code} · {s.shift}</div>
+              <p class="req-reason">{s.reason}</p>
+              <Decision status={s.status} reviewer={s.reviewer} can={can} yes="Approve & Reassign" onDecide={fun yes -> decide_swap s.id yes} />
+            </div>) swaps}
+        </div>
+      </section>
+      <section class="panel">
+        <h2>Time-Off Requests ({List.length off})</h2>
+        {if off = [] then <p class="muted">There are none.</p>}
+        <div class="req-list">
+          {List.map (fun (o : Requests.off) ->
+            <div key={string_of_int o.id} class="req-card" data-who={o.who}>
+              <div class="row-between"><strong>{o.who} · {String.uppercase_ascii o.kind}</strong><span class={"pill pill-" ^ o.status}>{String.uppercase_ascii o.status}</span></div>
+              <div class="small muted">{o.first} → {o.last}</div>
+              <p class="req-reason">{o.reason}</p>
+              <Decision status={o.status} reviewer={o.reviewer} can={can} yes="Approve" onDecide={fun yes -> decide_off o.id yes} />
+            </div>) off}
+        </div>
+      </section>
+    </div>
+    <div class="two-col">
+      <section class="panel">
+        <h2>Request a Shift Swap</h2>
+        {if d.mine = [] then <p class="muted">You have no shift to swap.</p>
+         else
+          <form class="stack" onSubmit={ask_swap}>
+            <label class="field"><span>Your Upcoming Shift</span><select name="shift" value={string_of_int !shift} onChange={fun e -> shift := Option.value ~default:0 (int_of_string_opt (Event.value e))}><option value="0">Choose a shift</option>{List.map (fun (id, text) -> <option value={string_of_int id}>{text}</option>) d.mine}</select></label>
+            <label class="field"><span>Proposed Replacement</span><select name="target" value={string_of_int !target} onChange={fun e -> target := Option.value ~default:0 (int_of_string_opt (Event.value e))}><option value="0">— Open Swap (Release to Pool) —</option>{List.map (fun (id, text) -> <option value={string_of_int id}>{text}</option>) d.people}</select></label>
+            <label class="field"><span>Reason</span><input name="swap_reason" type="text" value={swap_reason} onInput={fun e -> swap_reason := Event.value e} placeholder="Medical appointment" required /></label>
+            {if !swap_error <> "" then <div class="alert alert-danger">{swap_error}</div>}
+            <button type="submit" class="btn btn-primary">Submit Swap Request</button>
+          </form>}
+      </section>
+      <section class="panel">
+        <h2>Request Time Off</h2>
+        <form class="stack" onSubmit={ask_off}>
+          <div class="form-grid">
+            <label class="field"><span>Start Date</span><input name="first" type="date" value={first} onInput={fun e -> first := Event.value e} required /></label>
+            <label class="field"><span>End Date</span><input name="last" type="date" value={last} onInput={fun e -> last := Event.value e} required /></label>
+          </div>
+          <label class="field"><span>Leave Type</span><select name="kind" value={kind} onChange={fun e -> kind := Event.value e}><option value="pto">Paid Time Off (PTO)</option><option value="sick">Sick Leave</option><option value="unpaid">Unpaid Leave</option></select></label>
+          <label class="field"><span>Reason</span><input name="reason" type="text" value={reason} onInput={fun e -> reason := Event.value e} placeholder="Family trip" required /></label>
+          {if !error <> "" then <div class="alert alert-danger">{error}</div>}
+          <button type="submit" class="btn btn-primary">Submit Time-Off Request</button>
+        </form>
+      </section>
+    </div>
+  </div>

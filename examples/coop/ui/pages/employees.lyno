@@ -1,0 +1,89 @@
+open Ui.Actions
+open Ui.Components.Parts
+
+[@route "GET", "/employees"] [@permission "catalog.edit"]
+let Employees () =
+  let data = live "coop" (Desk.load_staff ()) in
+  let code = state "EDU" in
+  let name = state "" in
+  let rate = state "8" in
+  let flat = state false in
+  let sku = state "GRO-NEW-01" in
+  let item = state "" in
+  let category = state "Groceries" in
+  let retail = state "500" in
+  let price = state "450" in
+  let stock = state "20" in
+  let who = state 0 in
+  let role = state "staff" in
+  let title = state "" in
+  let salary = state "0" in
+  let good = state "" in
+  let bad = state "" in
+  let d = !data in
+  let start e = Event.prevent e; good := ""; bad := "" in
+  let finish text = data := Desk.load_staff (); good := text in
+  let save_terms e = start e; try Desk.add_terms ~code:!code ~name:!name ~rate:(Money.number !rate) ~flat:!flat; name := ""; finish "The loan product is there." with Refused why -> bad := why in
+  let save_item e =
+    start e;
+    try Mart.add_product ~sku:!sku ~name:!item ~category:!category ~retail:(Money.read !retail) ~price:(Money.read !price) ~stock:(Money.whole !stock); item := ""; finish "The product is in the store." with Refused why -> bad := why
+  in
+  let save_role e = start e; try Desk.set_role !who ~role:!role ~title:!title ~salary:(Money.read !salary); finish "The role is changed." with Refused why -> bad := why in
+  Page.title "Employees - BayaniCoop";
+  <>
+    <Top title="Employees, Loan Config & Store Catalog" text="Who works here, what loans cost, and what Coop Mart sells"><></></Top>
+    <main class="content">
+      <Notice good={!good} bad={!bad} />
+      <div class="grid grid-2">
+        <div class="card">
+          <div class="card-header"><h2 class="card-title">Staff &amp; Board ({List.length d.employees})</h2></div>
+          <div class="table-wrap"><table>
+            <thead><tr><th>Code</th><th>Name</th><th>Role</th>{if allowed "people.edit" then <th class="num">Monthly Salary</th>}</tr></thead>
+            <tbody>{List.map (fun (p : Desk.employee) -> <tr key={string_of_int p.id}><td class="mono">{p.code}</td><td><strong>{p.name}</strong><div class="card-sub">{p.department}</div></td><td><span class="badge badge-primary">{p.title}</span></td>{match p.salary with Some n -> <td class="num">{Money.show n}</td> | None -> <></>}</tr>) d.employees}</tbody>
+          </table></div>
+        </div>
+        <div class="card">
+          <div class="card-header"><h2 class="card-title">Loan Product Matrix ({List.length d.terms})</h2></div>
+          <div class="table-wrap"><table>
+            <thead><tr><th>Code</th><th>Product</th><th class="num">Rate</th><th>Method</th><th class="num">Max</th></tr></thead>
+            <tbody>{List.map (fun (t : Lending.terms) -> <tr key={string_of_int t.id}><td class="mono">{t.code}</td><td><strong>{t.name}</strong></td><td class="num">{Printf.sprintf "%g%%" t.rate}</td><td>{if t.flat then "flat" else "diminishing"}</td><td class="num">{Money.show t.most}</td></tr>) d.terms}</tbody>
+          </table></div>
+        </div>
+      </div>
+      <div class="grid grid-2">
+        <div class="card">
+          <div class="card-header"><h2 class="card-title">Add Loan Product</h2></div>
+          <form class="form-grid" name="terms" onSubmit={save_terms}>
+            <label class="field"><span>Code</span><input name="code" value={code} onInput={fun e -> code := Event.value e} required /></label>
+            <label class="field"><span>Name</span><input name="name" value={name} onInput={fun e -> name := Event.value e} placeholder="Educational Loan" required /></label>
+            <label class="field"><span>Annual Rate (%)</span><input name="rate" type="number" step="0.5" value={rate} onInput={fun e -> rate := Event.value e} /></label>
+            <label class="field"><span>Method</span><select name="method" value={if !flat then "flat" else "diminishing"} onChange={fun e -> flat := Event.value e = "flat"}><option value="diminishing">Diminishing</option><option value="flat">Flat</option></select></label>
+            <div class="field full"><button type="submit" class="btn btn-primary">Save Loan Config</button></div>
+          </form>
+        </div>
+        <div class="card">
+          <div class="card-header"><h2 class="card-title">Add Coop Mart Product</h2></div>
+          <form class="form-grid" name="item" onSubmit={save_item}>
+            <label class="field"><span>SKU</span><input name="sku" value={sku} onInput={fun e -> sku := Event.value e} required /></label>
+            <label class="field"><span>Product Name</span><input name="item" value={item} onInput={fun e -> item := Event.value e} placeholder="Organic Coffee 500g" required /></label>
+            <label class="field"><span>Retail Price (₱)</span><input name="retail" type="number" step="any" value={retail} onInput={fun e -> retail := Event.value e} /></label>
+            <label class="field"><span>Member Price (₱)</span><input name="price" type="number" step="any" value={price} onInput={fun e -> price := Event.value e} /></label>
+            <label class="field"><span>Initial Stock</span><input name="stock" type="number" value={stock} onInput={fun e -> stock := Event.value e} /></label>
+            <label class="field"><span>Category</span><select name="category" value={category} onChange={fun e -> category := Event.value e}>{List.map (fun name -> <option value={name}>{name}</option>) categories}</select></label>
+            <div class="field full"><button type="submit" class="btn btn-primary">Add Store Item</button></div>
+          </form>
+        </div>
+      </div>
+      {if allowed "people.edit" then
+        <div class="card">
+          <div class="card-header"><div><h2 class="card-title">Change a Role</h2><div class="card-sub">Only the board does this, and nobody for themselves</div></div></div>
+          <form class="form-grid" name="role" onSubmit={save_role}>
+            <label class="field"><span>Member</span><select name="who" value={string_of_int !who} onChange={fun e -> who := Money.id (Event.value e)}><option value="0">— Select Member —</option>{people_options d.people}</select></label>
+            <label class="field"><span>Role</span><select name="role" value={role} onChange={fun e -> role := Event.value e}><option value="member">Member</option><option value="staff">Staff</option><option value="director">Director</option></select></label>
+            <label class="field"><span>Title</span><input name="title" value={title} onInput={fun e -> title := Event.value e} placeholder="Store Clerk" required /></label>
+            <label class="field"><span>Monthly Salary (₱)</span><input name="salary" type="number" min="0" step="any" value={salary} onInput={fun e -> salary := Event.value e} /></label>
+            <div class="field full"><button type="submit" class="btn btn-primary">Save Role</button></div>
+          </form>
+        </div>}
+    </main>
+  </>

@@ -1,0 +1,13 @@
+{
+  "name": "kanban",
+  "title": "SprintFlow",
+  "version": "0.1.0",
+  "styles": ["/style.css"],
+  "login": "/login",
+  "roles": {
+    "admin": ["*"],
+    "lead": ["tasks.*", "columns.edit", "sprints.*", "insights.*", "team.digest"],
+    "developer": ["tasks.view", "tasks.create", "tasks.edit", "sprints.view"],
+    "viewer": ["tasks.view", "sprints.view"]
+  }
+}

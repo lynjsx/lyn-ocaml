@@ -1,0 +1,21 @@
+[@server] [@permission "member.use"]
+let check_co_maker amount =
+  if amount < 1 then refuse "How much is it?";
+  if amount >= 5000 then "This loan needs a co-maker" else "No co-maker needed"
+
+(* Asks the server, and shows its answer: the `if` follows the state in the browser *)
+let CoMakerCheck () =
+  let amount = state 1000 in
+  let answer = state "" in
+  if !answer <> "" then
+    <div class="card"><div class="row-actions row-middle">
+      <strong>{answer}</strong>
+      <button type="button" class="btn btn-sm" onClick={fun _ -> answer := ""}>Change</button>
+    </div></div>
+  else
+    <div class="card"><div class="row-actions row-middle">
+      <span><strong>Co-maker check:</strong> ₱{Money.thousands !amount} to borrow</span>
+      <button type="button" class="btn btn-sm" disabled={!amount <= 1000} onClick={fun _ -> amount := !amount - 1000}>Less</button>
+      <button type="button" class="btn btn-sm" onClick={fun _ -> amount := !amount + 1000}>More</button>
+      <button type="button" class="btn btn-sm btn-primary" onClick={fun _ -> answer := check_co_maker !amount}>Ask the co-op</button>
+    </div></div>

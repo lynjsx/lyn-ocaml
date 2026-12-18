@@ -1,0 +1,10 @@
+[@route "GET", "/jobs/:id"] [@auth]
+let Job ~(id : int) () =
+  Page.title "Job - SprintFlow";
+  <div class="page">
+    <header class="page-head">
+      <div><h1>Background Job Monitor</h1><p class="muted">How far it is, as it happens.</p></div>
+      <div class="head-actions"><a href="/" class="btn btn-ghost">← Kanban Board</a><a permission="insights.view" href="/insights" class="btn btn-primary">Insights</a></div>
+    </header>
+    <JobProgressBar id={id} />
+  </div>

@@ -1,0 +1,35 @@
+open Ui.Actions
+
+[@route "GET", "/login"]
+let Login ?(next = "/") () =
+  let email = state "" in
+  let password = state "" in
+  let error = state "" in
+  let busy = state false in
+  let enter address word =
+    busy := true;
+    error := "";
+    (try
+       Account.sign_in address word;
+       Browser.load (if String.starts_with ~prefix:"/" next && not (String.starts_with ~prefix:"//" next) then next else "/")
+     with Refused why -> error := why);
+    busy := false
+  in
+  let demo = Db.demo_password in
+  Page.title "Sign in - BayaniCoop";
+  <div class="auth-page"><div class="auth-card">
+    <div class="brand auth-brand"><div class="brand-mark">BC</div><div><div class="brand-title">BayaniCoop Portal</div><div class="brand-sub">Sign in to Savings, Loans, Store &amp; Governance</div></div></div>
+    {if !error <> "" then <div class="alert alert-danger" role="alert">{error}</div>}
+    <form class="form-grid" onSubmit={fun e -> Event.prevent e; enter !email !password}>
+      <label class="field full"><span>Email Address</span><input type="email" name="email" value={email} onInput={fun e -> email := Event.value e} required placeholder="elena@coop.example" /></label>
+      <label class="field full"><span>Password</span><input type="password" name="password" value={password} onInput={fun e -> password := Event.value e} required /></label>
+      <div class="field full"><button class="btn btn-primary" type="submit" disabled={!busy}>{if !busy then "Signing in…" else "Sign In"}</button></div>
+    </form>
+    <div class="auth-foot">
+      <div class="card-sub">Demo accounts (password: <span class="mono">{demo}</span>)</div>
+      <div class="demo-grid">
+        {List.map (fun (p : Accounts.person) -> <button type="button" class="demo-btn" onClick={fun _ -> enter p.address demo}><span class="demo-name">{p.name}</span><span class="demo-role">{p.title}</span></button>) (Accounts.demo ())}
+      </div>
+    </div>
+    <p class="auth-link">Not a member yet? <a href="/signup">Apply for Coop Membership</a></p>
+  </div></div>

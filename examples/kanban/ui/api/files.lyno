@@ -1,0 +1,26 @@
+(* Files that go up and down *)
+[@endpoint "POST", "/api/tasks/:id/files"] [@permission "tasks.edit"] [@rate_limit 30, 60]
+let upload ~(id : int) () =
+  let task = Board.find id in
+  match Request.file "file" with
+  | None -> refuse "There is no file"
+  | Some f ->
+      if String.length f.bytes > 2_000_000 then refuse "A file has at most 2 MB";
+      let key = Storage.save ~folder:"attachments" f in
+      ignore (Sql.insert "INSERT INTO files (task, name, size, key) VALUES (?, ?, ?, ?)" [ `Int id; `Text f.name; `Int (String.length f.bytes); `Text key ]);
+      Ui.Actions.Tasks.changed ("Added a file to " ^ task.code);
+      Response.text f.name
+
+[@endpoint "GET", "/api/files/:id"] [@permission "tasks.view"]
+let download ~(id : int) () =
+  match Sql.one "SELECT name, key FROM files WHERE id = ?" [ `Int id ] (fun r -> (Sql.text r "name", Sql.text r "key")) with
+  | None -> Page.not_found ()
+  | Some (name, key) -> ( match Storage.get key with Some bytes -> Response.download ~name bytes | None -> Page.not_found ())
+
+(* Who started an export gets its file *)
+[@endpoint "GET", "/api/exports/:id"] [@permission "insights.export"]
+let export ~(id : int) () =
+  let key = Sql.one "SELECT key FROM jobs WHERE id = ? AND user = ?" [ `Int id; `Int (Accounts.my_id ()) ] (fun r -> Sql.text r "key") in
+  match Option.bind key (fun k -> if k = "" then None else Storage.get k) with
+  | Some csv -> Response.download ~name:(Printf.sprintf "sprintflow-%d.csv" id) ~kind:"text/csv; charset=utf-8" csv
+  | None -> Page.not_found ()
