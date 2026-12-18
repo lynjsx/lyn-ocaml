@@ -114,7 +114,13 @@ export async function chrome(port) {
       });
       await send('Runtime.enable');
       await send('Page.enable');
-      if (process.env.SLOW) await send('Emulation.setCPUThrottlingRate', { rate: Number(process.env.SLOW) }); // SLOW=12 finds tests that only pass on a fast computer
+      if (process.env.SLOW) { // SLOW=10 finds tests that only pass on a fast computer
+        await send('Emulation.setCPUThrottlingRate', { rate: Number(process.env.SLOW) });
+        await send('Network.enable');
+        await send('Network.emulateNetworkConditions', { offline: false, latency: 10 * process.env.SLOW, downloadThroughput: -1, uploadThroughput: -1 });
+      }
+      // A page that a link brought is there a moment before its buttons work
+      await send('Page.addScriptToEvaluateOnNewDocument', { source: `addEventListener('lyn:navigate', e => queueMicrotask(() => { window.onItsWay = !e.defaultPrevented; }), true); addEventListener('lyn:navigated', () => { window.onItsWay = false; }, true);` });
       const js = async e => {
         const { result: r, error } = await send('Runtime.evaluate', { expression: e, awaitPromise: true, returnByValue: true });
         if (!r) throw Object.assign(new Error(error.message), { leaving: true }); // the page went away while it was asked
@@ -145,7 +151,7 @@ export async function chrome(port) {
           if (cookie) { const i = cookie.indexOf('='); await send('Network.setCookie', { url: s.base, name: cookie.slice(0, i), value: cookie.slice(i + 1), httpOnly: true }); }
         },
         /** Waits until the page is loaded, so that its buttons work, and the expression is true */
-        async until(e, what = e) { for (let i = 0; i < 200; i++) { try { if (await js(`document.readyState === 'complete' && !!(${e})`)) return; } catch (x) { if (!x.leaving) throw x; } await sleep(25); } throw new Error(`never came true: ${what}`); },
+        async until(e, what = e) { for (let i = 0; i < 200; i++) { try { if (await js(`document.readyState === 'complete' && !window.onItsWay && !!(${e})`)) return; } catch (x) { if (!x.leaving) throw x; } await sleep(25); } throw new Error(`never came true: ${what}`); },
       };
     },
     async close() {
