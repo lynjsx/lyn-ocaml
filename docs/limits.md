@@ -30,5 +30,5 @@
 
 ## Where it was tried
 
-On macOS with OCaml 5.5 and Chrome, by the tests in `tests/`. Firefox, Safari and Windows weren't tried.
-[ci.yml](../.github/workflows/ci.yml) runs the same tests on Ubuntu 24.04, with its OCaml 4.14, and on macOS.
+On macOS with OCaml 5.5 and on Ubuntu 24.04 with OCaml 4.14, in Chrome: [ci.yml](../.github/workflows/ci.yml) runs the
+tests in `tests/` on both. Firefox, Safari and Windows weren't tried.

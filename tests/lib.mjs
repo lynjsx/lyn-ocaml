@@ -114,8 +114,10 @@ export async function chrome(port) {
       });
       await send('Runtime.enable');
       await send('Page.enable');
+      if (process.env.SLOW) await send('Emulation.setCPUThrottlingRate', { rate: Number(process.env.SLOW) }); // SLOW=12 finds tests that only pass on a fast computer
       const js = async e => {
-        const r = (await send('Runtime.evaluate', { expression: e, awaitPromise: true, returnByValue: true })).result;
+        const { result: r, error } = await send('Runtime.evaluate', { expression: e, awaitPromise: true, returnByValue: true });
+        if (!r) throw Object.assign(new Error(error.message), { leaving: true }); // the page went away while it was asked
         if (r.exceptionDetails) throw new Error(r.exceptionDetails.exception?.description || r.exceptionDetails.text);
         return r.result.value;
       };
@@ -142,8 +144,8 @@ export async function chrome(port) {
           await send('Network.clearBrowserCookies');
           if (cookie) { const i = cookie.indexOf('='); await send('Network.setCookie', { url: s.base, name: cookie.slice(0, i), value: cookie.slice(i + 1), httpOnly: true }); }
         },
-        /** Waits until the expression is true */
-        async until(e, what = e) { for (let i = 0; i < 200; i++) { if (await js(e)) return; await sleep(25); } throw new Error(`never came true: ${what}`); },
+        /** Waits until the page is loaded, so that its buttons work, and the expression is true */
+        async until(e, what = e) { for (let i = 0; i < 200; i++) { try { if (await js(`document.readyState === 'complete' && !!(${e})`)) return; } catch (x) { if (!x.leaving) throw x; } await sleep(25); } throw new Error(`never came true: ${what}`); },
       };
     },
     async close() {

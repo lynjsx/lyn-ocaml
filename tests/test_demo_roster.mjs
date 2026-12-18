@@ -86,7 +86,7 @@ if (c) {
   await p.until(`!!document.querySelector('.modal-card')`);
   await p.type('[name=notes]', 'By the test');
   await p.js(`document.querySelector('.modal-card form').requestSubmit()`);
-  await p.until(`document.querySelector('${cell('Elena Vance', 'Sat')}').textContent.includes('By the test')`, 'a new shift');
+  await p.until(`document.querySelector('${cell('Elena Vance', 'Sat')}').textContent.includes('By the test') && !document.querySelector('.modal-card')`, 'a new shift, and the form is closed');
   await p.js(`document.querySelector('${cell('Elena Vance', 'Sat')} .shift-pill').click()`);
   await p.until(`!!document.querySelector('.modal-card')`);
   await p.click('Delete');

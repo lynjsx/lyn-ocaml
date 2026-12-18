@@ -17,7 +17,7 @@ check((await run(['nonsense'])).code === 2, 'a command that is not there');
 
 // A job every minute: due at the next full minute at most
 const ticks = app('ticks', {
-  'ticks.lyno': `let file = "data/ticks.txt"\n[@schedule "* * * * *"]\nlet tick () = let oc = open_out_gen [ Open_append; Open_creat ] 0o600 file in output_string oc "x"; close_out oc\n`,
+  'ticks.lyno': `let file = "data/ticks.txt"\n[@schedule "* * * * *"]\nlet tick () = let oc = open_out_gen [ Open_append; Open_creat ] 0o600 file in Printf.fprintf oc "%d\\n" (int_of_float (Unix.gettimeofday ()) / 60); close_out oc\n`,
   'ui/pages/index.lyno': `[@route "GET", "/"]\nlet Index () = <p>ticks</p>\n`,
   'data/.keep': '',
 });
@@ -39,6 +39,7 @@ same((await ask(s, '/app.css')).status, 200, 'its style');
 await s.stop();
 const file = path.join(ticks, 'data/ticks.txt');
 for (let i = 0; i < 660 && !fs.existsSync(file); i++) await sleep(100);
-same(fs.existsSync(file) && fs.readFileSync(file, 'utf8'), 'x', 'a schedule runs when its minute comes, once');
+const minutes = fs.existsSync(file) ? fs.readFileSync(file, 'utf8').trim().split('\n') : [];
+check(minutes.length > 0 && new Set(minutes).size === minutes.length, 'a schedule runs when its minute comes, once', minutes.join(' '));
 await clock.stop();
 done('new');
