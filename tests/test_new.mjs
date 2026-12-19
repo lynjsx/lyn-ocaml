@@ -12,7 +12,8 @@ same((await run(['check', dir])).out.trim(), 'No mistakes', 'lyno check');
 check(/2 passed, 0 failed/.test((await run(['test', dir])).out), 'lyno test');
 same((await run(['build', dir])).code, 0, 'lyno build');
 check(/^[0-9a-f]{64}$/.test((await run(['key'])).out.trim()), 'lyno key');
-check(/^0\.1\.0$/.test((await run(['version'])).out.trim()) && /lyno new/.test((await run([])).out), 'lyno version, and help');
+const version = JSON.parse(fs.readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version;
+check((await run(['version'])).out.trim() === version && /lyno new/.test((await run([])).out), 'lyno version, and help');
 check((await run(['nonsense'])).code === 2, 'a command that is not there');
 
 // A job every minute: due at the next full minute at most
