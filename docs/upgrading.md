@@ -17,6 +17,10 @@ lyno check && lyno test
 
 Before 1.0 a version may change how something is written. This page will say what and how.
 
+## 0.1.1
+
+Nothing to change. `live()` loses no event when a page is open in several tabs.
+
 ## 0.1.0
 
 The first one.
