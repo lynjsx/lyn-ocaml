@@ -1,6 +1,6 @@
 (** The commands of lyno *)
 
-let version = "0.1.0"
+let version = "0.1.1"
 
 let help = "lyno " ^ version ^ " - web apps in OCaml and markup
 
