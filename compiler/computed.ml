@@ -14,11 +14,11 @@ open Ast
 
 let sprintf = Printf.sprintf
 
-let twice = format_of_string
-  "state variable \"%s\" is computed in the component body and also changed in an event handler. Change it in one place: compute it in the body, or let handlers change it and compute a second variable from it"
+let twice pos name = mistake pos
+  "state variable \"%s\" is computed in the component body and also changed in an event handler. Change it in one place: compute it in the body, or let handlers change it and compute a second variable from it" name
 
-let not_here = format_of_string
-  "`%s` can't be computed here. In the component's body write %s := ... on its own, in an if or in a match"
+let not_here pos name = mistake pos
+  "`%s` can't be computed here. In the component's body write %s := ... on its own, in an if or in a match" name name
 
 (** x := e, incr x and decr x: the name, and the new value *)
 let assignment e =
@@ -102,12 +102,12 @@ let component src (t : Scope.t) body : string option =
   List.iter
     (fun c ->
       if not (mine c.var) then mistake c.at.s "This reads state while the markup is made, and its result isn't used: do it in a handler";
-      if List.exists (fun d -> d.later && d.var == c.var) all then mistake c.at.s twice c.var.name)
+      if List.exists (fun d -> d.later && d.var == c.var) all then twice c.at.s c.var.name)
     in_body;
   let renamed = renamed t [] body in
   List.iter
     (fun ((v : Scope.var), b) ->
-      if List.exists (fun c -> c.later && (match c.var.kind with Let b' -> b' == b && c.var.name = v.name | _ -> false)) all then mistake b.bs twice v.name)
+      if List.exists (fun c -> c.later && (match c.var.kind with Let b' -> b' == b && c.var.name = v.name | _ -> false)) all then twice b.bs v.name)
     renamed;
   let computed = List.map (fun c -> c.var) in_body @ List.filter_map (fun ((v : Scope.var), _) -> if List.exists (fun c -> c.var == v) all then None else Some v) renamed in
   let computes (v : Scope.var) = List.memq v computed in
@@ -169,7 +169,7 @@ let component src (t : Scope.t) body : string option =
         | None, Let (_, bs, body) when List.for_all (fun b -> changes t b.bexpr = []) bs ->
             free_of vars e.s (List.concat_map (fun b -> pat_vars b.bpat) bs);
             sprintf "(%s%s%s)" (String.sub text e.s (body.s - e.s)) (after v body) (lines body.e e.e)
-        | _ -> mistake e.s not_here v.name v.name
+        | _ -> not_here e.s v.name
     (* a statement beside the changes that isn't one: nothing may be lost *)
     and check e = match e.d with
       | Const Unit -> ()
@@ -210,12 +210,12 @@ let component src (t : Scope.t) body : string option =
         | Does (e, from, stop) when computed_in e <> [] ->
             let stop = match stop with
               | `Until i -> i
-              | `Semicolon -> let i = Lexer.skip src e.e in if Lexer.at src i ";" then i + 1 else mistake e.s not_here (List.hd (computed_in e)).name (List.hd (computed_in e)).name
+              | `Semicolon -> let i = Lexer.skip src e.e in if Lexer.at src i ";" then i + 1 else not_here e.s (List.hd (computed_in e)).name
             in
             edits := (from, stop, lines from e.s ^ binds e ^ lines e.e stop) :: !edits
         | _ -> ())
       (parts body);
-    List.iter (fun c -> if not (Hashtbl.mem done_ c.at.id) then mistake c.at.s not_here c.var.name c.var.name) in_body;
+    List.iter (fun c -> if not (Hashtbl.mem done_ c.at.id) then not_here c.at.s c.var.name) in_body;
     (* a function further up would go on with the value from before *)
     List.iter
       (fun c ->
