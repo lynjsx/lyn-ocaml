@@ -17,6 +17,7 @@ type unit_ = {
   segs : string list;                   (* Ui; Pages; Index *)
   mangled : string;                     (* Ui__Pages__Index *)
   mutable src : string;                 (* as Computed leaves it; each line is where it was written *)
+  written : string;                     (* as it is in the file *)
   lyno : bool;
   mutable starts : int array;           (* where each line starts *)
   mutable items : Items.item list;
@@ -117,7 +118,7 @@ let load ?(buffers = []) root : t =
               problem t rel 1 (Printf.sprintf "%s is the module %s too: give one of them another name" (Hashtbl.find t.by_path segs).path (String.concat "." segs))
             else (
               let u =
-                { path = rel; segs; mangled = String.concat "__" segs; src; lyno = ext = ".lyno"; starts = line_starts src; items = []; opens = []; names = Hashtbl.create 16; comps = [];
+                { path = rel; segs; mangled = String.concat "__" segs; src; written = src; lyno = ext = ".lyno"; starts = line_starts src; items = []; opens = []; names = Hashtbl.create 16; comps = [];
                   kfile = None; needs = []; broken = false; signature = None }
               in
               Hashtbl.replace t.by_path segs u;

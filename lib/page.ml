@@ -97,9 +97,14 @@ let document (c : Ctx.t) layouts body =
   if code <> [] then (
     script "ocaml";
     List.iter (fun m -> if List.mem m modules then script m) order_of;
-    p "<script data-lyn-components nonce=\"%s\">\n" nonce;
-    List.iter (fun (n, js) -> p "__lyn.guard(%s,()=>{const {L,F,K,C,$}=__pe.ml;%s});\n" (Json.to_script_json (Str n)) js) code;
-    p "</script>\n");
+    let open_ = Printf.sprintf "<script data-lyn-components nonce=\"%s\">" nonce in
+    if not (development ()) || Hashtbl.length Ui.debug = 0 then (
+      p "%s\n" open_;
+      List.iter (fun (n, js) -> p "%s\n" (Ui.script n js)) code;
+      p "</script>\n")
+    else
+      (* the lines of a source map are counted from the tag *)
+      List.iter (fun (n, js) -> p "%s%s</script>\n" open_ (match Hashtbl.find_opt Ui.debug n with Some s -> s | None -> Ui.script n js)) code);
   List.iter (fun s -> p "<script src=\"%s\" nonce=\"%s\" defer></script>\n" (e (Html.safe_url "src" s)) nonce) App.it.scripts;
   p "</body>\n</html>\n";
   Http.Response.html ~status:c.status (Buffer.contents b) |> Http.Response.with_header "Content-Security-Policy" (csp nonce) |> Http.Response.with_header "Cache-Control" "private, no-store"

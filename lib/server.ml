@@ -18,6 +18,13 @@ let known_host (r : Http.Request.t) =
 
 let build_id = lazy (Config.string ~default:(Crypto.random_hex 4) "LYN_BUILD")
 
+(** Which project a development server serves, for `lyno serve --reuse`: a hash, so that its folder stays private *)
+let project_id dir =
+  let st = Unix.stat dir in
+  String.sub (Crypto.sha256_hex (Printf.sprintf "%d:%d" st.st_dev st.st_ino)) 0 16
+
+let with_project = let id = lazy (project_id ".") in fun a -> Http.Response.with_header "X-Lyn-Project" (Lazy.force id) a
+
 let rec stamp dir =
   Array.fold_left
     (fun s n -> let p = Filename.concat dir n in match Unix.stat p with
@@ -36,7 +43,7 @@ let dispatch (r : Http.Request.t) : Http.Response.t =
   else if r.path = "/_lyn/live" && r.meth = "GET" then Live.answer r
   else if r.path = "/_lyn/health" then Http.Response.text "ok"
   else if r.path = "/_lyn/hmr" && Page.development () then
-    Http.Response.json (Obj [ ("code", Str (Lazy.force build_id)); ("css", Str (Crypto.sha256_hex (stamp App.it.public))) ]) |> Http.Response.with_header "Cache-Control" "no-store"
+    Http.Response.json (Obj [ ("code", Str (Lazy.force build_id)); ("css", Str (Crypto.sha256_hex (stamp App.it.public))) ]) |> Http.Response.with_header "Cache-Control" "no-store" |> with_project
   else if prefixed "/_lyn/files/" r.path && r.meth <> "POST" then Storage.answer r (Http.url_decode ~plus:false (after "/_lyn/files/" r.path))
   else if r.path = "/_lyn/admin" || prefixed "/_lyn/admin/" r.path then Page.guarded r "admin" (fun () -> Admin.answer r)
   else if (r.path = "/_lyn/studio" || prefixed "/_lyn/studio/" r.path) && Page.development () && local_peer r && (not (Http.Request.behind_proxy r)) && (not (forwarded r)) && not (Request.cross_site r && r.meth <> "GET") then
@@ -85,6 +92,15 @@ let start () =
   Queue.start ();
   Schedule.start ()
 
+(** What `lyno serve` wrote down for breakpoints *)
+let load_debug () =
+  match Sys.getenv_opt "LYN_DEBUG" with
+  | Some f when Page.development () -> (
+      match Json.parse (In_channel.with_open_bin f In_channel.input_all) with
+      | Ok (Obj l) -> List.iter (fun (n, s) -> Option.iter (Hashtbl.replace Ui.debug n) (Json.as_string s)) l
+      | _ | (exception Sys_error _) -> ())
+  | _ -> ()
+
 let main () =
   let host = ref (Config.string ~default:App.it.host "HOST") and port = ref (Config.int ~default:App.it.port "PORT") in
   let rec args = function
@@ -98,6 +114,7 @@ let main () =
     let given = Sys.getenv_opt "LYN_SOCKET" = Some "1" in
     if not given then args (List.tl (Array.to_list Sys.argv));
     start ();
+    load_debug ();
     let s = if given then Unix.stdin else listen !host !port in
     if given then (
       (* nobody is left behind when `lyno serve` is gone *)

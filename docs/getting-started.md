@@ -56,6 +56,7 @@ let Index () =
 | `ui/pages/index.lyno` | the page at `/` |
 | `tests/notes.ml` | run by `lyno test`: [Testing](testing.md) |
 | `public/` | served as it is |
+| `.vscode/` | F5 in VS Code stops at breakpoints in handlers: [Debug in VS Code](editors.md#debug-in-vs-code) |
 
 ## Next
 

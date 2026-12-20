@@ -149,8 +149,9 @@ type made = { project : t; program : string option }
 let flags u = [ "-w"; "-a+8"; "-warn-error"; "+8"; "-error-style"; "short"; "-no-alias-deps"; "-open"; "Lyn.Prelude" ]
   @ List.concat_map (fun d -> [ "-open"; String.concat "__" d ]) (let rec pre acc l = match l with [] | [ _ ] -> List.rev acc | x :: r -> let p = (match acc with [] -> [ x ] | h :: _ -> h @ [ x ]) in pre (p :: acc) r in pre [] u.segs)
 
-(** Problems are in the project; program is there when there are none and link is true *)
-let make ?(link = true) ?(cache = ".lyn-cache/build") ?(buffers = []) ?(extra = fun (_ : t) -> ([] : (string * string) list)) root : made =
+(** Problems are in the project; program is there when there are none and link is true. debug is the file for what
+    `lyno serve` sends for breakpoints. The program is the same with and without it. *)
+let make ?debug ?(link = true) ?(cache = ".lyn-cache/build") ?(buffers = []) ?(extra = fun (_ : t) -> ([] : (string * string) list)) root : made =
   let tl = Lazy.force tools in
   Know.forget ();
   let t = load ~buffers root in
@@ -185,12 +186,14 @@ let make ?(link = true) ?(cache = ".lyn-cache/build") ?(buffers = []) ?(extra = 
       (name, text)) dirs in
   let folders = hash (String.concat "" (List.map (fun (a, b) -> a ^ b) names)) in
   let keys = Hashtbl.create 32 in
+  let scripts = ref [] in
   List.iter
     (fun u ->
       if List.for_all (fun v -> not v.broken) u.needs && not u.broken then
         match Emit.first t cache u with
         | None -> ()
         | Some m ->
+            if debug <> None then scripts := Emit.debug t (real root) m @ !scripts;
             let name = u.mangled in
             let around = tl.stamp ^ folders ^ String.concat "" (List.map (fun v -> v.mangled ^ Option.value ~default:"" (Hashtbl.find_opt keys v.mangled)) (List.sort compare (List.map (fun v -> v) u.needs |> List.sort_uniq (fun a b -> compare a.path b.path)) )) in
             let k = hash (around ^ m.text) in
@@ -239,6 +242,7 @@ let make ?(link = true) ?(cache = ".lyn-cache/build") ?(buffers = []) ?(extra = 
         (try Sys.remove mark with Sys_error _ -> ());
         let ok, _, err = run ~dir "ocamlopt" (opt @ [ "-I"; "."; "unix.cmxa"; "threads.cmxa"; "lyn.cmxa" ] @ List.map (fun u -> u ^ ".cmx") units @ [ "-o"; Filename.basename exe ^ ".new" ]) in
         if ok then (Sys.rename (exe ^ ".new") exe; write mark key) else problem t "lyn.json" 1 ("The program can't be put together: " ^ String.trim err));
+      if t.problems = [] then Option.iter (fun f -> write f (Lyn.Json.to_string (Obj (List.map (fun (n, s) -> (n, Lyn.Json.Str s)) (List.sort_uniq (fun (a, _) (b, _) -> compare a b) !scripts))))) debug;
       { project = t; program = (if t.problems = [] then Some exe else None) })
 
 let say (p : problem) = sprintf "%s:%d: %s" p.file p.line p.what

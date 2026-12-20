@@ -364,6 +364,6 @@ let chunk u chunks (g : global) : string * string list * string list =
       let ctx = { (new_ctx ~top:true env o) with handler = not mk; waiting = w } in
       let names, pre = params_js ctx ps in
       let body = stmts ctx b ~ret:true in
-      (sprintf "F[%S]=%s(%s)=>{%s%s};" g.gname (if w then "async" else "") (String.concat "," names) pre body, o.uses, o.modules)
+      (sprintf "F[%S]=%s(%s)=>{%s%s%s};" g.gname (if w then "async" else "") (String.concat "," names) pre body (mark_end ctx), o.uses, o.modules)
   | Value v -> (sprintf "K[%S]=%s;" g.gname (js (new_ctx ~top:true env o) v), o.uses, o.modules)
   | _ -> assert false

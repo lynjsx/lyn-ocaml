@@ -11,6 +11,72 @@ Colours for `.lyno`: copy `editors/vscode` of this repository into your extensio
 cp -R editors/vscode ~/.vscode/extensions/lyn-ocaml
 ```
 
+## Debug in VS Code
+
+`lyno new` writes a `.vscode` folder. Open the app's folder in VS Code, set a breakpoint in a handler of a `.lyno` file, and
+press F5:
+
+| option | what it does |
+|---|---|
+| **Lyn: browser only** | starts `lyno serve --reuse`, opens Chrome at `http://127.0.0.1:8000`, and stops at breakpoints in handlers |
+
+- `lyno serve` sends the browser a map from the code of each handler to its lines in your file. It has the lines of the handlers, and
+  nothing else of the file. A program made by `lyno build` has no map.
+- `lyno` has to be on the `PATH` that VS Code has. Start VS Code with `code .` from a terminal where `lyno version` works.
+- When `lyno serve` runs already for this app, that one is used. When another program has port 8000, the task stops with a
+  message: change the port in both files.
+- With DevTools open in that Chrome window, both DevTools and VS Code stop at a breakpoint. Use one of them.
+- Breakpoints in code that runs on the server don't work: OCaml's debugger doesn't take programs with threads, and Lyn's server
+  has them. `Log.info "%s" name` shows a value in the terminal.
+
+For an app without these files, make `.vscode/launch.json`:
+
+```json
+{
+  "version": "0.2.0",
+  "configurations": [
+    {
+      "name": "Lyn: browser only",
+      "type": "chrome",
+      "request": "launch",
+      "url": "http://127.0.0.1:8000",
+      "webRoot": "${workspaceFolder}",
+      "preLaunchTask": "lyno serve",
+      "skipFiles": ["**/_lyn/**"]
+    }
+  ]
+}
+```
+
+and `.vscode/tasks.json`:
+
+```json
+{
+  "version": "2.0.0",
+  "tasks": [
+    {
+      "label": "lyno serve",
+      "type": "shell",
+      "command": "lyno serve --reuse",
+      "options": { "cwd": "${workspaceFolder}" },
+      "isBackground": true,
+      "problemMatcher": {
+        "owner": "lyn",
+        "pattern": { "regexp": "^(__lyn_none__)(\\d+)(.*)$", "file": 1, "line": 2, "message": 3 },
+        "background": {
+          "activeOnStart": true,
+          "beginsPattern": "^__lyn_none__$",
+          "endsPattern": "^(Listening|Already running) on "
+        }
+      }
+    }
+  ]
+}
+```
+
+and put `"debug.allowBreakpointsEverywhere": true` in `.vscode/settings.json`, so that VS Code lets you set breakpoints in
+`.lyno` files.
+
 ## Neovim (0.11 or later)
 
 ```lua

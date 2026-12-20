@@ -5,11 +5,14 @@ open Build
 
 type app = { pid : int; said : string list ref; mutable ended : bool; reader : Thread.t }
 
+(** The browser code with source maps, for the app that runs here; a program that is put somewhere has none of it *)
+let scripts = ".lyn-cache/debug.json"
+
 let keep n l = List.filteri (fun i _ -> i < n) l
 
 let start exe socket build : app =
   let r, w = Unix.pipe ~cloexec:true () in
-  let env = Array.append (Array.of_list (List.filter (fun s -> not (String.starts_with ~prefix:"LYN_SOCKET=" s || String.starts_with ~prefix:"LYN_BUILD=" s)) (Array.to_list (Unix.environment ())))) [| "LYN_SOCKET=1"; "LYN_BUILD=" ^ build |] in
+  let env = Array.append (Array.of_list (List.filter (fun s -> not (String.starts_with ~prefix:"LYN_SOCKET=" s || String.starts_with ~prefix:"LYN_BUILD=" s || String.starts_with ~prefix:"LYN_DEBUG=" s)) (Array.to_list (Unix.environment ())))) [| "LYN_SOCKET=1"; "LYN_BUILD=" ^ build; "LYN_DEBUG=" ^ scripts |] in
   let pid = Unix.create_process_env exe [| exe |] env socket Unix.stdout w in
   Unix.close w;
   let said = ref [] in
@@ -60,7 +63,7 @@ let explain socket text (over : bool ref) =
   let id = "error-" ^ String.sub (hash text) 0 8 in
   let handle (r : Lyn.Http.Request.t) =
     if not (Lyn.Server.known_host r) then Lyn.Http.Response.text ~status:403 "This server isn't known under that name"
-    else if r.path = "/_lyn/hmr" then Lyn.Http.Response.json (Obj [ ("code", Str id); ("css", Str "") ]) |> Lyn.Http.Response.with_header "Cache-Control" "no-store"
+    else if r.path = "/_lyn/hmr" then Lyn.Http.Response.json (Obj [ ("code", Str id); ("css", Str "") ]) |> Lyn.Http.Response.with_header "Cache-Control" "no-store" |> Lyn.Server.with_project
     else match List.assoc_opt (let p = "/_lyn/" in if String.starts_with ~prefix:p r.path then String.sub r.path 6 (String.length r.path - 6) else "") Lyn.Runtime_assets.files with
       | Some s -> Lyn.Http.Response.make ~kind:"text/javascript; charset=utf-8" s
       | None ->
@@ -70,9 +73,35 @@ let explain socket text (over : bool ref) =
   let limits : Lyn.Http.limits = { head = 16384; body = 65536; seconds = 5.; connections = 50 } in
   Lyn.Http.serve ~until:over socket limits handle
 
+(** Who answers at an address: the development server of the folder we are in, another program, or nobody. One that
+    makes its app for the first time answers when that is done. *)
+let who host port =
+  let host = match host with "0.0.0.0" -> "127.0.0.1" | "::" -> "::1" | h -> h in
+  match Unix.inet_addr_of_string host with
+  | exception Failure _ -> `Nobody
+  | addr -> (
+      let s = Unix.socket ~cloexec:true (Unix.domain_of_sockaddr (ADDR_INET (addr, port))) SOCK_STREAM 0 in
+      Fun.protect ~finally:(fun () -> Unix.close s) @@ fun () ->
+      match Unix.connect s (ADDR_INET (addr, port)) with
+      | exception Unix.Unix_error _ -> `Nobody
+      | () -> (
+          let b = Bytes.create 4096 in
+          let rec head got = match Unix.read s b 0 4096 with
+            | 0 -> got
+            | n -> let got = got ^ Bytes.sub_string b 0 n in if String.length got > 16384 || Lexer.find got 0 "\r\n\r\n" <> None then got else head got
+          in
+          match
+            Unix.setsockopt_float s SO_RCVTIMEO 60.;
+            let ask = Printf.sprintf "GET /_lyn/hmr HTTP/1.1\r\nHost: 127.0.0.1:%d\r\nConnection: close\r\n\r\n" port in
+            ignore (Unix.write_substring s ask 0 (String.length ask));
+            head ""
+          with
+          | got when Lexer.find (String.lowercase_ascii got) 0 ("\r\nx-lyn-project: " ^ Lyn.Server.project_id "." ^ "\r\n") <> None -> `This_project
+          | _ | (exception Unix.Unix_error _) -> `Another))
+
 let words n = if n = 1 then "1 mistake" else Printf.sprintf "%d mistakes" n
 
-let main root host port =
+let main ?(reuse = false) root host port =
   Sys.chdir root;
   if Sys.file_exists ".env" then Lyn.Config.load ".env";
   if Lyn.Config.production () then failwith "serve is for development: `lyno build` makes the program for LYN_ENV=production";
@@ -81,6 +110,11 @@ let main root host port =
   let int k d = Lyn.Json.get_int ~default:d settings.config.json k in
   let host = match host with Some h -> h | None -> Lyn.Config.string ~default:(Lyn.Json.get_string ~default:"127.0.0.1" settings.config.json "host") "HOST" in
   let port = match port with Some p -> p | None -> Lyn.Config.int ~default:(int "port" 8000) "PORT" in
+  if reuse && port <> 0 then (
+    match who host port with
+    | `This_project -> Printf.printf "Already running on %s\n%!" (Lyn.Server.show host port); exit 0
+    | `Another -> failwith (Printf.sprintf "Port %d is in use by another server. Stop it, or choose another port with --port" port)
+    | `Nobody -> ());
   let socket = Lyn.Server.listen host port in
   let port = match Unix.getsockname socket with ADDR_INET (_, p) -> p | _ -> port in
   let app = ref None and errors = ref None in
@@ -96,7 +130,7 @@ let main root host port =
   let current = ref "" in
   let build () =
     let t0 = Unix.gettimeofday () in
-    match make "." with
+    match make ~debug:scripts "." with
     | { program = Some exe; _ } ->
         let id = String.sub (read_key exe) 0 12 in
         if id <> !current || !app = None then (

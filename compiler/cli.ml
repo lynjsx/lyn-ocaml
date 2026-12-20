@@ -6,6 +6,7 @@ let help = "lyno " ^ version ^ " - web apps in OCaml and markup
 
   lyno new my-app             makes an app
   lyno serve [folder]         runs it, and again after each change   --port 8000  --host 127.0.0.1
+                              --reuse: ends well when this app's server runs there already
   lyno check [folder]         says what is wrong, with file and line
   lyno build [folder]         makes dist/: the program and public/
   lyno test [folder]          runs tests/*.ml
@@ -52,8 +53,9 @@ let run argv =
       let port, rest = flag "--port" rest in
       let host, rest = flag "--host" rest in
       let port = Option.map (fun p -> match int_of_string_opt p with Some n when n >= 0 && n < 65536 -> n | _ -> stop ("not a port: " ^ p)) port in
-      let d = folder rest in
-      (try Serve.main d host port with Failure m | Build.No_tools m -> stop m)
+      let reuse = List.mem "--reuse" rest in
+      let d = folder (List.filter (( <> ) "--reuse") rest) in
+      (try Serve.main ~reuse d host port with Failure m | Build.No_tools m -> stop m)
   | "check" :: rest ->
       let d = folder rest in
       here (fun () -> let m = Build.make ~link:false d in problems m.project; exit (if m.project.problems = [] then 0 else 1))

@@ -113,6 +113,10 @@ let nest ctx wrap f =
   if !items <> [] then push ctx (wrap (String.concat "; " (List.rev !items)));
   r
 
+(** Where a statement of a handler starts, and where the handler's code ends: for breakpoints *)
+let mark ctx pos = if ctx.handler then Source_map.mark (ctx.env.file.line pos) ctx.env.file.path else ""
+let mark_end ctx = if ctx.handler then Source_map.stop else ""
+
 let gathered items = if items = [] then "()" else String.concat "; " (List.rev items)
 
 (** The text of an expression where every name is the one it refers to: the same question has the same text *)
@@ -1171,16 +1175,17 @@ and format pos s =
 (** e as statements; ret: they return its value *)
 and stmts ctx e ~ret : string =
   let env = ctx.env in
-  let give x = if ret then sprintf "return %s;" x else x ^ ";" in
+  let at = mark ctx e.s in
+  let give x = at ^ if ret then sprintf "return %s;" x else x ^ ";" in
   match e.d with
   | (Paren a | Typed (a, _)) -> stmts ctx a ~ret
   | Seq (a, b) -> let a = stmts ctx a ~ret:false in a ^ stmts ctx b ~ret
   | Const Unit -> if ret then "return null;" else ""
-  | Assert a -> sprintf "if(!%s)L.raise({$:\"Assert_failure\",a:[[%S,%d,0]]});%s" (js ctx a) env.file.path (env.file.line e.s) (if ret then "return null;" else "")
+  | Assert a -> sprintf "%sif(!%s)L.raise({$:\"Assert_failure\",a:[[%S,%d,0]]});%s" at (js ctx a) env.file.path (env.file.line e.s) (if ret then "return null;" else "")
   | While (c, b) ->
       if not ctx.handler then mistake e.s "`while` is for handlers; in markup use List.map";
       let cj = js ctx c in
-      sprintf "while(%s){%s}%s" cj (stmts ctx b ~ret:false) (if ret then "return null;" else "")
+      sprintf "%swhile(%s){%s}%s" at cj (stmts ctx b ~ret:false) (if ret then "return null;" else "")
   | For (x, a, b, up, body) ->
       if not ctx.handler then mistake e.s "`for` is for handlers; in markup use List.map";
       let v = Scope.(Hashtbl.find env.t.binders (e.s, x)) in
@@ -1188,7 +1193,7 @@ and stmts ctx e ~ret : string =
       Hashtbl.replace env.locals v.uid (local v);
       Hashtbl.reset env.memo;
       let i = local v in
-      sprintf "for(let %s=%s,z=%s;%s%sz;%s%s){%s}%s" i a b i (if up then "<=" else ">=") i (if up then "++" else "--") (stmts ctx body ~ret:false) (if ret then "return null;" else "")
+      sprintf "%sfor(let %s=%s,z=%s;%s%sz;%s%s){%s}%s" at i a b i (if up then "<=" else ">=") i (if up then "++" else "--") (stmts ctx body ~ret:false) (if ret then "return null;" else "")
   | Open (m, b) ->
       let file = { env.file with value = (fun p -> match env.file.value (m @ p) with Some g -> Some g | None -> env.file.value p) } in
       (* names of a library module opened here *)
@@ -1198,12 +1203,12 @@ and stmts ctx e ~ret : string =
   | If (c, a, b) when not (static ctx e && (not (markup env e)) && not ctx.handler) ->
       let cj = js ctx c in
       let aj, bj = either ctx c (fun ctx -> stmts ctx a ~ret) (fun ctx -> match b with Some b -> stmts ctx b ~ret | None -> if ret then "return null;" else "") in
-      if bj = "" then sprintf "if(%s){%s}" cj aj else sprintf "if(%s){%s}else{%s}" cj aj bj
-  | Match (x, cs) when not (static ctx e && (not (markup env e)) && not ctx.handler) -> match_js ctx e x cs ~ret
+      if bj = "" then sprintf "%sif(%s){%s}" at cj aj else sprintf "%sif(%s){%s}else{%s}" at cj aj bj
+  | Match (x, cs) when not (static ctx e && (not (markup env e)) && not ctx.handler) -> at ^ match_js ctx e x cs ~ret
   | Try (b, cs) ->
       let body = stmts ctx b ~ret in
       let h = cases_js ctx e.s [ ("x", None) ] cs ~ret ~otherwise:"throw y;" in
-      sprintf "try{%s}catch(y){const x=L.exn(y);%s}" body (if ret then h else sprintf "z:{%s}" h)
+      sprintf "%stry{%s}catch(y){const x=L.exn(y);%s}" at body (if ret then h else sprintf "z:{%s}" h)
   | Let (r, bs, b) -> let_js ctx e r bs b ~ret
   | _ -> give (js ctx e)
 
@@ -1278,7 +1283,7 @@ and cases_js ?(asked = []) ?otherwise ctx pos comps cs ~ret =
           let body = match guard with Some (g, _) -> sprintf "if(%s){%s}" g body | None -> body in
           let conds = List.rev !conds in
           if conds = [] && guard = None then total := true;
-          Buffer.add_string out (if conds = [] then sprintf "{%s%s}" pre body else sprintf "if(%s){%s%s}" (String.concat "&&" conds) pre body);
+          Buffer.add_string out (mark ctx c.cpat.pats ^ if conds = [] then sprintf "{%s%s}" pre body else sprintf "if(%s){%s%s}" (String.concat "&&" conds) pre body);
           let known = known @ (match guard with Some (_, b) -> [ b ] | None -> []) in
           let wrap text = List.fold_left (fun t (x, pt) -> sprintf "(match %s with %s -> (%s) | _ -> ())" (ml ctx x) pt t) text wraps in
           (* a guard reads names the pattern gives, so a server's pattern stands around its condition too *)
@@ -1340,7 +1345,8 @@ and bind_lets ctx e r bs (k : ctx -> string) =
         let b = List.hd bs in
         if ctx.handler || ctx.top then (
           let x = js ctx b.bexpr in
-          match b.bpat.p with
+          let at = mark ctx b.bs in
+          at ^ match b.bpat.p with
           | P_any | P_const Unit -> x ^ ";" ^ k ctx
           | P_var n | P_typed ({ p = P_var n; _ }, _) ->
               let v = Scope.binder env.t b.bpat n in
@@ -1420,7 +1426,7 @@ and fns_js ctx ?(home = "__c") _r fns =
           let names, pre = params_js inner ps in
           List.iter (fun p -> match p.ppat.p with P_var n | P_typed ({ p = P_var n; _ }, _) -> Hashtbl.replace ctx.o.given (Scope.binder env.t p.ppat n).uid () | _ -> ()) ps;
           let body = stmts inner b ~ret:true in
-          Printf.bprintf text "const f_%s=%s(%s)=>{%s%s%s};" (local v) (if w then "async" else "") (String.concat "," ("s" :: "p" :: names)) (hoists !hoisted) pre body;
+          Printf.bprintf text "const f_%s=%s(%s)=>{%s%s%s%s};" (local v) (if w then "async" else "") (String.concat "," ("s" :: "p" :: names)) (hoists !hoisted) pre body (mark_end inner);
           Printf.bprintf gathers "%s __k_%d __c = Lyn.Ui.visit %s __c %d (fun __c -> %s) " (if Buffer.length gathers = 0 then "let rec" else "and") v.uid home v.uid
             (if inner.handler then sprintf "Lyn.Ui.later __c (fun __c -> %s)" (gathered !items) else gathered !items))
         next;
@@ -1475,8 +1481,8 @@ and handler_js ctx (e : expr) =
           if List.length ps > 1 then mistake x.s "A handler takes one value: fun e -> ... or fun () -> ...";
           let asy = waits env x in
           let f = lambda ~first:[ "s"; "p" ] ~asy ctx x in
-          String.sub f 1 (String.length f - 2)
-      | Function _ -> let asy = waits env x in let f = lambda ~first:[ "s"; "p" ] ~asy ctx x in String.sub f 1 (String.length f - 2)
+          String.sub f 1 (String.length f - 3) ^ mark_end ctx ^ "}"
+      | Function _ -> let asy = waits env x in let f = lambda ~first:[ "s"; "p" ] ~asy ctx x in String.sub f 1 (String.length f - 3) ^ mark_end ctx ^ "}"
       | Ident [ n ] when env.browser && is_event n && (match find env x with Some { kind = Param _; _ } -> true | _ -> false) -> "p." ^ n
       | Ident _ when applied x = None && (match find env x with Some { kind = Fn _; _ } -> true | Some _ -> false | None -> true) ->
           let v = Scope.var "e" Bound (-1, max_int) in
@@ -1484,10 +1490,10 @@ and handler_js ctx (e : expr) =
           Hashtbl.replace env.t.refs a.id v;
           Hashtbl.replace env.locals v.uid "e";
           let asy = waits_fn env x in
-          sprintf "%s(s,p,e)=>%s" (if asy then "async" else "") (call { ctx with waiting = asy } x x [ (Plain, x.s, a) ])
+          sprintf "%s(s,p,e)=>%s%s%s" (if asy then "async" else "") (mark ctx x.s) (call { ctx with waiting = asy } x x [ (Plain, x.s, a) ]) (mark_end ctx)
       | _ ->
           let asy = waits env x || (match applied x with Some (f, _) -> waits_fn env f | None -> false) in
-          sprintf "%s(s,p,e)=>%sL.ap(%s,[e])" (if asy then "async" else "") (if asy then "await " else "") (js { ctx with waiting = asy } x))
+          sprintf "%s(s,p,e)=>%s%sL.ap(%s,[e])%s" (if asy then "async" else "") (mark ctx x.s) (if asy then "await " else "") (js { ctx with waiting = asy } x) (mark_end ctx))
 
 and attr_js ctx (a : attr) =
   match a.value with

@@ -3,7 +3,9 @@
 > Web framework: OCaml with HTML in it. One file has the page, its state and its server functions. `lyno` compiles the
 > app with the OCaml compiler to one program. No opam packages.
 
-Commands: lyno new my-app, lyno serve [--port 8000], lyno check, lyno test, lyno build, lyno key.
+Commands: lyno new my-app, lyno serve [--port 8000] [--reuse], lyno check, lyno test, lyno build, lyno key.
+`--reuse` ends with 0 when this app's server runs on the port already. `lyno new` writes `.vscode/`: F5 stops at breakpoints
+in handlers (not in server code).
 
 Files: lyn.json (name, title, styles, login, roles), db.ml (tables), ui/pages/*.lyno (pages), ui/components/*.lyno,
 ui/pages/layout.lyno (Layout ~children ()), ui/pages/not_found.lyno (NotFound ()), public/, tests/*.ml.
