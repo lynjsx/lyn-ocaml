@@ -101,6 +101,24 @@ let rec walk t (env : (string * var) list) (e : expr) : unit =
       walk t ((x, v) :: env) c
   | _ -> List.iter go (children e)
 
+(** The names of a component: its parameters, then what its body binds *)
+let component params body =
+  let s = make () in
+  let env =
+    List.fold_left
+      (fun env p ->
+        Option.iter (walk s env) p.default;
+        List.fold_left
+          (fun env n ->
+            let v = var n (if n = "children" then Children else Param p) (-1, max_int) in
+            Hashtbl.replace s.binders (p.ppat.pats, n) v;
+            (n, v) :: env)
+          env (pat_vars p.ppat))
+      [] params
+  in
+  walk s env body;
+  s
+
 (** All expressions in e, itself first *)
 let rec all e : expr Seq.t = fun () -> Seq.Cons (e, Seq.concat_map all (List.to_seq (children e)))
 

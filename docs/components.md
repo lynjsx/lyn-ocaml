@@ -54,6 +54,26 @@ let Basket () =
 
 `key` is a text. It keeps what belongs to a line when the list changes.
 
+### State that the component computes
+
+The component's body may also give a state variable its value. Then the variable is computed: it has a new value each time
+something it reads changes, on the server and in the browser.
+
+```ocaml
+(* ui/components/stock.lyno *)
+let Stock () =
+  let count = state 0 in
+  let level = state "low" in
+  if !count > 2 then level := "high";
+  <p>{count} packs, {level} <button onClick={fun _ -> incr count}>Add</button></p>
+```
+
+- This is the same as `let level = if !count > 2 then "high" else "low" in`. Read it with `!level` or `level`.
+- Write `x := ...`, `incr x` or `decr x` on its own, in an `if` or in a `match`, before the markup. Not in a loop.
+- A value that reads no state is worked out one time, on the server.
+- Either the body or the handlers change a variable, not both. When handlers change it, compute a second variable from it.
+- `context`, `live` and `call` can't be computed.
+
 ## Attributes and children
 
 ```ocaml

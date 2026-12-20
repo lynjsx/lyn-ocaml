@@ -7,7 +7,7 @@
 
 | | |
 |---|---|
-| `state x` | a value that the browser may change: [Components](components.md) |
+| `state x` | a value that the browser may change, or that the body computes: [Components](components.md) |
 | `context "name" x` | the same, shared: [Context](context.md) |
 | `live "channel" (f x)` | an answer of the server that stays fresh: [Live values](live.md) |
 | `call ?later (fun () -> f x)` | asks when the page opens: gives `data`, `error`, `loading`, `progress`, `code`, `run` |

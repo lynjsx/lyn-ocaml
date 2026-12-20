@@ -16,9 +16,9 @@ type unit_ = {
   path : string;                        (* ui/pages/index.lyno *)
   segs : string list;                   (* Ui; Pages; Index *)
   mangled : string;                     (* Ui__Pages__Index *)
-  src : string;
+  mutable src : string;                 (* as Computed leaves it; each line is where it was written *)
   lyno : bool;
-  starts : int array;                   (* where each line starts *)
+  mutable starts : int array;           (* where each line starts *)
   mutable items : Items.item list;
   mutable opens : string list list;
   mutable names : (string, global) Hashtbl.t;
@@ -392,7 +392,10 @@ let define t =
       ignore
         (guarded t u (fun () ->
              u.items <- Items.parse ~markup:u.lyno u.src;
-             if not u.lyno then
+             if u.lyno then (
+               let src, items = Computed.file Items.parse u.src u.items in
+               if src <> u.src then (u.src <- src; u.starts <- line_starts src; u.items <- items))
+             else
                List.iter
                  (fun (i : Items.item) ->
                    (match i.kind with Component c -> mistake i.start "A component belongs in a .lyno file: %s" c.cname | _ -> ());
@@ -424,23 +427,7 @@ let define t =
                      if List.mem_assoc c.cname u.comps then mistake i.start "<%s> is defined twice in this file" c.cname;
                      if List.mem c.cname [ "Some"; "None"; "Ok"; "Error" ] then mistake i.start "A component can't be called %s" c.cname;
                      let scope =
-                       lazy
-                         (let s = Scope.make () in
-                          let whole = (-1, max_int) in
-                          let env =
-                            List.fold_left
-                              (fun env p ->
-                                Option.iter (Scope.walk s env) p.default;
-                                List.fold_left
-                                  (fun env n ->
-                                    let v = Scope.var n (if n = "children" then Scope.Children else Scope.Param p) whole in
-                                    Hashtbl.replace s.binders (p.ppat.pats, n) v;
-                                    (n, v) :: env)
-                                  env (pat_vars p.ppat))
-                              [] c.cparams
-                          in
-                          Scope.walk s env c.cbody;
-                          s)
+                       lazy (Scope.component c.cparams c.cbody)
                      in
                      let page = List.exists (fun (a : Items.annot) -> a.name = "route") i.annots in
                      u.comps <-
