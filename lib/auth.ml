@@ -69,7 +69,11 @@ let covers grant p =
   grant = "*" || grant = p
   || (String.length grant > 2 && String.ends_with ~suffix:".*" grant && String.length p > String.length grant - 1 && String.starts_with ~prefix:(String.sub grant 0 (String.length grant - 1)) p)
 
-let may u p = p <> "" && List.exists (fun g -> covers g p) (u.permissions @ Option.value ~default:[] (List.assoc_opt u.role !roles))
+(** Every permission a user has: their own, their role's in lyn.json, and those the Admin Console's Access Control
+    gives their role and groups *)
+let permissions_of u = u.permissions @ Option.value ~default:[] (List.assoc_opt u.role !roles) @ (try Rbac.permissions ~id:u.id ~role:u.role with _ -> [])
+
+let may u p = p <> "" && List.exists (fun g -> covers g p) (permissions_of u)
 let allowed p = match current () with Some u -> may u p | None -> false
 let has_role r = match current () with Some u -> u.role = r | None -> false
 
@@ -89,6 +93,9 @@ let set_cookie ?(age = longest) v =
 
 let drop () = match Request.Slot.get () with Some r -> (match session r with Some (h, _) -> ignore (Sql.run "DELETE FROM lyn_sessions WHERE hash = ?" [ `Text h ]) | None -> ()) | None -> ()
 
+(** The hash of the session started last in this request *)
+module Started = Ctx.Slot (struct type t = string let name = "session" end)
+
 (** Starts a new session for a user; the one before it ends *)
 let login (u : user) =
   if Request.Slot.get () = None then failwith "Auth.login needs a request to answer";
@@ -98,6 +105,7 @@ let login (u : user) =
   let n = now () in
   ignore (Sql.run "DELETE FROM lyn_sessions WHERE seen < ? OR created < ?" [ `Int (n - idle); `Int (n - longest) ]);
   ignore (Sql.run "INSERT INTO lyn_sessions VALUES (?, ?, ?, ?)" [ `Text (Crypto.sha256_hex t); `Text u.id; `Int n; `Int n ]);
+  Started.set (Crypto.sha256_hex t);
   set_cookie t;
   Slot.set (Some u)
 
@@ -127,3 +135,70 @@ let nobody = lazy (hash (Crypto.random_hex 16))
 let check password = function
   | Some h -> Crypto.verify_password password h
   | None -> ignore (Crypto.verify_password password (Lazy.force nobody)); false
+
+(* ---- the accounts there are, for Studio's impersonation and the Admin Console ---- *)
+
+let lister : (unit -> user list) option ref = ref None
+
+(** How to list the app's accounts (Studio shows them to sign in as one). Without it, a `users` table is read. *)
+let accounts f = lister := Some f
+
+let user_json (u : user) : Json.t = Obj [ ("id", Str u.id); ("name", Str u.name); ("email", Str u.email); ("role", Str u.role) ]
+
+let has_table name = try Sql.count "SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = ?" [ `Text name ] > 0 with _ -> false
+
+let columns table = try Sql.all (Printf.sprintf "SELECT name FROM pragma_table_info('%s')" table) [] (fun r -> String.lowercase_ascii (Sql.text r "name")) with _ -> []
+
+(** The rows of the users table, as accounts: id, name, email, role (never a password) *)
+let table_accounts n =
+  if not (has_table "users") then []
+  else
+    let cols = columns "users" in
+    let pick l = List.find_opt (fun c -> List.mem c cols) l in
+    match pick [ "id" ] with
+    | None -> []
+    | Some _ ->
+        let col l = match pick l with Some c -> Printf.sprintf "CAST(\"%s\" AS TEXT)" c | None -> "''" in
+        Sql.all
+          (Printf.sprintf "SELECT CAST(id AS TEXT) AS id, %s AS name, %s AS email, %s AS role FROM users ORDER BY id LIMIT ?" (col [ "name"; "full_name"; "username"; "email" ]) (col [ "email" ]) (col [ "role" ]))
+          [ `Int n ]
+          (fun r -> let t k = match Sql.cell r k with Sqlite.Null -> "" | _ -> Sql.text r k in { id = t "id"; name = t "name"; email = t "email"; role = t "role"; permissions = [] })
+
+let all_accounts n = match !lister with Some f -> List.filteri (fun i _ -> i < n) (f ()) | None -> table_accounts n
+
+(* ---- impersonation: Studio signs in as someone else, and back ---- *)
+
+let imp_ready = ref false
+let imp_tables () = tables (); if not !imp_ready then (Sql.batch "CREATE TABLE IF NOT EXISTS lyn_impersonations (hash TEXT PRIMARY KEY, by TEXT NOT NULL)"; imp_ready := true)
+
+let session_hash () =
+  match Started.get () with
+  | Some h -> Some h
+  | None -> ( match Request.Slot.get () with Some r -> Option.map fst (session r) | None -> None)
+
+(** Who started the impersonation of this session: Some "" when nobody was signed in, None when it isn't one *)
+let impersonator () =
+  match session_hash () with
+  | None -> None
+  | Some h -> imp_tables (); Sql.one "SELECT by FROM lyn_impersonations WHERE hash = ?" [ `Text h ] (fun r -> Sql.text r "by")
+
+let impersonating () = impersonator () <> None
+
+(** Signs in as the user with this id; the one signed in now is remembered, to go back to *)
+let impersonate id =
+  match find id with
+  | None -> failwith (Printf.sprintf "The app finds no user %S: Auth.users tells it how" id)
+  | Some u ->
+      imp_tables ();
+      let before = match impersonator () with Some b -> b | None -> (match current () with Some c -> c.id | None -> "") in
+      login u;
+      (match Started.get () with Some h -> ignore (Sql.run "INSERT OR REPLACE INTO lyn_impersonations VALUES (?, ?)" [ `Text h; `Text before ]) | None -> ());
+      u
+
+(** Back to who was signed in before, or signed out *)
+let stop_impersonating () =
+  match impersonator () with
+  | None -> ()
+  | Some by -> (
+      (match session_hash () with Some h -> ignore (Sql.run "DELETE FROM lyn_impersonations WHERE hash = ?" [ `Text h ]) | None -> ());
+      match if by = "" then None else find by with Some u -> login u | None -> logout ())

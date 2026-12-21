@@ -1,26 +1,50 @@
-(** The app's SQLite database: DATABASE, or data/app.db. Values never become part of a query's text: they go where a
-    ? stands. *)
+(** The app's SQLite database: DATABASE, or lyn.json's "database" (database/app.sqlite). Values never become part of a
+    query's text: they go where a ? stands. *)
 
 type arg = [ `Int of int | `Float of float | `Text of string | `Bool of bool | `Blob of string | `Null ]
 type row = { cells : (string * Sqlite.sql_val) list }
 
 let rec mkdir d = if d <> "" && d <> "." && d <> "/" && not (Sys.file_exists d) then (mkdir (Filename.dirname d); try Unix.mkdir d 0o750 with Unix.Unix_error (EEXIST, _, _) -> ())
 
-let path () = match Config.string "DATABASE" with "" -> if Config.env () = "test" then ":memory:" else "data/app.db" | p -> p
+(** lyn.json's "database", set when the app starts *)
+let file = ref "database/app.sqlite"
+
+let path () = match Config.string "DATABASE" with "" -> if Config.env () = "test" then ":memory:" else !file | p -> p
+
+(** What runs once the database is open, before anything else uses it: the migrations of database/migrations *)
+let on_open : (unit -> unit) ref = ref (fun () -> ())
+
+(** Who wants to see each query (Studio's profiler): its text, values, rows and milliseconds *)
+let trace : (string -> Sqlite.sql_val list -> int -> float -> unit) option ref = ref None
+
+let timed sql args count f =
+  match !trace with
+  | None -> f ()
+  | Some t ->
+      let t0 = Unix.gettimeofday () in
+      let r = f () in
+      (try t sql args (count r) ((Unix.gettimeofday () -. t0) *. 1000.) with _ -> ());
+      r
 
 let lock = Mutex.create ()
 let opened : Sqlite.t option ref = ref None
 
 let db () =
-  Ctx.locked lock (fun () ->
-      match !opened with
-      | Some d -> d
-      | None ->
-          let p = path () in
-          if p <> ":memory:" then mkdir (Filename.dirname p);
-          let d = Sqlite.open_db p in
-          opened := Some d;
-          d)
+  let made = ref false in
+  let d =
+    Ctx.locked lock (fun () ->
+        match !opened with
+        | Some d -> d
+        | None ->
+            let p = path () in
+            if p <> ":memory:" then mkdir (Filename.dirname p);
+            let d = Sqlite.open_db p in
+            opened := Some d;
+            made := true;
+            d)
+  in
+  if !made then !on_open ();
+  d
 
 let arg : arg -> Sqlite.sql_val = function
   | `Int i -> Int (Int64.of_int i) | `Float f -> Float f | `Text s -> Text s | `Bool b -> Int (if b then 1L else 0L) | `Blob s -> Blob s | `Null -> Null
@@ -29,11 +53,13 @@ let arg : arg -> Sqlite.sql_val = function
 let null f : _ -> arg = function None -> `Null | Some x -> f x
 
 (** Every row, made into a value by f *)
-let all sql (args : arg list) f = List.map (fun cells -> f { cells }) (Sqlite.query (db ()) sql (List.map arg args))
+let all sql (args : arg list) f =
+  let args = List.map arg args in
+  List.map (fun cells -> f { cells }) (timed sql args List.length (fun () -> Sqlite.query (db ()) sql args))
 let one sql args f = match all sql args Fun.id with r :: _ -> Some (f r) | [] -> None
 
 (** INSERT, UPDATE, DELETE: how many rows it changed *)
-let run sql (args : arg list) = Sqlite.execute (db ()) sql (List.map arg args)
+let run sql (args : arg list) = let args = List.map arg args in timed sql args Fun.id (fun () -> Sqlite.execute (db ()) sql args)
 
 (** INSERT: the new row's id *)
 let insert sql args = Sqlite.with_lock (db ()) (fun () -> ignore (run sql args); Int64.to_int (Sqlite.last_insert_rowid (db ())))
@@ -62,7 +88,7 @@ let opt read r name = match cell r name with Null -> None | _ -> Some (read r na
 (** The first column of the first row *)
 let count sql args = one sql args (fun r -> match r.cells with (_, Int i) :: _ -> Int64.to_int i | (n, v) :: _ -> bad n "an integer" v | [] -> 0) |> Option.value ~default:0
 
-let batch sql = Sqlite.exec_batch (db ()) sql
+let batch sql = timed sql [] (fun () -> 0) (fun () -> Sqlite.exec_batch (db ()) sql)
 
 let steps table l =
   transaction (fun () ->

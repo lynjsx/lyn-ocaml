@@ -55,7 +55,7 @@ let answer (r : Http.Request.t) =
   | [ _; _; "components" ] ->
       page ~scripts:[ "/_lyn/studio/graph.js"; "/_lyn/studio/components.js" ] "Components"
         "<p>Each component with its props, what it renders, the layouts around the pages, and who reads or writes each context. Click a box for more; scroll to zoom, drag to move.</p><div id=\"lyn-graph\"><p>Reading the project...</p></div>"
-  | [ _; _; "graph.js" ] -> script Studio_graph.text
+  | [ _; _; "graph.js" ] -> script Shared_ui.studio_graph
   | [ _; _; "components.js" ] -> script components_js
   | [ _; _; "api"; "graph" ] -> graph ()
   | [ _; _; "functions" ] ->

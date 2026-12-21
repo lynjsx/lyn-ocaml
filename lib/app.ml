@@ -1,19 +1,41 @@
-(** What lyn.json says, for the running app *)
+(** What lyn.json says, for the running app. The keys are those of every Lyn port (docs/project-structure.md); the
+    OCaml port's own (styles, scripts, icon, login, roles, lang, head, host) and its old ones (title) are read too. *)
 
 type t = {
   mutable name : string; mutable version : string; mutable lang : string; mutable title : string; mutable styles : string list; mutable scripts : string list;
   mutable icon : string; mutable login : string; mutable spa : bool; mutable public : string; mutable head : string; mutable host : string; mutable port : int;
+  mutable cache : string; mutable database : string; mutable migrations : string; mutable pages : string; mutable components : string;
 }
 
-let it = { name = "app"; version = "0"; lang = "en"; title = ""; styles = []; scripts = []; icon = ""; login = ""; spa = true; public = "public"; head = ""; host = "127.0.0.1"; port = 8000 }
+let it =
+  { name = "app"; version = "0"; lang = "en"; title = ""; styles = []; scripts = []; icon = ""; login = ""; spa = true; public = "public"; head = ""; host = "127.0.0.1"; port = 8080;
+    cache = ".lyn-cache"; database = "database/app.sqlite"; migrations = "database/migrations"; pages = "ui/pages"; components = "ui/components" }
+
+(** The database when lyn.json names none: database/app.sqlite, or data/app.db in an app made before that *)
+let default_database () = if (not (Sys.file_exists "database/app.sqlite")) && Sys.file_exists "data/app.db" then "data/app.db" else "database/app.sqlite"
+
+(** The old names of lyn.json and the old folders, and what they are now: one line each *)
+let notices (j : Json.t) =
+  let has k = Json.get j k <> None in
+  (if has "title" then [ "lyn.json: \"title\" is now \"name\"" ] else [])
+  @ (match Json.get j "navigation" with Some (Str "full") -> [ "lyn.json: \"navigation\": \"full\" is now \"mpa\"" ] | _ -> [])
+  @ (if (not (has "database")) && Config.get "DATABASE" = None && default_database () = "data/app.db" then [ "data/app.db: the database is now database/app.sqlite (or name it in lyn.json's \"database\")" ] else [])
+  @ if Config.get "STORAGE" = None && Sys.file_exists "data/files" && not (Sys.file_exists "storage") then [ "data/files: stored files are now in storage/ (or set STORAGE)" ] else []
 
 let set (j : Json.t) =
   let s ?default k = Json.get_string ?default j k in
   let list k = List.filter_map Json.as_string (Json.get_array j k) in
-  it.name <- s ~default:"app" "name"; it.version <- s ~default:"0" "version"; it.lang <- s ~default:"en" "lang";
-  it.title <- s ~default:it.name "title"; it.styles <- list "styles"; it.scripts <- list "scripts"; it.icon <- s "icon"; it.login <- s "login";
-  it.spa <- s ~default:"spa" "navigation" <> "full"; it.public <- s ~default:"public" "public"; it.head <- s "head";
-  it.host <- s ~default:"127.0.0.1" "host"; it.port <- Json.get_int ~default:8000 j "port";
+  (* "title" was the app's name before lyn.json had the same keys in every port *)
+  it.name <- (match Json.get j "title" with Some (Str t) when t <> "" -> t | _ -> s ~default:"app" "name");
+  it.version <- s ~default:"0" "version"; it.lang <- s ~default:"en" "lang";
+  it.title <- it.name; it.styles <- list "styles"; it.scripts <- list "scripts"; it.icon <- s "icon"; it.login <- s "login";
+  it.spa <- (match s ~default:"spa" "navigation" with "full" | "mpa" | "ssr" -> false | _ -> true); it.public <- s ~default:"public" "public"; it.head <- s "head";
+  it.host <- s ~default:"127.0.0.1" "host"; it.port <- Json.get_int ~default:8080 j "port";
+  it.cache <- s ~default:".lyn-cache" "cache"; it.database <- s ~default:(default_database ()) "database";
+  it.migrations <- s ~default:"database/migrations" "migrations"; it.pages <- s ~default:"ui/pages" "pages"; it.components <- s ~default:"ui/components" "components";
+  Sql.file := it.database;
+  Migrator.dir := it.migrations;
+  Sql.on_open := Migrator.on_open;
   Auth.roles := List.map (fun (r, v) -> (r, match v with Json.Arr l -> List.filter_map Json.as_string l | _ -> [])) (match Json.get j "roles" with Some (Obj l) -> l | _ -> [])
 
 (** Before the app's own code runs: its settings *)

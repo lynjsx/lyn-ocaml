@@ -36,12 +36,13 @@ let current () = Option.value ~default:0 (Running.get ())
 (** Says in a job how far it is, from 0 to 100, and what it does: who shows the job reads it with Queue.find *)
 let progress percent note = ignore (Sql.run "UPDATE lyn_jobs SET progress = ?, note = ? WHERE id = ?" [ `Int (max 0 (min 100 percent)); `Text note; `Int (current ()) ])
 
-(** Takes the next job that is due and runs it. False when there is none. *)
-let work_one () =
+(** Takes the next job that is due and runs it. False when there is none. queues: only from those *)
+let work_one ?(queues = []) () =
   tables ();
+  let only = if queues = [] then "" else " AND queue IN (" ^ String.concat ", " (List.map (fun _ -> "?") queues) ^ ")" in
   let next =
     Sql.transaction (fun () ->
-        match Sql.one "SELECT * FROM lyn_jobs WHERE status = 'waiting' AND due <= ? ORDER BY due, id LIMIT 1" [ `Float (Unix.gettimeofday ()) ] (fun r -> (entry r, Sql.text r "args")) with
+        match Sql.one ("SELECT * FROM lyn_jobs WHERE status = 'waiting' AND due <= ?" ^ only ^ " ORDER BY due, id LIMIT 1") (`Float (Unix.gettimeofday ()) :: List.map (fun q -> `Text q) queues) (fun r -> (entry r, Sql.text r "args")) with
         | Some (e, args) -> ignore (Sql.run "UPDATE lyn_jobs SET status = 'running', tries = tries + 1 WHERE id = ?" [ `Int e.id ]); Some (e, args)
         | None -> None)
   in
@@ -68,6 +69,66 @@ let work_one () =
 
 (** Every job that is due now: for tests *)
 let work () = let n = ref 0 in while work_one () do incr n done; !n
+
+(* ---- for Studio ---- *)
+
+let now () = Unix.gettimeofday ()
+
+(** How many wait (due now), are delayed, are running and have failed, and how many wait in each queue *)
+let stats () : Json.t =
+  tables ();
+  let n sql args = Sql.count sql args in
+  let t = `Float (now ()) in
+  Obj
+    [ ("pending", Json.int (n "SELECT count(*) FROM lyn_jobs WHERE status = 'waiting' AND due <= ?" [ t ]));
+      ("delayed", Json.int (n "SELECT count(*) FROM lyn_jobs WHERE status = 'waiting' AND due > ?" [ t ]));
+      ("reserved", Json.int (n "SELECT count(*) FROM lyn_jobs WHERE status = 'running'" []));
+      ("failed", Json.int (n "SELECT count(*) FROM lyn_jobs WHERE status = 'failed'" []));
+      ("queues", Obj (Sql.all "SELECT queue, count(*) AS n FROM lyn_jobs WHERE status IN ('waiting', 'running') GROUP BY queue ORDER BY queue" [] (fun r -> (Sql.text r "queue", Json.int (Sql.int r "n"))))) ]
+
+let payload r = match Json.parse (Sql.text r "args") with Ok j -> j | Error _ -> Json.Str (Sql.text r "args")
+let iso t = let tm = Unix.gmtime t in Printf.sprintf "%04d-%02d-%02d %02d:%02d:%02d" (tm.tm_year + 1900) (tm.tm_mon + 1) tm.tm_mday tm.tm_hour tm.tm_min tm.tm_sec
+let most_tries name = match Hashtbl.find_opt defs name with Some d -> d.tries | None -> 0
+
+(** The jobs that wait or run *)
+let waiting n : Json.t =
+  tables ();
+  Arr
+    (Sql.all "SELECT * FROM lyn_jobs WHERE status IN ('waiting', 'running') ORDER BY due, id LIMIT ?" [ `Int n ] (fun r ->
+         let running = Sql.text r "status" = "running" in
+         Json.Obj
+           [ ("id", Json.int (Sql.int r "id")); ("queue", Str (Sql.text r "queue")); ("name", Str (Sql.text r "name")); ("payload", payload r); ("attempts", Json.int (Sql.int r "tries"));
+             ("maxAttempts", Json.int (most_tries (Sql.text r "name"))); ("priority", Json.int 0); ("availableAt", Str (iso (Sql.float r "due")));
+             ("reservedAt", if running then Str (iso (Sql.float r "due")) else Null); ("reservedBy", if running then Str (Printf.sprintf "pid %d" (Unix.getpid ())) else Null);
+             ("uniqueKey", Null); ("lastError", match Sql.text r "error" with "" -> Null | e -> Str e); ("createdAt", Str (iso (float_of_int (Sql.int r "created")))) ]))
+
+let failed n : Json.t =
+  tables ();
+  Arr
+    (Sql.all "SELECT * FROM lyn_jobs WHERE status = 'failed' ORDER BY id DESC LIMIT ?" [ `Int n ] (fun r ->
+         Json.Obj
+           [ ("id", Json.int (Sql.int r "id")); ("queue", Str (Sql.text r "queue")); ("name", Str (Sql.text r "name")); ("payload", Str (Sql.text r "args"));
+             ("exception_class", Str "Failure"); ("error_message", Str (Sql.text r "error")); ("attempts", Json.int (Sql.int r "tries"));
+             ("failed_at", Str (iso (Sql.float r "due"))) ]))
+
+let progresses n : Json.t =
+  tables ();
+  Arr
+    (Sql.all "SELECT * FROM lyn_jobs WHERE progress > 0 OR note <> '' ORDER BY id DESC LIMIT ?" [ `Int n ] (fun r ->
+         let status = match Sql.text r "status" with "waiting" -> "pending" | "running" -> "running" | "done" -> "completed" | s -> s in
+         Json.Obj
+           [ ("jobId", Json.int (Sql.int r "id")); ("queue", Str (Sql.text r "queue")); ("name", Str (Sql.text r "name")); ("status", Str status); ("progress", Json.int (Sql.int r "progress"));
+             ("message", Str (Sql.text r "note")); ("error", match Sql.text r "error" with "" -> Null | e -> Str e); ("updatedAt", Str (iso (Sql.float r "due"))) ]))
+
+(** Runs up to most jobs that are due now, from those queues: how many ran *)
+let work_some ?(queues = []) most = let n = ref 0 in while !n < most && work_one ~queues () do incr n done; !n
+
+let retry_all () = tables (); Sql.run "UPDATE lyn_jobs SET status = 'waiting', tries = 0, due = ? WHERE status = 'failed'" [ `Float (now ()) ]
+
+(** Forgets a failed job *)
+let forget id = tables (); Sql.run "DELETE FROM lyn_jobs WHERE id = ? AND status = 'failed'" [ `Int id ] > 0
+
+let forget_failed () = tables (); Sql.run "DELETE FROM lyn_jobs WHERE status = 'failed'" []
 
 let retry id = tables (); Sql.run "UPDATE lyn_jobs SET status = 'waiting', tries = 0, due = ? WHERE id = ? AND status = 'failed'" [ `Float (Unix.gettimeofday ()); `Int id ] > 0
 
