@@ -8,3 +8,15 @@
   (names lyn_stubs))
  (c_library_flags (-lsqlite3))
  (flags (:standard -w -a+8+26-32-34-69)))
+
+; Studio's component graph view: lib/studio-graph.js, the same file in every Lyn port, as a string
+(rule
+ (targets studio_graph.ml)
+ (deps studio-graph.js)
+ (action
+  (with-stdout-to
+   %{targets}
+   (progn
+    (echo "(* Made by lib/dune from lib/studio-graph.js: change that, not this *)\nlet text = {lyngraph|")
+    (cat studio-graph.js)
+    (echo "|lyngraph}\n")))))

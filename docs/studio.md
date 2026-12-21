@@ -5,6 +5,7 @@ http://127.0.0.1:8000/_lyn/studio, while `lyno serve` runs:
 | | |
 |---|---|
 | Addresses | pages and endpoints, and who may open them |
+| Components | the component graph: props, what renders what, layouts, and who reads or writes each context |
 | Server functions | what the browser can call, and who may |
 | Schedules | with a button that runs one now |
 | Tables | the first 100 rows of each |
@@ -16,3 +17,40 @@ proxy. The built program has no Studio.
 
 Look at **Addresses** and **Server functions** before you put an app online: `public` stands beside everything that
 anybody may use.
+
+## Components: the component graph
+
+**Components** draws the app as boxes and arrows, in columns from the pages to what they render:
+
+- Every component: pages with their address (`NotFound` is a page without one), layouts, and the other components.
+- An arrow from a component to each component it renders, with the props it gives (`title, level, children`). A tag in a
+  `{...}`, in a `List.map` or in an attribute's value counts too. `key` is left out: Lyn reads it, the component doesn't
+  get it. A layout's dashed arrow points to the pages it is around.
+- The props are the labelled parameters, in their order: `~title` is required, `?level` isn't. The type is there when
+  it is written, `~(title : string)`, and the default as it is written, `?(level = 1)` gives `1`.
+- Contexts as round boxes. An orange arrow comes from each component that changes one (`cart := ...`, `incr n` or
+  `decr n`, in a handler or a function of the component), a dotted one goes to each component that only reads it.
+  For the cart in [State that components share](context.md), `AddToCart` writes `client:cart` and `CartCount` reads it.
+- Click a box for its props, what it renders and with which props, who renders it (and a required prop they leave out),
+  the layouts around it and its contexts. Click a context for who writes and who reads it.
+- The list on the left filters by name, address or file. Scroll to zoom, drag to move.
+
+`lyno serve` makes the graph each time it builds, from the compiler's own reading of the files: a tag finds its
+component as it does when the app is compiled. A component's `id` is its module and name, as in mistakes:
+`Ui.Components.Cart.AddToCart`.
+
+`GET /_lyn/studio/api/graph` answers it as JSON, with the same checks as the rest of Studio, and `lyno graph` writes
+it out:
+
+```text
+{ components: [{ id, name, file, line, kind, route, layouts,
+                 props: [{ name, type, required, default }],
+                 renders: [{ component, tag, props, line }],
+                 contexts: [{ id, key, kind, access, variable }] }],
+  contexts:   [{ id, key, kind, default, readers, writers }],
+  problems:   [{ file, line, message }] }
+```
+
+`kind` is `page`, `layout` or `component`. A context's `kind` is `client` and its `id` is `client:key`: Lyn OCaml has
+one kind of context, the state that the components of a page share. A file that can't be read is in `problems`, and the
+rest is still drawn. Every Lyn port answers in this shape and draws it with the same view, `lib/studio-graph.js`.

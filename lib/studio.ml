@@ -1,11 +1,46 @@
 (** /_lyn/studio: what the app consists of, its tables, jobs and mail. Only in development, and only for a browser on
     this computer. *)
 
-let menu = [ ("App", [ ("Addresses", "/_lyn/studio"); ("Server functions", "/_lyn/studio/functions"); ("Schedules", "/_lyn/studio/schedules") ]); ("Data", [ ("Tables", "/_lyn/studio/tables"); ("Jobs", "/_lyn/studio/jobs"); ("Mail", "/_lyn/studio/mail") ]) ]
+let menu = [ ("App", [ ("Addresses", "/_lyn/studio"); ("Components", "/_lyn/studio/components"); ("Server functions", "/_lyn/studio/functions"); ("Schedules", "/_lyn/studio/schedules") ]); ("Data", [ ("Tables", "/_lyn/studio/tables"); ("Jobs", "/_lyn/studio/jobs"); ("Mail", "/_lyn/studio/mail") ]) ]
 
 let guards l = String.concat ", " (List.map (function Guard.Auth -> "auth" | Permission p -> "permission " ^ p | Role r -> "role " ^ r | Rate (n, s) -> Printf.sprintf "%d in %d s" n s | Public -> "public") l)
 
 let cell = function Sqlite.Null -> "NULL" | Int i -> Int64.to_string i | Float f -> Ui.float_text f | Text s -> if String.length s > 200 then String.sub s 0 200 ^ "..." else s | Blob s -> Printf.sprintf "%d bytes" (String.length s)
+
+(** The Components page: fetches the graph and draws it with studio-graph.js (Studio_graph), the view every Lyn port
+    has *)
+let components_js =
+  {|// Lyn Studio, Components: the component graph, drawn by studio-graph.js
+(function () {
+  'use strict';
+  const box = document.getElementById('lyn-graph');
+  const fail = why => {
+    const p = document.createElement('p');
+    p.className = 'note bad';
+    p.textContent = 'The component graph can\'t be shown: ' + why;
+    box.replaceChildren(p);
+  };
+  fetch('/_lyn/studio/api/graph', { headers: { Accept: 'application/json' }, cache: 'no-store' })
+    .then(r => r.json().catch(() => ({ error: 'HTTP ' + r.status })).then(d => {
+      if (!r.ok || !d || d.error) fail((d && d.error) || 'HTTP ' + r.status);
+      else window.LynGraph.mount(box, d);
+    }))
+    .catch(e => fail(String(e)));
+})();
+|}
+
+let script s = Http.Response.make ~kind:"text/javascript; charset=utf-8" s |> Http.Response.with_header "Cache-Control" "no-store"
+
+(** What `lyno serve` wrote into .lyn-cache/graph.json for this build: the graph, or {"error": ...} *)
+let graph () =
+  let no why = Http.Response.make ~status:500 ~kind:"application/json; charset=utf-8" (Json.to_string (Obj [ ("error", Str why) ])) in
+  match Sys.getenv_opt "LYN_GRAPH" with
+  | None | Some "" -> no "the component graph is made by `lyno serve`, and this program wasn't started by it"
+  | Some p -> (
+      match In_channel.with_open_bin p In_channel.input_all with
+      | s -> Http.Response.make ~status:(if String.starts_with ~prefix:"{\"error\"" s then 500 else 200) ~kind:"application/json; charset=utf-8" s
+      | exception Sys_error _ -> no "lyno serve hasn't made the component graph yet")
+  |> Http.Response.with_header "Cache-Control" "no-store"
 
 let answer (r : Http.Request.t) =
   let page = Look.page ~name:"Lyn Studio" ~menu ~here:r.path in
@@ -17,6 +52,12 @@ let answer (r : Http.Request.t) =
   | [ _; _ ] ->
       page "Addresses"
         (Look.table [ "Method"; "Address"; "What"; "Who" ] (List.map (fun (x : Page.route) -> [ x.meth; x.path; x.name; guards x.guards ]) !Page.routes))
+  | [ _; _; "components" ] ->
+      page ~scripts:[ "/_lyn/studio/graph.js"; "/_lyn/studio/components.js" ] "Components"
+        "<p>Each component with its props, what it renders, the layouts around the pages, and who reads or writes each context. Click a box for more; scroll to zoom, drag to move.</p><div id=\"lyn-graph\"><p>Reading the project...</p></div>"
+  | [ _; _; "graph.js" ] -> script Studio_graph.text
+  | [ _; _; "components.js" ] -> script components_js
+  | [ _; _; "api"; "graph" ] -> graph ()
   | [ _; _; "functions" ] ->
       page "Server functions the browser may call"
         (Look.table [ "Name"; "Who" ] (List.sort compare (Hashtbl.fold (fun n (f : Rpc.fn) l -> [ n; guards f.guards ] :: l) Rpc.all [])))
