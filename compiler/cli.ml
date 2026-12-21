@@ -7,6 +7,7 @@ let help = "lyno " ^ version ^ " - web apps in OCaml and markup
   lyno new my-app             makes an app
   lyno serve [folder]         runs it, and again after each change   --port 8000  --host 127.0.0.1
   lyno check [folder]         says what is wrong, with file and line
+  lyno graph [folder]         the components, their props and contexts, as JSON (Studio draws it)
   lyno build [folder]         makes dist/: the program and public/
   lyno test [folder]          runs tests/*.ml
   lyno key                    makes an APP_KEY
@@ -57,6 +58,9 @@ let run argv =
   | "check" :: rest ->
       let d = folder rest in
       here (fun () -> let m = Build.make ~link:false d in problems m.project; exit (if m.project.problems = [] then 0 else 1))
+  | "graph" :: rest ->
+      let d = folder rest in
+      here (fun () -> print_endline (Lyn.Json.to_string (Graph.make d)))
   | "build" :: rest ->
       let d = folder rest in
       here (fun () ->

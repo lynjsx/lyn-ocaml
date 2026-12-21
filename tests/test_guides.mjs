@@ -120,6 +120,10 @@ try {
   const made = await ask(s, '/_lyn/admin/Ui.Panels.Shop.add_tea', { method: 'POST', headers: { ...FORM, Cookie: ann }, body: 'name=Pu-erh&cents=900' });
   check(/Pu-erh is number 5/.test(made.text), 'an action', made.text.slice(-400));
   for (const [p, word] of [['', '/archive/:year'], ['/functions', 'check_loan'], ['/schedules', '0 3 \\* \\* \\*'], ['/tables?name=teas', 'Pu-erh'], ['/jobs', 'write_report']]) check(new RegExp(word).test((await get(`/_lyn/studio${p}`)).text), `Studio${p}`);
+  const graph = (await ask(s, '/_lyn/studio/api/graph')).json, cart = graph.contexts.find(x => x.id === 'client:cart');
+  same([cart?.writers.includes('Ui.Components.Cart.AddToCart'), cart?.readers.includes('Ui.Components.Cart.CartCount'), cart?.writers.includes('Ui.Components.Cart.CartCount'), graph.problems],
+    [true, true, false, []], 'Studio\'s component graph: context.md\'s cart', JSON.stringify(cart));
+  same(graph.components.find(x => x.id === 'Ui.Pages.Cart.CartPage')?.renders.map(r => r.component), ['Ui.Components.Cart.CartCount', 'Ui.Components.Cart.AddToCart', 'Ui.Components.Cart.AddToCart'], 'and what the cart page renders');
 
   // conditions.md
   const guest = (await ask(s, '/show/offer')).text, boss = (await ask(s, '/show/offer', { headers: { Cookie: ann } })).text;

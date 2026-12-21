@@ -17,7 +17,7 @@ const has = { Request: new Set([...of(read('lib/request.ml')), ...inner('Request
 for (const m of ['Page', 'Auth', 'Sql', 'Queue', 'Mail', 'Storage', 'Cache', 'Json', 'Validate', 'Live', 'Admin', 'Crypto', 'Config', 'Log', 'Test', 'Browser', 'Event'])
   has[m] = of(read(`lib/${m.toLowerCase()}.ml`).replace(/^ {1,}let .*$/gm, ''));
 
-const known = { commands: ['new', 'serve', 'check', 'build', 'test', 'key', 'lsp', 'version', 'help'], annotations: ['server', 'route', 'endpoint', 'job', 'schedule', 'admin', 'auth', 'permission', 'role', 'rate_limit', 'public'] };
+const known = { commands: ['new', 'serve', 'check', 'graph', 'build', 'test', 'key', 'lsp', 'version', 'help'], annotations: ['server', 'route', 'endpoint', 'job', 'schedule', 'admin', 'auth', 'permission', 'role', 'rate_limit', 'public'] };
 same(known.commands.filter(c => !new RegExp(`\\[? ?"${c}"`).test(read('compiler/cli.ml'))), [], 'the commands this test knows are the program\'s');
 same(known.annotations.filter(a => !read('compiler/project.ml').includes(`"${a}"`)), [], 'and the annotations are the compiler\'s');
 

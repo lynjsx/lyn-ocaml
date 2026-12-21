@@ -4,6 +4,7 @@
 lyno new my-app          # makes an app
 lyno serve               # runs it, and again after each change
 lyno check               # says what is wrong, with file and line
+lyno graph               # the components, their props and contexts, as JSON
 lyno test                # runs tests/*.ml
 lyno build               # makes dist/app and dist/public
 lyno key                 # makes an APP_KEY
@@ -12,7 +13,7 @@ lyno version
 lyno help
 ```
 
-`serve`, `check`, `test` and `build` take the folder of an app: `lyno serve examples/site`. Without one it is the folder
+`serve`, `check`, `graph`, `test` and `build` take the folder of an app: `lyno serve examples/site`. Without one it is the folder
 you are in.
 
 ## lyno serve
@@ -36,6 +37,11 @@ ui/pages/index.lyno:20: There is no component <Crad>. Did you mean Card?
 
 It ends with 1 when something is wrong, so it stops a script. The types are checked by the OCaml compiler itself.
 [Messages of the compiler](mistakes.md) explains some of them.
+
+## lyno graph
+
+What Studio's [component graph](studio.md#components-the-component-graph) draws, as JSON: every component with its
+props, what it renders, the layouts around the pages, and who reads or writes each context.
 
 ## lyno build
 

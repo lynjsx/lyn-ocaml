@@ -9,7 +9,8 @@ let keep n l = List.filteri (fun i _ -> i < n) l
 
 let start exe socket build : app =
   let r, w = Unix.pipe ~cloexec:true () in
-  let env = Array.append (Array.of_list (List.filter (fun s -> not (String.starts_with ~prefix:"LYN_SOCKET=" s || String.starts_with ~prefix:"LYN_BUILD=" s)) (Array.to_list (Unix.environment ())))) [| "LYN_SOCKET=1"; "LYN_BUILD=" ^ build |] in
+  let env = Array.append (Array.of_list (List.filter (fun s -> not (String.starts_with ~prefix:"LYN_SOCKET=" s || String.starts_with ~prefix:"LYN_BUILD=" s || String.starts_with ~prefix:"LYN_GRAPH=" s)) (Array.to_list (Unix.environment ()))))
+    [| "LYN_SOCKET=1"; "LYN_BUILD=" ^ build; "LYN_GRAPH=" ^ Filename.concat (Sys.getcwd ()) Graph.file |] in
   let pid = Unix.create_process_env exe [| exe |] env socket Unix.stdout w in
   Unix.close w;
   let said = ref [] in
@@ -96,6 +97,8 @@ let main root host port =
   let current = ref "" in
   let build () =
     let t0 = Unix.gettimeofday () in
+    (* for Studio's component graph *)
+    (try Graph.write "." with Sys_error m -> prerr_endline ("lyno: the component graph can't be written: " ^ m));
     match make "." with
     | { program = Some exe; _ } ->
         let id = String.sub (read_key exe) 0 12 in
