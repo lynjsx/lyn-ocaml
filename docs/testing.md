@@ -47,6 +47,6 @@ lyno test
 
 ```yaml
 - run: sudo apt-get update && sudo apt-get install -y ocaml ocaml-dune libsqlite3-dev build-essential
-- run: git clone --depth 1 -b v0.1.1 https://github.com/lynjsx/lyn-ocaml /tmp/lyn && make -C /tmp/lyn install PREFIX=/tmp/lyno
+- run: git clone --depth 1 -b v0.2.0 https://github.com/lynjsx/lyn-ocaml /tmp/lyn && make -C /tmp/lyn install PREFIX=/tmp/lyno
 - run: /tmp/lyno/bin/lyno check . && /tmp/lyno/bin/lyno test
 ```
