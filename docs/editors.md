@@ -5,11 +5,10 @@ suggestions, no hover and no jump to a definition.
 
 ## VS Code
 
-Colours for `.lyno`: copy `editors/vscode` of this repository into your extensions and start VS Code again.
-
-```bash
-cp -R editors/vscode ~/.vscode/extensions/lyn-ocaml
-```
+The Lyn extension colours `.lyno`, suggests names, jumps to definitions and shows this language server's errors. It covers
+every Lyn language and works in VS Code, Cursor, Windsurf and VSCodium. Download the `.vsix` of its latest `vscode-v…` release
+from [lynjsx/lyn-editors](https://github.com/lynjsx/lyn-editors/releases?q=vscode-v&expanded=true) and run "Extensions:
+Install from VSIX". Plugins for the other editors are in the same repository.
 
 ## Neovim (0.11 or later)
 
