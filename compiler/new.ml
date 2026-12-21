@@ -1,6 +1,51 @@
 (** `lyno new`: a small app that does something with a function of its own *)
 
-let files name = [
+(** For VS Code: F5 starts `lyno serve` and a Chrome that stops at breakpoints in handlers *)
+let vscode = [
+  (".vscode/launch.json", {|{
+  "version": "0.2.0",
+  "configurations": [
+    {
+      "name": "Lyn: browser only",
+      "type": "chrome",
+      "request": "launch",
+      "url": "http://127.0.0.1:8000",
+      "webRoot": "${workspaceFolder}",
+      "preLaunchTask": "lyno serve",
+      "skipFiles": ["**/_lyn/**"]
+    }
+  ]
+}
+|});
+  (".vscode/tasks.json", {|{
+  "version": "2.0.0",
+  "tasks": [
+    {
+      "label": "lyno serve",
+      "type": "shell",
+      "command": "lyno serve --reuse",
+      "options": { "cwd": "${workspaceFolder}" },
+      "isBackground": true,
+      "problemMatcher": {
+        "owner": "lyn",
+        "pattern": { "regexp": "^(__lyn_none__)(\\d+)(.*)$", "file": 1, "line": 2, "message": 3 },
+        "background": {
+          "activeOnStart": true,
+          "beginsPattern": "^__lyn_none__$",
+          "endsPattern": "^(Listening|Already running) on "
+        }
+      }
+    }
+  ]
+}
+|});
+  (".vscode/settings.json", {|{
+  "debug.allowBreakpointsEverywhere": true
+}
+|});
+]
+
+let files name = vscode @ [
   ("lyn.json", Printf.sprintf {|{
   "name": %s,
   "title": %s,

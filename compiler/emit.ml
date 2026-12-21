@@ -181,6 +181,11 @@ let find_type t (own : unit_) unit_name path : Types.found option =
           | [ x ] -> List.find_map (fun o -> match module_ t u o with Some (v, rest) -> from v (rest @ [ x ]) | None -> None) u.opens
           | _ -> None))
 
+(** The scripts that `lyno serve` sends instead of a file's browser code, for breakpoints *)
+let debug t root (m : made) : (string * string) list =
+  let file path = (Source_map.file_url (Filename.concat root path), match List.find_opt (fun u -> u.path = path) t.units with Some u -> u.written | None -> "") in
+  List.filter_map (fun (n, (js, _, _)) -> Option.map (fun s -> (n, s)) (Source_map.debug ~name:n ~wrap:(Lyn.Ui.script n) ~file js)) m.codes
+
 let rec arrows = function Types.Arrow (l, a, b) -> let args, r = arrows b in ((l, a) :: args, r) | t -> ([], t)
 
 (** What connects the file to the server, now that ocamlc has told the types *)
@@ -330,6 +335,6 @@ let second t (m : made) : string option =
   List.iter
     (fun (n, (js, uses, modules)) ->
       let l x = "[" ^ String.concat "; " (List.map (sprintf "%S") x) ^ "]" in
-      Printf.bprintf b "let () = Lyn.Ui.register_js %S ~uses:%s ~modules:%s %S;;\n" n (l uses) (l modules) js)
+      Printf.bprintf b "let () = Lyn.Ui.register_js %S ~uses:%s ~modules:%s %S;;\n" n (l uses) (l modules) (Source_map.strip js))
     m.codes;
   if u.broken then None else Some (Buffer.contents codecs.defs ^ ";;\n" ^ Buffer.contents b)

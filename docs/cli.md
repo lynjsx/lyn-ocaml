@@ -27,6 +27,13 @@ lyno serve --port 3000 --host 127.0.0.1
 HOSTS=192.168.1.20 lyno serve --host 0.0.0.0
 ```
 
+When another program has the port, `serve` stops with a message. With `--reuse` it ends with 0 when the server of this app
+runs there already, and with an error when it is another one. [Debug in VS Code](editors.md#debug-in-vs-code) uses it.
+
+```bash
+lyno serve --reuse
+```
+
 ## lyno check
 
 ```text

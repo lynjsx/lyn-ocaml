@@ -15,7 +15,7 @@ for (const f of fs.readdirSync(path.join(ROOT, 'docs')).sort()) for (const [, co
 }
 check(programs >= 50, 'the programs were found', programs);
 // components that no page of the guides shows
-const shown = { order: 'OrderForm', basket: 'Basket', steps: 'Steps', markup: 'Markup trusted_html="<b>bold</b>"', words: 'SearchBox', tools: 'Tools', quote: 'Quote', parcel: 'Parcel', offer: 'Offer cost={"1234 cents"}', theme: 'Theme', bench: 'Workbench', browser: 'BrowserTools', loan: 'LoanCheck', mine: 'MyTools', password: 'ChangePassword' };
+const shown = { order: 'OrderForm', basket: 'Basket', steps: 'Steps', stock: 'Stock', markup: 'Markup trusted_html="<b>bold</b>"', words: 'SearchBox', tools: 'Tools', quote: 'Quote', parcel: 'Parcel', offer: 'Offer cost={"1234 cents"}', theme: 'Theme', bench: 'Workbench', browser: 'BrowserTools', loan: 'LoanCheck', mine: 'MyTools', password: 'ChangePassword' };
 files['ui/shown.lyno'] = Object.entries(shown).map(([p, c]) => `[@route "GET", "/show/${p}"]\nlet Show_${p} () = <div id="here"><${c} /></div>\n`).join('\n');
 const dir = app('guides', files);
 fs.rmSync(path.join(dir, 'data'), { recursive: true, force: true });
@@ -138,6 +138,7 @@ try {
     await go('/tickets'); await p.click('+'); await now('Total: $90'); await p.click('Order'); await now('Ordered: 3');
     await go('/show/basket'); await p.click('More'); await p.click('Add Sencha'); await now('3 packs');
     await go('/show/steps'); await p.click('More'); check(/Steps Less2More/.test(await here()), 'a function as an attribute', await here());
+    await go('/show/stock'); for (const t of ['0 packs, low', '1 packs, low', '2 packs, low', '3 packs, high']) { check((await here()).includes(t), `computed: ${t}`, await here()); await p.click('Add'); }
     await go('/show/markup'); check(/Two words/.test(await here()) && /shown/.test(await here()) && !/not in the page/.test(await here()), 'markup', await here());
     await p.js(`document.querySelector('#here input').click()`); await now('Done'); check(await p.js(`document.querySelector('#here p').className === 'task done' && document.querySelector('#here article b').textContent === 'bold'`), 'classes and html');
     await go('/show/words'); await p.type('input', 'tea'); await p.js(`document.querySelector('input').dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))`); await now('You look for tea');

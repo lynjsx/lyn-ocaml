@@ -378,6 +378,12 @@ let rec in_block n =
   | _ -> El ("div", [ wrapper; ("html", Str (html_of n)) ], [])
 
 (** The components a page needs the code of: those on it, and those they can put there *)
+(** A component's browser code as a page has it: one whose code fails leaves the others at work *)
+let script name js = Printf.sprintf "__lyn.guard(%s,()=>{const {L,F,K,C,$}=__pe.ml;%s});" (Json.to_script_json (Str name)) js
+
+(** What `lyno serve` sends instead, each a script of its own with its source map: the compiler wrote them down *)
+let debug : (string, string) Hashtbl.t = Hashtbl.create 16
+
 let needed () =
   let seen = Hashtbl.create 16 in
   let out = ref [] and modules = ref [] in

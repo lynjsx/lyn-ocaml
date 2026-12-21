@@ -3,7 +3,9 @@
 > Web framework: OCaml with HTML in it. One file has the page, its state and its server functions. `lyno` compiles the
 > app with the OCaml compiler to one program. No opam packages.
 
-Commands: lyno new my-app, lyno serve [--port 8000], lyno check, lyno test, lyno build, lyno key.
+Commands: lyno new my-app, lyno serve [--port 8000] [--reuse], lyno check, lyno test, lyno build, lyno key.
+`--reuse` ends with 0 when this app's server runs on the port already. `lyno new` writes `.vscode/`: F5 stops at breakpoints
+in handlers (not in server code).
 
 Files: lyn.json (name, title, styles, login, roles), db.ml (tables), ui/pages/*.lyno (pages), ui/components/*.lyno,
 ui/pages/layout.lyno (Layout ~children ()), ui/pages/not_found.lyno (NotFound ()), public/, tests/*.ml.
@@ -51,7 +53,9 @@ Rules:
 
 - Component: `let Name ~needed ?(optional = 1) ~children () = ...`. A function is given as `~onPick`.
 - `state x`, `context "key" x`, `live "channel" (server_function args)`, `call (fun () -> ...)` stand at the start of a
-  component. Read with `!x`; change with `x := ...` in a handler only. `{x}` and `value={x}` take the state itself.
+  component. Read with `!x`; change with `x := ...` in a handler. `{x}` and `value={x}` take the state itself.
+- The body may compute a `state` variable: `if !count > 2 then level := "high";` before the markup. It then follows what it
+  reads, like `let level = if ... in`. Not in a loop, and not one that a handler changes too. Not `context`, `live`, `call`.
 - Handlers: `onClick={fun _ -> ...}`, `onInput={fun e -> x := Event.value e}`. Attributes as in HTML: `class`, `for`.
 - `key` is a string. `{if c then <p/>}` needs no else. Fragments: `<>...</>`.
 - `[@server]` needs `[@public]`, `[@auth]`, `[@permission "x"]` or `[@role "x"]`. Check whose row it is in the SQL.

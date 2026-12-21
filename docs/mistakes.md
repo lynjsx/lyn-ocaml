@@ -9,6 +9,9 @@
 | `... isn't there in the browser` | do that part in a `[@server]` function |
 | `... can't run in the browser` | the function uses something of the server; the message says what |
 | `State changes when something happens` | move `x := ...` into a handler |
+| `is computed in the component body and also changed in an event handler` | change it in one place: [State that the component computes](components.md#state-that-the-component-computes) |
+| `can't be computed here` | write `x := ...` on its own, in an `if` or in a `match`; not in a loop |
+| `which the body computes further down` | move the function below the line that computes the variable |
 | `State belongs at the start of a component` | make a component of the part |
 | `is the server's: only state ... can change` | `let n = state 0` instead of `ref 0` |
 | `The server can't be asked from inside this function` | ask once with the whole list, or use `List.iter` |
