@@ -55,3 +55,7 @@ jobs:
           opam switch create cov ocaml-system -y
           opam install --switch=cov -y dune ocamlfind bisect_ppx
       - run: opam exec --switch=cov -- make coverage
+        env:
+          # points, just under what was measured (88.78 % of the library, 96.67 % of the changed code at 32ee7c6)
+          COVERAGE_MIN_LIBRARY: '88.5'
+          COVERAGE_MIN_CHANGED: '96.5'
