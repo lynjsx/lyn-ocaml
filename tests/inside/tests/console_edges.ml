@@ -181,6 +181,11 @@ let () = Test.case "a role and a group changed by their id; custom permissions w
       Test.same (Json.get_string p "label", Json.get_string p "category", Json.get p "isCustom") (Lyn.Rbac.humanize "orders.ship_out", Lyn.Rbac.category_of "orders.ship_out", Some (Json.Bool true));
       Test.check "a label and a category all the same" (Json.get_string p "label" <> "" && Json.get_string p "category" <> "");
       ignore (api ~meth:"DELETE" "rbac/permissions?key=orders.ship_out");
+      (* a row written by hand, or by another tool, with neither: the list makes them from the key too *)
+      ignore (Sql.run "INSERT INTO lyn_rbac_permissions (key, label, category) VALUES ('orders.ship_out', '', '')" []);
+      let p = List.find (fun p -> Json.get_string p "key" = "orders.ship_out") (Json.get_array (snd (api "rbac")) "permissions") in
+      Test.same (Json.get_string p "label", Json.get_string p "category") (Lyn.Rbac.humanize "orders.ship_out", Lyn.Rbac.category_of "orders.ship_out");
+      ignore (api ~meth:"DELETE" "rbac/permissions?key=orders.ship_out");
       ignore (Lyn.Rbac.delete_group gid); ignore (Lyn.Rbac.delete_role rid); ignore (api ~meth:"DELETE" "rbac/permissions?key=orders.pack")))
 
 let () = Test.case "the permissions Studio's data names, and data that isn't what it should be" (fun () ->
