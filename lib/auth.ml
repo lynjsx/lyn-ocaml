@@ -89,7 +89,8 @@ let secure () = match Request.Slot.get () with Some r -> Http.Request.https r | 
 let set_cookie ?(age = longest) v =
   let c = Ctx.current () in
   let text = Printf.sprintf "%s=%s; Path=/; HttpOnly; SameSite=Lax; Max-Age=%d%s" cookie v age (if secure () then "; Secure" else "") in
-  c.headers <- ("Set-Cookie", text) :: List.filter (fun (k, _) -> k <> "Set-Cookie") c.headers
+  (* the session's cookie once; another cookie (the Admin Console's) stays *)
+  c.headers <- ("Set-Cookie", text) :: List.filter (fun (k, v) -> not (k = "Set-Cookie" && String.starts_with ~prefix:(cookie ^ "=") v)) c.headers
 
 let drop () = match Request.Slot.get () with Some r -> (match session r with Some (h, _) -> ignore (Sql.run "DELETE FROM lyn_sessions WHERE hash = ?" [ `Text h ]) | None -> ()) | None -> ()
 
@@ -145,9 +146,9 @@ let accounts f = lister := Some f
 
 let user_json (u : user) : Json.t = Obj [ ("id", Str u.id); ("name", Str u.name); ("email", Str u.email); ("role", Str u.role) ]
 
-let has_table name = try Sql.count "SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = ?" [ `Text name ] > 0 with _ -> false
+let has_table name = Sql.there () && try Sql.count "SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = ?" [ `Text name ] > 0 with _ -> false
 
-let columns table = try Sql.all (Printf.sprintf "SELECT name FROM pragma_table_info('%s')" table) [] (fun r -> String.lowercase_ascii (Sql.text r "name")) with _ -> []
+let columns table = if not (Sql.there ()) then [] else try Sql.all (Printf.sprintf "SELECT name FROM pragma_table_info('%s')" table) [] (fun r -> String.lowercase_ascii (Sql.text r "name")) with _ -> []
 
 (** The rows of the users table, as accounts: id, name, email, role (never a password) *)
 let table_accounts n =

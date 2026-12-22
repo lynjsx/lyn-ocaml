@@ -39,7 +39,11 @@ let module_path dir =
   String.concat "." (List.map (fun s -> String.capitalize_ascii (String.map (fun c -> if c = '-' then '_' else c) s)) (List.filter (fun s -> s <> "" && s <> ".") (String.split_on_char '/' dir)))
 
 (** Writes a component, never through a symbolic link *)
+(* two writes at once (the button pressed twice) one after the other: the second sees the first's file *)
+let writing = Mutex.create ()
+
 let write ~force path text =
+  Ctx.locked writing @@ fun () ->
   (match Unix.lstat path with
    | { st_kind = S_LNK; _ } -> failwith (path ^ " is a symbolic link; not writing through it")
    | _ -> if not force then failwith (Printf.sprintf "Component already exists: %s (tick \"overwrite\" to replace it)" path)

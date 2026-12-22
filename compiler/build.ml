@@ -59,6 +59,10 @@ let tools =
 
 let includes () = List.concat_map (fun d -> [ "-I"; d ]) (Lazy.force tools).includes
 
+(* LYN_LINK: more for ocamlopt to link into the program, as "-I <dir> <archive>.cmxa". Only for working on Lyn itself:
+   the coverage job (make coverage) links bisect_ppx's runtime this way into the apps the tests build. *)
+let extra_link () = match Sys.getenv_opt "LYN_LINK" with Some s -> List.filter (fun a -> a <> "") (String.split_on_char ' ' s) | None -> []
+
 (* ---- files ---- *)
 
 let write p s =
@@ -233,11 +237,11 @@ let make ?(link = true) ?cache ?(buffers = []) ?(extra = fun (_ : t) -> ([] : (s
     else
       let units = List.map fst names @ [ "Start__" ] @ List.map (fun u -> u.mangled) order @ List.map fst main in
       let exe = path (if more = [] then "app" else "tests") in
-      let key = hash (tl.stamp ^ json ^ all ^ String.concat " " units ^ String.concat "" (List.map snd main)) in
+      let key = hash (tl.stamp ^ String.concat " " (extra_link ()) ^ json ^ all ^ String.concat " " units ^ String.concat "" (List.map snd main)) in
       let mark = exe ^ ".key" in
       if not (Sys.file_exists exe && (try read_file mark = key with Sys_error _ -> false)) then (
         (try Sys.remove mark with Sys_error _ -> ());
-        let ok, _, err = run ~dir "ocamlopt" (opt @ [ "-I"; "."; "unix.cmxa"; "threads.cmxa"; "lyn.cmxa" ] @ List.map (fun u -> u ^ ".cmx") units @ [ "-o"; Filename.basename exe ^ ".new" ]) in
+        let ok, _, err = run ~dir "ocamlopt" (opt @ [ "-I"; "."; "unix.cmxa"; "threads.cmxa" ] @ extra_link () @ [ "lyn.cmxa" ] @ List.map (fun u -> u ^ ".cmx") units @ [ "-o"; Filename.basename exe ^ ".new" ]) in
         if ok then (Sys.rename (exe ^ ".new") exe; write mark key) else problem t "lyn.json" 1 ("The program can't be put together: " ^ String.trim err));
       { project = t; program = (if t.problems = [] then Some exe else None) })
 

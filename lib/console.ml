@@ -507,7 +507,7 @@ let invoke (r : Http.Request.t) =
     match body_json r with
     | None -> error 400 "Specify an admin item id"
     | Some body -> (
-        let id = scalar body "id" in
+        let id = match Json.get body "id" with Some (Str s) -> String.trim s | _ -> "" in
         if id = "" then error 400 "Specify an admin item id"
         else
           match List.find_opt (fun (p : Admin.panel) -> p.id = id) !Admin.panels with
@@ -565,7 +565,8 @@ let rbac_state (r : Http.Request.t) =
   if r.meth <> "GET" then not_allowed "GET"
   else (
     let db = db_available () in
-    if db then (try Rbac.ensure () with _ -> ());
+    (* its tables, where there is a database already: looking doesn't make one *)
+    if db && Sql.there () then (try Rbac.ensure () with _ -> ());
     json
       (Obj
          [ ("ok", Bool true); ("dbAvailable", Bool db); ("permissions", Arr (permissions_catalog ())); ("roles", Arr (try Rbac.roles () with _ -> [])); ("groups", Arr (try Rbac.groups () with _ -> []));

@@ -29,6 +29,10 @@ let timed sql args count f =
 let lock = Mutex.create ()
 let opened : Sqlite.t option ref = ref None
 
+(** Whether there is a database to read: open, or its file there. Asking doesn't make one: Studio and the Admin
+    Console look without leaving a database/ folder in an app that has none. *)
+let there () = !opened <> None || (match path () with ":memory:" -> true | p -> Sys.file_exists p)
+
 let db () =
   let made = ref false in
   let d =

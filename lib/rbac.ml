@@ -16,6 +16,7 @@ let present : bool option ref = ref None
 let exists () =
   match !present with
   | Some b -> b
+  | None when not (Sql.there ()) -> false
   | None ->
       let b = (try Sql.count "SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = 'lyn_rbac_roles'" [] > 0 with _ -> false) in
       present := Some b;

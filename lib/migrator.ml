@@ -55,7 +55,11 @@ let status () : Json.t =
        names)
 
 (** Runs those not run yet, as one batch: their names *)
-let migrate () =
+(* two at once (Studio's button twice, lyno migrate beside the app) run one after the other *)
+let lock = Mutex.create ()
+let locked f = ignore (Sql.db ()); Ctx.locked lock f
+
+let migrate () = locked @@ fun () ->
   let done_ = List.map (fun (m, _, _) -> m) (ran ()) in
   let pending = List.filter (fun n -> not (List.mem n done_)) (files ()) in
   if pending = [] then []
@@ -71,7 +75,7 @@ let migrate () =
     pending)
 
 (** Undoes the last batch, the newest first: the names *)
-let rollback () =
+let rollback () = locked @@ fun () ->
   let last = last_batch () in
   if last = 0 then []
   else

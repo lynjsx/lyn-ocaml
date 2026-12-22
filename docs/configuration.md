@@ -66,6 +66,7 @@ DATABASE=database/app.sqlite
 | `LYN_ADMIN_PASSWORD`, `LYN_ADMIN_PASSWORD_HASH`, `LYN_ADMIN_USER`, `LYN_ADMIN_EMAIL` | none | an account of the [Admin Console](admin.md#who-gets-in) itself |
 | `LYN_ADMIN_HOSTS`, `LYN_STUDIO_HOSTS` | localhost and addresses | other host names the console or Studio answer to |
 | `LYN_SERVICE_NAME`, `LYN_SERVICE_SECRET` | `app`; none | this app's name among [services](studio.md#services), and what their calls are signed with |
+| `LYN_GITHUB_BASE` | GitHub | for tests, in development only: an `http://127.0.0.1:...` server that stands in for GitHub in Studio's UI tab (`/api/...` for api.github.com, `/raw/...` for raw.githubusercontent.com) |
 
 Your own settings are read in the same way:
 
