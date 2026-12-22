@@ -104,8 +104,13 @@ let not_local (r : Http.Request.t) =
 (** The quick sign-in asks for no password, so it is only for the developer at this computer: in development, when
     nothing else decides who gets in, for a request made here to a name of this computer (a name in LYN_ADMIN_HOSTS
     doesn't count: it may be a tunnel's) *)
-let quick_login (r : Http.Request.t) =
-  Page.development () && (not (Config.production ())) && (not (explicit_access ())) && Local_visitor.is_local r && Local_visitor.asks_for_this_computer r
+(** The developer, at this computer, with nothing else deciding who gets in *)
+let developer (r : Http.Request.t) = Page.development () && (not (Config.production ())) && (not (explicit_access ())) && Local_visitor.is_local r
+
+let quick_login (r : Http.Request.t) = developer r && Local_visitor.asks_for_this_computer r
+
+(** The developer at a name such as myapp.test: the sign-in page says where the quick sign-in works *)
+let open_at_localhost (r : Http.Request.t) = developer r && (not (Local_visitor.asks_for_this_computer r)) && (!Auth.lister <> None || users_table ())
 
 let is_admin_role role = List.mem (String.lowercase_ascii (String.trim role)) admin_roles
 
@@ -357,7 +362,7 @@ let api_dev_login (r : Http.Request.t) =
 
 let login_page (r : Http.Request.t) =
   let accounts = List.map (fun (u : Auth.user) -> Json.Obj [ ("id", Str u.id); ("name", Str u.name); ("email", Str u.email); ("role", Str u.role) ]) (dev_accounts r) in
-  let login = Json.Obj [ ("studioUrl", studio_url ()); ("devAccounts", Arr accounts) ] in
+  let login = Json.Obj ([ ("studioUrl", studio_url ()); ("devAccounts", Arr accounts) ] @ if open_at_localhost r then [ ("openAtLocalhost", Bool true) ] else []) in
   html r (fill Shared_ui.admin_login (page_vars () @ [ ("__LOGIN_JSON__", script_json login) ]))
 
 let forbidden_page (r : Http.Request.t) reason = html ~status:403 r (fill Shared_ui.admin_forbidden (page_vars () @ [ ("__REASON__", Html.escape reason) ]))
@@ -760,7 +765,7 @@ let handle (r : Http.Request.t) =
   let sub = String.sub r.path (String.length prefix) (String.length r.path - String.length prefix) in
   let api_call = String.starts_with ~prefix:"/api/" sub in
   secured
-    (if Studio.unreadable r then error 400 Studio.unreadable_error
+    (if Studio.unreadable r then error 403 Studio.unreadable_error
     else
     match Studio.refused_host ~env:"LYN_ADMIN_HOSTS" ~guarded:(not (host_checked ())) ~extra:!Admin.hosts r with
     | Some shown -> error 403 (Printf.sprintf "Lyn Admin does not answer to Host '%s'. Add LYN_ADMIN_HOSTS=%s to .env, or pass it to Admin.allow_hosts." shown shown)

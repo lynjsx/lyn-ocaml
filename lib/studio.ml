@@ -97,13 +97,18 @@ let with_port host origin = if has_port host then host else host ^ ":" ^ if Stri
 
 (** An Origin (other than "null") that isn't this host *)
 let cross_origin (r : Http.Request.t) =
-  match Http.Request.header r "origin" with
-  | None | Some "null" -> false
-  | Some o -> (
+  match List.filter_map (fun (k, v) -> if k = "origin" then Some v else None) r.headers with
+  | [] | [ "null" ] -> false
+  | _ :: _ :: _ -> true (* no browser sends two *)
+  | o :: _ -> (
       let host = String.lowercase_ascii (String.trim (Option.value ~default:"" (Http.Request.header r "host"))) in
       match origin_host o with Some oh -> host = "" || oh <> with_port host o | None -> true)
 
-let fetch_site r = Option.map (fun s -> String.lowercase_ascii (String.trim s)) (Http.Request.header r "sec-fetch-site")
+(** What Sec-Fetch-Site says, lowercased; two lines (no browser sends two) read as one value no browser sends *)
+let fetch_site (r : Http.Request.t) =
+  match List.filter_map (fun (k, v) -> if k = "sec-fetch-site" then Some (String.lowercase_ascii (String.trim v)) else None) r.headers with
+  | [] -> None
+  | l -> Some (String.concat ", " l)
 
 (** A call from Studio's own page: X-Lyn-Studio: 1, not from another site *)
 let studio_call r f =
@@ -647,12 +652,14 @@ let api action (r : Http.Request.t) =
 let on () = Config.env () = "development" || !in_production
 
 let handle (r : Http.Request.t) =
-  if unreadable r then error 400 unreadable_error
+  if unreadable r then error 403 unreadable_error
   else
   match host_error ~env:"LYN_STUDIO_HOSTS" ~guarded:(!guard <> None) ~extra:!hosts ~what:"Lyn Studio" r with
   | Some m -> error 403 m
   | None ->
-      if fetch_site r = Some "cross-site" then error 403 "Lyn dev tools do not answer requests from other sites. Open the URL directly."
+      (* what a browser says about its own pages: "cross-site", or anything no browser sends, is refused *)
+      if not (match fetch_site r with None | Some ("" | "same-origin" | "same-site" | "none") -> true | Some _ -> false) then
+        error 403 "Lyn dev tools do not answer requests from other sites. Open the URL directly."
       else if cross_origin r then error 403 "Cross-origin requests to Lyn Studio are not allowed"
       else
         (* only exactly true lets in: Studio runs SQL and signs in as anyone *)

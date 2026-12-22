@@ -56,14 +56,16 @@ try {
   // what this server doesn't read as headers isn't let in either
   same([status(await raw(PORT, ['X-A: b', ' c', 'X-Forwarded-For: 203.0.113.9'])), status(await raw(PORT, ['X-A', 'X-Forwarded-For: 203.0.113.9']))], [400, 400], 'a folded line, a line without a colon');
   // a Host, Origin or Sec-Fetch-Site that isn't text, or holds NUL, is refused, not a 500
-  for (const [what, lines, host] of [['a Host', [], 'local\xffhost'], ['an Origin', ['Origin: http://\xff\xfe.test']], ['a Sec-Fetch-Site', ['Sec-Fetch-Site: same-\xc3']], ['a NUL', ['X-Forwarded-For: 127.0.0.1\0']], ['a Host with NUL', [], 'localhost\0.evil']]) {
-    const a = await raw(PORT, lines, host === undefined ? {} : { host });
-    check([400, 403].includes(status(a)), `${what} that isn't text: ${status(a)}`, a.slice(0, 200));
+  // (bytes that aren't UTF-8 reach Studio, which refuses them with 403; a NUL the server doesn't read as a header: 400)
+  for (const [what, lines, host, want] of [['a Host', [], 'local\xffhost', 403], ['an Origin', ['Origin: http://\xff\xfe.test'], undefined, 403], ['a Sec-Fetch-Site', ['Sec-Fetch-Site: same-\xc3'], undefined, 403], ['a NUL', ['X-Forwarded-For: 127.0.0.1\0'], undefined, 400], ['a Host with NUL', [], 'localhost\0.evil', 400]]) {
+    for (const path of ['/_lyn/studio', '/_lyn/admin/api/schema']) {
+      const a = await raw(PORT, lines, host === undefined ? { path } : { host, path });
+      same(status(a), want, `${what} that isn't text at ${path}`, a.slice(0, 200));
+    }
   }
-  for (const path of ['/_lyn/studio', '/_lyn/admin/api/schema']) {
-    const a = await raw(PORT, ['Origin: http://\xff.test'], { path });
-    check([400, 403].includes(status(a)), `an Origin that isn't text at ${path}: ${status(a)}`);
-  }
+  // Sec-Fetch-Site: what browsers send about their own pages, nothing else
+  for (const [value, want] of [['same-origin', 200], ['same-site', 200], ['none', 200], ['cross-site', 403], ['bogus', 403], ['same-origin, cross-site', 403]])
+    same(status(await raw(PORT, [`Sec-Fetch-Site: ${value}`])), want, `Studio with Sec-Fetch-Site: ${value}`);
 
   // ---- the Admin Console: the app's users table is its only sign-in, so only this computer gets in ----
   // (the database opens, and its migrations run, when something first uses it)

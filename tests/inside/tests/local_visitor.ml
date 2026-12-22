@@ -136,6 +136,22 @@ let () = Test.case "Studio stays here" (fun () ->
   S.guard := Some (fun _ -> true);
   Fun.protect ~finally:(fun () -> S.guard := None) (fun () -> Test.same (studio (List.assoc "its own name" tunnels)).status 200))
 
+let () = Test.case "Studio answers only what a browser sends about its own pages" (fun () ->
+  let here = [ ("Host", "localhost") ] in
+  List.iter
+    (fun (value, want) -> Test.same ((studio (("Sec-Fetch-Site", value) :: here)).status, value) (want, value))
+    [ ("same-origin", 200); ("Same-Site", 200); ("none", 200); (" none ", 200); ("", 200); ("cross-site", 403); ("bogus", 403); ("same-origin, cross-site", 403) ];
+  (* two lines of one: no browser sends them *)
+  Test.same (studio (("Sec-Fetch-Site", "same-origin") :: ("Sec-Fetch-Site", "same-origin") :: here)).status 403;
+  Test.same (studio (("Origin", "http://localhost") :: here)).status 200;
+  Test.same (studio (("Origin", "http://localhost") :: ("Origin", "http://localhost") :: here)).status 403;
+  Test.same (studio (("Origin", "null") :: here)).status 200;
+  (* bytes that aren't text, where the rules read them: refused, never a 500 *)
+  List.iter
+    (fun h -> Test.same ((studio h).status, fst (List.hd h)) (403, fst (List.hd h)))
+    [ [ ("Host", "local\xffhost") ]; [ ("Origin", "http://\xff.test"); ("Host", "localhost") ]; [ ("Sec-Fetch-Site", "same-\xc3"); ("Host", "localhost") ]; [ ("Host", "localhost\000.evil") ] ];
+  Test.check "says what" (Test.contains (studio [ ("Host", "local\xffhost") ]).body "have to be text"))
+
 (* the console, its quick sign-in and its sessions: an app with accounts of its own (so signing in is asked for), in
    development, and nothing else that decides *)
 let maya = Auth.user ~id:"1" ~name:"Maya" ~email:"maya@example.com" ~role:"admin" ()
@@ -200,7 +216,15 @@ let () = Test.case "the quick sign-in is only for this computer" (fun () ->
                 (tunnels @ [ ("DNS rebinding", [ ("Host", "evil.test") ]); ("a LAN name", [ ("Host", "192.168.1.5") ]); ("a name of the developer's", [ ("Host", "myapp.test") ]) ])))
         [ ""; "abc.example-tunnel.dev, evil.test, myapp.test, 192.168.1.5" ];
       Test.same (quick ~peer:"192.168.1.20" [ ("Host", "localhost"); ("X-Forwarded-For", "127.0.0.1") ]).status 403;
-      Test.same (quick ~peer:"192.168.1.20" [ ("Host", "localhost") ]).status 403))
+      Test.same (quick ~peer:"192.168.1.20" [ ("Host", "localhost") ]).status 403;
+      (* the developer at a name of their own: the sign-in page says where the quick sign-in works *)
+      let says_localhost headers = Test.contains (console headers "/login").body {|"openAtLocalhost":true|} in
+      set "LYN_ADMIN_HOSTS" "myapp.test,abc.example-tunnel.dev";
+      Fun.protect ~finally:(fun () -> unset "LYN_ADMIN_HOSTS") (fun () ->
+          Test.same (says_localhost [ ("Host", "myapp.test") ], says_localhost [ ("Host", "localhost") ], says_localhost (List.assoc "its own name" tunnels)) (true, false, false);
+          Test.same ((quick [ ("Host", "myapp.test") ]).status, listed [ ("Host", "myapp.test") ]) (403, false);
+          set "LYN_ADMIN_PASSWORD" "supersecret";
+          Fun.protect ~finally:(fun () -> unset "LYN_ADMIN_PASSWORD") (fun () -> Test.same (says_localhost [ ("Host", "myapp.test") ]) false))))
 
 let () = Test.case "the quick sign-in is off when something else decides" (fun () ->
   with_accounts (fun () ->
