@@ -41,6 +41,7 @@ let is_vowel c = String.contains "aeiou" c
 
 (** "BlogPost" is "blog_post", "blog-post" "blog_post" *)
 let snake name =
+  let name = String.trim name in
   let b = Buffer.create (String.length name + 4) in
   String.iteri
     (fun i c ->
@@ -51,7 +52,7 @@ let snake name =
           Buffer.add_char b (Char.lowercase_ascii c)
       | '-' | ' ' -> Buffer.add_char b '_'
       | c -> Buffer.add_char b c)
-    (String.trim name);
+    name;
   Buffer.contents b
 
 let plural word =
