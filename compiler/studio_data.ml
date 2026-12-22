@@ -22,12 +22,13 @@ let attributes guards =
 
 (** Whether a component runs in the browser: it has state, or a handler *)
 let interactive (u : unit_) (k : Know.comp) (c : Items.component) =
-  (match Lazy.force k.scope with s -> Hashtbl.fold (fun _ (v : Scope.var) acc -> acc || v.kind = Scope.State) s.binders false | exception _ -> false)
+  Hashtbl.fold (fun _ (v : Scope.var) acc -> acc || v.kind = Scope.State) (Lazy.force k.scope).binders false
   ||
-  let body = String.sub u.src c.cbody.s (max 0 (c.cbody.e - c.cbody.s)) in
+  (* a blank before it, so that each onX has something before it *)
+  let body = " " ^ String.sub u.src c.cbody.s (max 0 (c.cbody.e - c.cbody.s)) in
   let n = String.length body in
-  let rec go i = i + 3 < n && ((body.[i] = 'o' && body.[i + 1] = 'n' && Lexer.is_cap body.[i + 2] && (i = 0 || not (Lexer.is_id body.[i - 1]))) || go (i + 1)) in
-  go 0
+  let rec go i = i + 3 < n && ((body.[i] = 'o' && body.[i + 1] = 'n' && Lexer.is_cap body.[i + 2] && not (Lexer.is_id body.[i - 1])) || go (i + 1)) in
+  go 1
 
 (** Where each permission is named: [@permission "k"], <tag permission="k">, allowed "k", Auth.need "k" *)
 let permission_sources (t : Project.t) =
@@ -39,13 +40,13 @@ let permission_sources (t : Project.t) =
       let line i = int (line_of u.starts i) in
       let quoted i =
         (* a "..." at i, after blanks *)
-        let rec skip i = if i < n && (s.[i] = ' ' || s.[i] = '\t') then skip (i + 1) else i in
+        let rec skip i = if i < n && String.contains " \t" s.[i] then skip (i + 1) else i in
         let i = skip i in
-        if i < n && s.[i] = '"' then match String.index_from_opt s (i + 1) '"' with Some j when j - i < 120 -> Some (String.sub s (i + 1) (j - i - 1)) | _ -> None else None
+        if i < n && s.[i] = '"' then Option.map (fun j -> String.sub s (i + 1) (j - i - 1)) (String.index_from_opt s (i + 1) '"') else None
       in
       let rec scan i =
         if i < n then (
-          let at w = Lexer.at s i w && (i = 0 || not (Lexer.is_id s.[i - 1])) in
+          let at w = Lexer.at s i w && not (i > 0 && Lexer.is_id s.[i - 1]) in
           if at "[@permission" then Option.iter (fun k -> add k [ ("kind", str "component_attr"); ("file", str u.path); ("line", line i) ]) (quoted (i + 12))
           else if at "permission=" then (
             (* the tag it is on *)
@@ -66,7 +67,7 @@ let permission_sources (t : Project.t) =
   let keys = List.sort_uniq compare (List.map fst !found) in
   J.Arr (List.map (fun k -> J.Obj [ ("key", str k); ("sources", J.Arr (List.rev_map (fun (_, s) -> J.Obj s) (List.filter (fun (x, _) -> x = k) !found) |> List.sort_uniq compare)) ]) keys)
 
-let of_project ?(compile = J.Null) (t : Project.t) =
+let of_project ~compile (t : Project.t) =
   let pages = ref [] and endpoints = ref [] and fns = ref [] and admins = ref [] and comps = ref [] in
   List.iter
     (fun (u : unit_) ->
@@ -76,10 +77,10 @@ let of_project ?(compile = J.Null) (t : Project.t) =
           let name = match Emit.defined i with f :: _ -> f | [] -> "" in
           let line = if name = "" then line_of u.starts i.start else Graph.name_line u i name in
           (match i.kind with
-          | Component c -> (
-              match List.assoc_opt c.cname u.comps with
-              | Some k -> comps := J.Obj [ ("name", str (modname ^ "." ^ c.cname)); ("file", str u.path); ("line", int (Graph.name_line u i c.cname)); ("interactive", J.Bool (interactive u k c)) ] :: !comps
-              | None -> ())
+          | Component c ->
+              Option.iter
+                (fun k -> comps := J.Obj [ ("name", str (modname ^ "." ^ c.cname)); ("file", str u.path); ("line", int (Graph.name_line u i c.cname)); ("interactive", J.Bool (interactive u k c)) ] :: !comps)
+                (List.assoc_opt c.cname u.comps)
           | _ -> ());
           match annotations t i with
           | exception Mistake _ -> ()
@@ -107,10 +108,14 @@ let of_project ?(compile = J.Null) (t : Project.t) =
                   endpoints := J.Obj [ ("method", str m); ("path", str path); ("function", str full); ("file", str u.path); ("line", int line); ("params", J.Arr params); ("attributes", attrs) ] :: !endpoints
               | Server_ ->
                   let params, sg = typed () in
+                  let home = u.path in
                   fns :=
-                    J.Obj
-                      [ ("function", str full); ("path", str u.path); ("line", int line); ("callers", J.Arr []); ("params", J.Arr params);
-                        ("signature", str (if sg = "" then full else Printf.sprintf "%s : %s" full sg)); ("attributes", attrs) ]
+                    ( name,
+                      home,
+                      fun callers ->
+                        J.Obj
+                          [ ("function", str full); ("path", str home); ("line", int line); ("callers", strs callers); ("params", J.Arr params);
+                            ("signature", str (if sg = "" then full else Printf.sprintf "%s : %s" full sg)); ("attributes", attrs) ] )
                     :: !fns
               | Admin _ -> admins := J.Obj [ ("fn", str full); ("source", str (Printf.sprintf "%s:%d" u.path line)) ] :: !admins
               | _ -> ()))
@@ -118,23 +123,16 @@ let of_project ?(compile = J.Null) (t : Project.t) =
     t.units;
   (* the .lyno files that call a server function: those that name it (its own file, besides where it is defined) *)
   let uses src name =
-    let n = String.length name in
+    (* blanks around it, so that each use has something before and after it *)
+    let src = " " ^ src ^ " " and n = String.length name in
     let rec go i acc = match Lexer.find src i name with
-      | Some k -> let whole = (k = 0 || not (Lexer.is_id src.[k - 1])) && (k + n >= String.length src || not (Lexer.is_id src.[k + n])) in go (k + n) (if whole then acc + 1 else acc)
+      | Some k -> let whole = not (Lexer.is_id src.[k - 1]) && not (Lexer.is_id src.[k + n]) in go (k + n) (if whole then acc + 1 else acc)
       | None -> acc in
     go 0 0
   in
   let callers =
     List.map
-      (function
-        | J.Obj l as f -> (
-            match (List.assoc_opt "function" l, List.assoc_opt "path" l) with
-            | Some (J.Str full), Some (J.Str home) ->
-                let short = match List.rev (String.split_on_char '.' full) with x :: _ -> x | [] -> full in
-                let who = List.filter_map (fun (u : unit_) -> if u.lyno && uses u.src short > (if u.path = home then 1 else 0) then Some u.path else None) t.units in
-                J.Obj (List.map (fun (k, v) -> if k = "callers" then (k, strs who) else (k, v)) l)
-            | _ -> f)
-        | f -> f)
+      (fun (short, home, json) -> json (List.filter_map (fun (u : unit_) -> if u.lyno && uses u.src short > (if u.path = home then 1 else 0) then Some u.path else None) t.units))
       !fns
   in
   J.Obj
@@ -143,8 +141,8 @@ let of_project ?(compile = J.Null) (t : Project.t) =
       ("problems", J.Arr (List.map (fun (p : problem) -> J.Obj [ ("message", str p.what); ("file", str p.file); ("line", int p.line); ("column", int 0) ]) (List.sort compare t.problems)));
       ("lastCompile", compile) ]
 
-let write ?compile root (t : Project.t) =
-  let j = try of_project ?compile t with e -> J.Obj [ ("error", str ("Studio's data couldn't be made: " ^ Printexc.to_string e)) ] in
+let write ~compile root (t : Project.t) =
+  let j = try of_project ~compile t with e -> J.Obj [ ("error", str ("Studio's data couldn't be made: " ^ Printexc.to_string e)) ] in
   let p = file root in
   Lyn.Sql.mkdir (Filename.dirname p);
   let tmp = p ^ ".new" in

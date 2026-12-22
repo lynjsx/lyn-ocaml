@@ -80,3 +80,11 @@ let () = Test.case "custom permissions" (fun () ->
   Test.same [ first; R.delete_permission "invoices.export" ] [ true; false ];
   Test.same (Json.get_array (Option.get (R.role (Json.get_int role "id"))) "permissions") [ Json.Str "other" ];
   Test.same (R.custom_permissions ()) [])
+
+let () = Test.case "slugs and keys with digits, capitals and underscores; a group's own slug" (fun () ->
+  Test.same (List.map R.slugify [ "Team_2"; "Q4.2026" ]) [ "team_2"; "q4.2026" ];
+  Test.same (List.map R.valid_key [ "Reports.Q4"; "a_b" ]) [ true; true ];
+  let a = R.save_group ~name:"Night shift" ~slug:"Nights_2" ~description:"" [] [] in
+  let b = R.save_group ~name:"Day shift" ~slug:"  " ~description:"" [] [] in
+  Test.same (slug a, slug b) ("nights_2", "day-shift");
+  List.iter (fun j -> ignore (R.delete_group (Json.get_int j "id"))) [ a; b ])

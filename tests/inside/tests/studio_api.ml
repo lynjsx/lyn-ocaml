@@ -72,6 +72,25 @@ let () = Test.case "the database: not there, and SQL that only reads" (fun () ->
   Test.same (Json.get_int rows "page", Json.get_int rows "perPage", Json.get rows "hasMore") (1, 100, Some (Json.Bool false));
   Sql.batch "DROP TABLE inside_t")
 
+let () = Test.case "a table SQLite lists but can't count: that table says why, the others are there" (fun () ->
+  let opened = !Sql.opened in
+  let file = Filename.temp_file "lyn-studio" ".sqlite" in
+  Sql.opened := None;
+  Hashtbl.replace Lyn.Config.file "DATABASE" file;
+  Fun.protect
+    ~finally:(fun () ->
+      Option.iter Lyn.Sqlite.close !Sql.opened;
+      Sql.opened := opened;
+      Hashtbl.remove Lyn.Config.file "DATABASE";
+      Sys.remove file)
+    (fun () ->
+      (* a full-text table whose rows are in a table that isn't there: SQLite lists it, and counting it fails *)
+      Sql.batch "CREATE TABLE plain (x); CREATE VIRTUAL TABLE shapes USING fts5(x, content='missing');";
+      let ts = Json.get_array (snd (api "db/tables")) "tables" in
+      let one n = List.find (fun t -> Json.get_string t "name" = n) ts in
+      Test.same (Json.get (one "plain") "rows", Json.get (one "shapes") "rows", Json.get (one "shapes") "columns") (Some (Json.Int 0L), Some Json.Null, Some (Json.Arr []));
+      Test.check "and why" (Json.get_string (one "shapes") "error" <> "")))
+
 let () = Test.case "migrations written in the code, and the queue with nothing in it" (fun () ->
   Sql.migrate [ ("inside_001", "CREATE TABLE IF NOT EXISTS inside_m (id INTEGER PRIMARY KEY)") ];
   let m = Json.get_array (snd (api "migrations")) "migrations" in
@@ -134,3 +153,102 @@ let () = Test.case "the UI kit's calls: what they need" (fun () ->
   Test.same (S.rel (Filename.concat (Sys.getcwd ()) "a/b.lyno"), S.rel "/elsewhere/c.lyno") ("a/b.lyno", "/elsewhere/c.lyno");
   Test.same (S.inside_root "/nonexistent/for/lyn.lyno") false;
   Test.check "a model that isn't a name" (says "isn't a name for a table" (post "ui/crud" {|{"model":"9lives"}|})))
+
+let () = Test.case "an endpoint and a server function lyno serve said nothing about; navigation; the graph without lyno serve" (fun () ->
+  let routes = !Lyn.Page.routes in
+  Lyn.Page.endpoint "POST" "/hooks/in" ~name:"Hooks.incoming" ~guards:[ Lyn.Guard.Public ] ~cross_site:true (fun _ -> H.Response.text "ok");
+  Lyn.Rpc.register "Inside.ping" ~guards:[ Lyn.Guard.Auth ] ~params:0 (fun _ () -> Json.Null);
+  Fun.protect ~finally:(fun () -> Lyn.Page.routes := routes; Hashtbl.remove Lyn.Rpc.all "Inside.ping"; Lyn.App.it.spa <- false) (fun () ->
+      let r = snd (api "routes") in
+      Test.same (List.map (fun e -> (Json.get_string e "path", Json.get e "params")) (Json.get_array r "endpoints")) [ ("/hooks/in", Some (Json.Arr [])) ];
+      let f = List.find (fun f -> Json.get_string f "function" = "Inside.ping") (Json.get_array r "serverFunctions") in
+      Test.same (Json.get f "path", Json.get f "params", Json.get f "signature") (Some (Json.Str ""), Some (Json.Arr []), Some (Json.Str "Inside.ping"));
+      Lyn.App.it.spa <- true;
+      Test.same (Json.get_string (snd (api "overview")) "navigation") "spa");
+  Unix.putenv "LYN_GRAPH" "";
+  Test.same (api "graph") (500, Json.Obj [ ("error", Str "the component graph is made by `lyno serve`, and this program wasn't started by it") ]))
+
+let () = Test.case "impersonating: by email, while impersonating, from nobody, and back" (fun () ->
+  let ann = Auth.user ~id:"a1" ~name:"Ann" ~email:"Ann@Example.com" ~role:"admin" () in
+  let bob = Auth.user ~id:"b2" ~name:"Bob" ~email:"bob@example.com" ~role:"clerk" () in
+  let cy = Auth.user ~id:"c3" ~name:"Cy" ~email:"cy@example.com" ~role:"clerk" () in
+  let who st = match Json.get st "currentUser" with Some (Obj _ as u) -> Json.get_string u "id" | _ -> "" in
+  Auth.accounts (fun () -> [ ann; bob; cy ]);
+  (* Cy is listed, but the app can't find Cy by id *)
+  Auth.users (fun id -> List.find_opt (fun (u : Auth.user) -> u.id = id && id <> "c3") [ ann; bob ]);
+  Fun.protect ~finally:(fun () -> Auth.lister := None; Auth.finder := None; Lyn.Auth.Slot.set None) (fun () ->
+      Test.same (List.length (Json.get_array (snd (api "impersonation")) "accounts")) 3;
+      Test.check "listed but not found" (status (post "impersonation/start" {|{"email":"cy@example.com"}|}) = 409);
+      Auth.login ann;
+      let st = snd (post "impersonation/start" {|{"email":"BOB@example.com"}|}) in
+      Test.same (Json.get st "isImpersonating", Json.get st "impersonatorId", who st) (Some (Json.Bool true), Some (Json.Str "a1"), "b2");
+      let st = snd (post "impersonation/start" {|{"id":"a1"}|}) in
+      Test.same (Json.get st "impersonatorId", who st) (Some (Json.Str "a1"), "a1");
+      let st = snd (post "impersonation/stop" "{}") in
+      Test.same (Json.get st "isImpersonating", who st) (Some (Json.Bool false), "a1");
+      Auth.logout ();
+      let st = snd (post "impersonation/start" {|{"id":"b2"}|}) in
+      Test.same (Json.get st "impersonatorId", who st) (Some Json.Null, "b2");
+      let st = snd (post "impersonation/stop" "{}") in
+      Test.same (Json.get st "isImpersonating", who st) (Some (Json.Bool false), ""));
+  (* with no database and no list of accounts, nobody to choose; with a list, its accounts (a request of its own: no
+     session from the sign-ins above) *)
+  Lyn.Ctx.run @@ fun _ ->
+  let opened = !Sql.opened in
+  Sql.opened := None;
+  Fun.protect ~finally:(fun () -> Sql.opened := opened; Auth.lister := None) (fun () ->
+      Test.same (Json.get (snd (api "impersonation")) "accounts") (Some (Json.Arr []));
+      Auth.accounts (fun () -> [ ann ]);
+      Test.same (List.length (Json.get_array (snd (api "impersonation")) "accounts")) 1))
+
+let () = Test.case "the queue: each state with its progress, a failed job forgotten by its id" (fun () ->
+  let module Q = Lyn.Queue in
+  Q.register "inside.fail" ~queue:"default" ~tries:1 (fun _ -> failwith "no");
+  Q.register "inside.ok" ~queue:"default" ~tries:1 (fun _ -> ());
+  Fun.protect ~finally:(fun () -> ignore (Sql.run "DELETE FROM lyn_jobs WHERE name LIKE 'inside.%'" [])) (fun () ->
+      let f1 = Q.push { name = "inside.fail"; args = [] } in
+      let f2 = Q.push { name = "inside.fail"; args = [] } in
+      let ok = Q.push { name = "inside.ok"; args = [] } in
+      Test.same (Q.work_some 10) 3;
+      let waiting = Q.push ~after:3600. { name = "inside.ok"; args = [] } in
+      let running = Q.push ~after:3600. { name = "inside.ok"; args = [] } in
+      let odd = Q.push ~after:3600. { name = "inside.ok"; args = [] } in
+      ignore (Sql.run "UPDATE lyn_jobs SET status = 'running' WHERE id = ?" [ `Int running ]);
+      ignore (Sql.run "UPDATE lyn_jobs SET status = 'paused' WHERE id = ?" [ `Int odd ]);
+      ignore (Sql.run "UPDATE lyn_jobs SET progress = 50, note = 'half' WHERE name LIKE 'inside.%'" []);
+      let states = List.map (fun j -> (Json.get_int j "jobId", Json.get_string j "status")) (Option.value ~default:[] (Json.as_array (Q.progresses 20))) in
+      Test.same (List.sort compare (List.filter (fun (id, _) -> List.mem id [ f1; ok; waiting; running; odd ]) states))
+        (List.sort compare [ (f1, "failed"); (ok, "completed"); (waiting, "pending"); (running, "running"); (odd, "paused") ]);
+      Test.same (status (post "queue/retry" {|{"id":null}|})) 400;
+      let s, j = post "queue/forget" (Printf.sprintf {|{"id":%d}|} f1) in
+      Test.same (s, Json.get_int j "removed") (200, 1);
+      let first = Q.forget f2 in
+      let again = Q.forget f2 in
+      Test.same (first, again, Q.forget ok) (true, false, false)))
+
+let () = Test.case "numbers past 2^53 and the smallest one, the overview's errors, migrations with none from the code, files that aren't names" (fun () ->
+  let q sql = post "db/query" (Json.to_string (Obj [ ("sql", Str sql) ])) in
+  Test.same (List.map (fun r -> Json.get r "n") (Json.get_array (snd (q "SELECT 9007199254740993 AS n UNION ALL SELECT -9223372036854775808 UNION ALL SELECT 9007199254740991")) "rows"))
+    [ Some (Json.Str "9007199254740993"); Some (Json.Str "-9223372036854775808"); Some (Json.Int 9007199254740991L) ];
+  let saved = !Lyn.Profiler.entries in
+  Lyn.Profiler.entries := [ Json.Obj [ ("status", Int 500L) ]; Obj [ ("status", Int 200L); ("error", Str "boom") ]; Obj [ ("status", Int 200L); ("error", Null) ] ];
+  Fun.protect ~finally:(fun () -> Lyn.Profiler.entries := saved) (fun () -> Test.same (Json.get_int (snd (api "overview")) "recentErrors") 2);
+  let had = List.mem "lyn_migrations" (Sql.tables ()) in
+  if had then Sql.batch "ALTER TABLE lyn_migrations RENAME TO keep_lyn_migrations";
+  Fun.protect ~finally:(fun () -> if had then Sql.batch "ALTER TABLE keep_lyn_migrations RENAME TO lyn_migrations") (fun () ->
+      Test.check "none from the code" (List.for_all (fun j -> not (Test.contains (Json.get_string j "migration") "(Sql.migrate)")) (Json.get_array (snd (api "migrations")) "migrations")));
+  let dir = Filename.concat (Filename.get_temp_dir_name ()) (Printf.sprintf "lyn-files-%d" (Unix.getpid ())) in
+  Sql.mkdir dir;
+  let f = Filename.concat dir "studio.json" in
+  Out_channel.with_open_bin f (fun oc -> output_string oc {|{"files":["ui/pages/index.lyno",3,null]}|});
+  Fun.protect ~finally:(fun () -> Unix.putenv "LYN_STUDIO_DATA" "") (fun () ->
+      Unix.putenv "LYN_STUDIO_DATA" f;
+      Test.same (S.project_files ()) [ "ui/pages/index.lyno" ]))
+
+let () = Test.case "a cache that can't say its keys: Studio says why, and lists none" (fun () ->
+  let module C = Lyn.Cache in
+  let saved = !C.caches in
+  C.caches := saved @ [ { C.name = "broken"; keys = (fun () -> failwith "no keys"); forget_key = (fun _ -> false); flush = (fun () -> ()) } ];
+  Fun.protect ~finally:(fun () -> C.caches := saved) (fun () ->
+      let j = snd (api "cache") in
+      Test.same (Json.get j "entries", Json.get j "error") (Some (Json.Arr []), Some (Json.Str {|Failure("no keys")|}))))

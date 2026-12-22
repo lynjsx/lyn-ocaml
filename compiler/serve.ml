@@ -104,7 +104,8 @@ let main root host port =
     (* for Studio's component graph *)
     (try Graph.write "." with Sys_error m -> prerr_endline ("lyno: the component graph can't be written: " ^ m));
     match make "." with
-    | exception No_tools m -> if !first then (prerr_endline ("lyno: " ^ m); exit 1) else wrong m
+    (* only the first build: the library is looked for once *)
+    | exception No_tools m -> prerr_endline ("lyno: " ^ m); exit 1
     | made ->
     (* for Studio: where everything is, and how this build went *)
     (let now = snapshot "." in

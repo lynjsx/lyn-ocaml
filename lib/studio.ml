@@ -128,13 +128,21 @@ let frame (r : Http.Request.t) f =
 
 (* ---- the page ---- *)
 
+(** Fills the placeholders in one pass: a value that holds another placeholder's name stays as it is *)
+let fill (page : string) (vars : (string * string) list) =
+  let n = String.length page in
+  let b = Buffer.create (n + 1024) in
+  let rec go i =
+    if i < n then
+      match if page.[i] = '_' then List.find_opt (fun (k, _) -> i + String.length k <= n && String.sub page i (String.length k) = k) vars else None with
+      | Some (k, v) -> Buffer.add_string b v; go (i + String.length k)
+      | None -> Buffer.add_char b page.[i]; go (i + 1)
+  in
+  go 0;
+  Buffer.contents b
+
 (** studio.html with the graph view in its one placeholder *)
-let page_html () =
-  let p = "__STUDIO_GRAPH_JS__" in
-  let s = Shared_ui.studio in
-  match Http.find s p 0 with
-  | Some i -> String.sub s 0 i ^ Shared_ui.studio_graph ^ String.sub s (i + String.length p) (String.length s - i - String.length p)
-  | None -> s
+let page_html () = fill Shared_ui.studio [ ("__STUDIO_GRAPH_JS__", Shared_ui.studio_graph) ]
 
 (** What the page needs, and nothing else: its own inline code and styles, this server, its own iframes (the
     component demos), and the preview pictures of the Online Explorer, which are on GitHub *)
@@ -221,8 +229,9 @@ let quote_ident s = "\"" ^ String.concat "\"\"" (String.split_on_char '"' s) ^ "
 let columns table : Json.t list =
   Sql.all "SELECT * FROM pragma_table_info(?)" [ `Text table ] (fun r ->
       Json.Obj
-        [ ("name", Str (Sql.text r "name")); ("type", Str (match Sql.cell r "type" with Sqlite.Text t -> t | _ -> "")); ("nullable", Bool (Sql.int r "notnull" = 0));
-          ("default", match Sql.cell r "dflt_value" with Sqlite.Null -> Null | Text t -> Str t | Int i -> Int i | Float f -> Float f | Blob _ -> Null); ("pk", Bool (Sql.int r "pk" > 0)) ])
+        [ ("name", Str (Sql.text r "name")); ("type", Str (Sql.text r "type")); ("nullable", Bool (Sql.int r "notnull" = 0));
+          (* SQLite gives a default as the text of its SQL, or NULL *)
+          ("default", match Sql.cell r "dflt_value" with Sqlite.Null -> Null | _ -> Str (Sql.text r "dflt_value")); ("pk", Bool (Sql.int r "pk" > 0)) ])
 
 (** A cell for the page: a whole number past 2^53 as a text (JavaScript would round it), a binary value as a text that
     says so *)
@@ -341,15 +350,15 @@ let middlewares () =
 
 let current_user () : Json.t = match Auth.current () with Some u -> Auth.user_json u | None -> Null
 
-let impersonation_state ?(ok = false) () =
+let impersonation_fields () : (string * Json.t) list =
   let by = Auth.impersonator () in
-  Json.Obj
-    ((if ok then [ ("ok", Json.Bool true) ] else [])
-    @ [ ("currentUser", current_user ()); ("isImpersonating", Bool (by <> None)); ("impersonatorId", match by with Some "" | None -> Null | Some b -> Str b) ])
+  [ ("currentUser", current_user ()); ("isImpersonating", Bool (by <> None)); ("impersonatorId", match by with Some "" | None -> Null | Some b -> Str b) ]
+
+let impersonation_state () = Json.Obj (("ok", Json.Bool true) :: impersonation_fields ())
 
 let impersonation () =
   let accounts = if connected () || !Auth.lister <> None then Auth.all_accounts 50 else [] in
-  match impersonation_state () with Obj l -> json (Obj (l @ [ ("accounts", Arr (List.map Auth.user_json accounts)) ])) | j -> json j
+  json (Obj (impersonation_fields () @ [ ("accounts", Arr (List.map Auth.user_json accounts)) ]))
 
 let impersonate_start r =
   let b = body_json r in
@@ -360,10 +369,10 @@ let impersonate_start r =
   let target = match target with Some u -> Some u | None -> if id <> "" then Auth.find id else None in
   let id = match target with Some u -> u.id | None -> raise (Answer (error 404 (if id <> "" then Printf.sprintf "No account has the id %s" id else Printf.sprintf "No account has the email %s" email))) in
   (* the account is there, but the app can't sign in as it (no Auth.users): it decides itself who is signed in *)
-  (try ignore (Auth.impersonate id) with Failure m -> stop 409 m);
-  json (impersonation_state ~ok:true ())
+  (try ignore (Auth.impersonate id) with Failure m -> raise (Answer (error 409 m)));
+  json (impersonation_state ())
 
-let impersonate_stop () = Auth.stop_impersonating (); json (impersonation_state ~ok:true ())
+let impersonate_stop () = Auth.stop_impersonating (); json (impersonation_state ())
 
 let env_reveal r =
   let k = arg_string (body_json r) "key" in
@@ -383,7 +392,7 @@ let db_tables () =
                   (fun t ->
                     match (Sql.count ("SELECT count(*) FROM " ^ quote_ident t) [], columns t) with
                     | n, cols -> Json.Obj [ ("name", Str t); ("rows", Json.int n); ("columns", Arr cols) ]
-                    | exception (Failure m | Invalid_argument m) -> Json.Obj [ ("name", Str t); ("rows", Null); ("columns", Arr []); ("error", Str m) ])
+                    | exception Failure m -> Json.Obj [ ("name", Str t); ("rows", Null); ("columns", Arr []); ("error", Str m) ])
                   (tables ()))) ])
 
 let db_rows (r : Http.Request.t) =
@@ -419,7 +428,7 @@ let db_query r =
       | Some _ ->
           let t0 = Unix.gettimeofday () in
           let before = Sqlite.total_changes db in
-          (try Sql.batch sql with Failure m -> stop 400 m);
+          (try Sql.batch sql with Failure m -> raise (Answer (error 400 m)));
           json (Obj [ ("type", Str "statement"); ("affected", Json.int (Sqlite.total_changes db - before)); ("durationMs", ms t0) ])
       | None ->
           let t0 = Unix.gettimeofday () in
@@ -428,7 +437,7 @@ let db_query r =
 
 (** The migrations of database/migrations, after those of Sql.migrate in the app's code *)
 let migration_list () : Json.t =
-  let files = match Migrator.status () with Arr l -> l | _ -> [] in
+  let files = Option.value ~default:[] (Json.as_array (Migrator.status ())) in
   let coded =
     if List.mem "lyn_migrations" (Sql.tables ()) then
       Sql.all "SELECT name, at FROM lyn_migrations ORDER BY rowid" [] (fun r ->
@@ -539,11 +548,9 @@ let repo_branch get = ((match get "repo" with "" -> Port_info.components_repo | 
 let ui_remote (r : Http.Request.t) =
   let repo, branch = repo_branch (query r) in
   let d = Remote.list ~repo ~branch ~refresh:(query r "refresh" = "1") in
-  let installed (it : Json.t) = match it with Obj l -> Json.Obj (l @ [ ("installed", Bool (Sys.file_exists (Ui_kit.target App.it.components (Json.get_string it "name")))) ]) | j -> j in
-  match d with
-  | Obj l ->
-      json (Obj (List.map (fun (k, v) -> if k = "items" then (k, Json.Arr (List.map installed (Json.get_array d "items"))) else (k, v)) l @ [ ("componentsDir", Str App.it.components); ("componentsNamespace", Str (components_ns ())) ]))
-  | j -> json j
+  let installed (it : Json.t) = Json.set it "installed" (Bool (Sys.file_exists (Ui_kit.target App.it.components (Json.get_string it "name")))) in
+  let d = Json.set d "items" (Arr (List.map installed (Json.get_array d "items"))) in
+  json (Json.set (Json.set d "componentsDir" (Str App.it.components)) "componentsNamespace" (Str (components_ns ())))
 
 let ui_remote_preview r =
   let file = query r "file" in
@@ -554,7 +561,7 @@ let ui_remote_demo r =
   if file = "" || demo = "" then Remote.demo_error 400 "Both file and demo parameters are required"
   else
     try let repo, branch = repo_branch (query r) in Remote.demo ~file ~demo ~repo ~branch
-    with Failure m | Invalid_argument m | Fail.Refused m -> Remote.demo_error 500 m
+    with Failure m -> Remote.demo_error 500 m
 
 let ui_remote_install r =
   let b = body_json r in
@@ -679,8 +686,7 @@ let answer (r : Http.Request.t) =
             match api (String.sub sub 5 (String.length sub - 5)) r with
             | a -> a
             | exception Answer a -> a
-            | exception Fail.Denied (s, m) -> error s m
-            | exception (Failure m | Invalid_argument m | Fail.Refused m) -> error 500 m
+            | exception Failure m -> error 500 m
             | exception e -> error 500 (Printexc.to_string e)
           else Http.Response.text ~status:404 "Not Found"
 

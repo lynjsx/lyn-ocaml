@@ -84,18 +84,25 @@ let () = Test.case "when the app's own sessions can't be made, the console's sti
   Fun.protect ~finally:(fun () -> Sql.batch "DROP TABLE users") (fun () ->
       ignore (Sql.run "INSERT INTO users VALUES (1, 'ann@example.com', ?, 'admin')" [ `Text (Auth.hash "ann pw") ]);
       Sql.batch "CREATE TABLE IF NOT EXISTS lyn_sessions (hash TEXT PRIMARY KEY, user TEXT NOT NULL, created INTEGER NOT NULL, seen INTEGER NOT NULL);";
+      (* the app knows the account, so signing in to the console tries to sign in to the app too: that fails, quietly *)
+      Auth.users (fun id -> if id = "1" then Some (Auth.user ~id:"1" ~name:"Ann" ~email:"ann@example.com" ~role:"admin" ()) else None);
+      Fun.protect ~finally:(fun () -> Auth.finder := None) @@ fun () ->
       broken "lyn_sessions" (fun () ->
           fresh ();
           let r = H.Request.make ~peer:"10.8.0.3" ~headers:[ ("Cookie", "lyn_session=" ^ String.make 32 'a') ] ~body:{|{"email":"ann@example.com","password":"ann pw"}|} "POST" "/_lyn/admin/api/login" in
           Lyn.Request.Slot.set r;
           Test.same (C.api_login r).status 200;
+          Test.check "the console's cookie" (set_cookie () <> []);
           Test.same (C.api_logout r).status 200)))
 
 let () = Test.case "an app whose account list fails: no quick sign-in, no one to inspect, no users in Access Control" (fun () ->
   Auth.accounts (fun () -> failwith "the directory is down");
-  Lyn.Admin.protect (fun _ -> true);
   Fun.protect ~finally:(fun () -> Auth.lister := None; Lyn.Admin.guard := None; Lyn.Auth.Slot.set None) (fun () ->
-      with_env "LYN_ENV" "development" (fun () -> Test.same (C.dev_accounts (H.Request.make "GET" "/")) []);
+      with_env "LYN_ENV" "development" (fun () ->
+          let here = H.Request.make ~headers:[ ("Host", "localhost") ] "GET" "/" in
+          Test.check "the developer, here" (C.quick_login here);
+          Test.same (C.dev_accounts here, C.dev_accounts (H.Request.make "GET" "/")) ([], []));
+      Lyn.Admin.protect (fun _ -> true);
       Lyn.Auth.Slot.set (Some (Auth.user ~id:"b1" ~name:"Boss" ~role:"admin" ~permissions:[ "*" ] ()));
       Test.same (err (api "rbac/inspect?userId=someone")) "No user has the id someone";
       Test.same (Json.get (snd (api "rbac")) "users") (Some (Json.Arr []))))
@@ -153,3 +160,29 @@ let () = Test.case "a group's panels counted by their kind" (fun () ->
       List.iteri (fun i view -> Lyn.Admin.add (Printf.sprintf "Q.f%d" i) ~group:"Q4 2026" ~kind:"query" ~title:"T" ~order:i ~guards:[] ~params:[] ~view (fun _ -> Lyn.Admin.text "")) [ "table"; "stats"; "table" ];
       let g = List.hd (Json.get_array (snd (api "schema")) "groups") in
       Test.same (Json.get_string g "slug", Json.get g "types") ("q4-2026", Some (Json.Obj [ ("table", Int 2L); ("stats", Int 1L) ]))))
+
+let () = Test.case "a role and a group changed by their id; custom permissions with a label and a category" (fun () ->
+  Lyn.Admin.protect (fun _ -> true);
+  Fun.protect ~finally:(fun () -> Lyn.Admin.guard := None; Lyn.Auth.Slot.set None) (fun () ->
+      Lyn.Auth.Slot.set (Some (Auth.user ~id:"b1" ~name:"Boss" ~role:"admin" ~permissions:[ "*" ] ()));
+      let id_in k (_, j) = Json.get_int (Option.get (Json.get j k)) "id" in
+      let rid = id_in "role" (api ~meth:"POST" ~body:{|{"name":"Packers","permissions":["orders.pack"]}|} "rbac/roles") in
+      let s, j = api ~meth:"POST" ~body:(Printf.sprintf {|{"id":%d,"name":"Packers 2","permissions":["orders.pack","orders.see"]}|} rid) "rbac/roles" in
+      Test.same (s, Json.get_string (Option.get (Json.get j "role")) "name") (200, "Packers 2");
+      let gid = id_in "group" (api ~meth:"POST" ~body:(Printf.sprintf {|{"name":"Floor","roleIds":[%d]}|} rid) "rbac/groups") in
+      let s, j = api ~meth:"POST" ~body:(Printf.sprintf {|{"id":"%d","name":"Floor 2","roleIds":[%d]}|} gid rid) "rbac/groups" in
+      Test.same (s, Json.get_string (Option.get (Json.get j "group")) "name") (200, "Floor 2");
+      Test.same (fst (api ~meth:"POST" ~body:{|{"key":"orders.pack","label":"Pack orders","category":"Warehouse","description":"d"}|} "rbac/permissions")) 200;
+      let p = List.find (fun p -> Json.get_string p "key" = "orders.pack") (Json.get_array (snd (api "rbac")) "permissions") in
+      Test.same (Json.get_string p "label", Json.get_string p "category", Json.get p "isCustom") ("Pack orders", "Warehouse", Some (Json.Bool true));
+      ignore (Lyn.Rbac.delete_group gid); ignore (Lyn.Rbac.delete_role rid); ignore (api ~meth:"DELETE" "rbac/permissions?key=orders.pack")))
+
+let () = Test.case "the permissions Studio's data names, and data that isn't what it should be" (fun () ->
+  let dir = Filename.concat (Filename.get_temp_dir_name ()) (Printf.sprintf "lyn-perms-%d" (Unix.getpid ())) in
+  Sql.mkdir dir;
+  let put text = let f = Filename.concat dir "studio.json" in Out_channel.with_open_bin f (fun oc -> output_string oc text); f in
+  Fun.protect ~finally:(fun () -> Unix.putenv "LYN_STUDIO_DATA" "") (fun () ->
+      Unix.putenv "LYN_STUDIO_DATA" (put {|{"permissions":[{"key":"a.b","sources":[{"kind":"x"}]},{"key":3},{"sources":[]}]}|});
+      Test.same (C.studio_permissions ()) [ ("a.b", [ Json.Obj [ ("kind", Str "x") ] ]) ];
+      Unix.putenv "LYN_STUDIO_DATA" (put "[1, 2]");
+      Test.same (C.studio_permissions ()) []))

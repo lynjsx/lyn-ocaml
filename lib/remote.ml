@@ -90,7 +90,7 @@ let cache_dir () = App.it.cache
 
 let finish repo branch source (items : Json.t list) commit : Json.t =
   let cats = List.sort_uniq compare (List.filter (( <> ) "") (List.map (fun i -> Json.get_string ~default:"General" i "category") items)) in
-  let tags = List.sort_uniq compare (List.filter (( <> ) "") (List.concat_map (fun i -> List.filter_map (function Json.Str t -> Some (String.lowercase_ascii (String.trim t)) | _ -> None) (Json.get_array i "tags")) items)) in
+  let tags = List.sort_uniq compare (List.filter (( <> ) "") (List.concat_map (fun i -> List.filter_map (fun t -> Option.map (fun t -> String.lowercase_ascii (String.trim t)) (Json.as_string t)) (Json.get_array i "tags")) items)) in
   Obj
     [ ("repo", Str repo); ("branch", Str branch); ("commit", match commit with Some c -> Str c | None -> Null); ("source", Str source); ("empty", Bool (items = [])); ("cached", Bool false);
       ("categories", Arr (List.map (fun s -> Json.Str s) cats)); ("tags", Arr (List.map (fun s -> Json.Str s) tags)); ("items", Arr items) ]
@@ -283,19 +283,22 @@ let temp_folder () =
   Unix.mkdir d 0o700;
   d
 
+(** Does f, and goes on when the system says no: for cleaning up, where nothing more can be done *)
+let quietly f = try f () with Unix.Unix_error _ | Sys_error _ -> ()
+
 (** Removes a folder and everything in it; a link is removed, never followed *)
 let rec remove p =
   match Unix.lstat p with
   | { st_kind = S_DIR; _ } ->
-      (try Unix.chmod p 0o700 with Unix.Unix_error _ -> ());
-      (try Array.iter (fun n -> remove (Filename.concat p n)) (Sys.readdir p) with Sys_error _ -> ());
-      (try Unix.rmdir p with Unix.Unix_error _ -> ())
-  | _ -> ( try Unix.unlink p with Unix.Unix_error _ -> ())
+      quietly (fun () -> Unix.chmod p 0o700);
+      quietly (fun () -> Array.iter (fun n -> remove (Filename.concat p n)) (Sys.readdir p));
+      quietly (fun () -> Unix.rmdir p)
+  | _ -> quietly (fun () -> Unix.unlink p)
   | exception Unix.Unix_error _ -> ()
 
-let file_size p = try (Unix.stat p).st_size with Unix.Unix_error _ -> 0
+let file_size p = match Unix.stat p with st -> st.st_size | exception Unix.Unix_error _ -> 0
 
-let read_some p n = try In_channel.with_open_bin p (fun ic -> really_input_string ic (min n (in_channel_length ic))) with Sys_error _ -> ""
+let read_some p n = match In_channel.with_open_bin p (fun ic -> really_input_string ic (min n (in_channel_length ic))) with s -> s | exception Sys_error _ -> ""
 
 type ran = Ran of bool * string * string | Over of string
 
@@ -306,8 +309,8 @@ let run_limited ~cwd ~env ~seconds ~memory ~files ~output argv =
   let out = temp ".out" and err = temp ".err" in
   let fo = Unix.openfile out [ O_WRONLY; O_TRUNC; O_CLOEXEC ] 0o600 and fe = Unix.openfile err [ O_WRONLY; O_TRUNC; O_CLOEXEC ] 0o600 in
   let null = Unix.openfile "/dev/null" [ O_RDONLY; O_CLOEXEC ] 0 in
-  let close () = List.iter (fun fd -> try Unix.close fd with Unix.Unix_error _ -> ()) [ fo; fe; null ] in
-  let finish result = List.iter (fun p -> try Sys.remove p with Sys_error _ -> ()) [ out; err ]; result in
+  let close () = List.iter (fun fd -> quietly (fun () -> Unix.close fd)) [ fo; fe; null ] in
+  let finish result = List.iter (fun p -> quietly (fun () -> Sys.remove p)) [ out; err ]; result in
   match spawn argv env cwd (null, fo, fe) (memory, int_of_float seconds * 2, files) with
   | exception Failure m -> close (); finish (Over ("it couldn't be started: " ^ m))
   | pid ->
@@ -322,7 +325,7 @@ let run_limited ~cwd ~env ~seconds ~memory ~files ~output argv =
               else if file_size out + file_size err > output then Some (Printf.sprintf "it was stopped: it wrote more than %d bytes" output)
               else None
             in
-            (match why with Some w -> group (); (try ignore (Unix.waitpid [] pid) with Unix.Unix_error _ -> ()); Over w | None -> Unix.sleepf 0.02; wait ())
+            (match why with Some w -> group (); quietly (fun () -> ignore (Unix.waitpid [] pid)); Over w | None -> Unix.sleepf 0.02; wait ())
         | _, st ->
             (* what it left running goes with it *)
             group ();
@@ -330,17 +333,17 @@ let run_limited ~cwd ~env ~seconds ~memory ~files ~output argv =
              | _ when file_size out + file_size err > output -> Over (Printf.sprintf "it was stopped: it wrote more than %d bytes" output)
              | WEXITED 0 -> Ran (true, read_some out output, read_some err output)
              | WSIGNALED s when s = Sys.sigxfsz -> Over (Printf.sprintf "it was stopped: it wrote a file larger than %d bytes" files)
-             | WSIGNALED _ | WSTOPPED _ -> Over "it was stopped by a signal (out of memory, too much CPU time, or it crashed)"
-             | WEXITED _ -> Ran (false, read_some out output, read_some err output))
-        | exception Unix.Unix_error (EINTR, _, _) -> wait ()
+             | WEXITED _ -> Ran (false, read_some out output, read_some err output)
+             | _ -> Over "it was stopped by a signal (out of memory, too much CPU time, or it crashed)")
       in
       finish (wait ())
 
-(** One run at a time of each demo: a second waits for the first, up to 10 seconds *)
+(** One run at a time of each demo: a second waits for the first, as long as the first may take (its build 120
+    seconds, its run 10) and a little more *)
 let running : (string, unit) Hashtbl.t = Hashtbl.create 8
 let running_lock = Mutex.create ()
 
-let one_at_a_time ?(tries = 200) key f =
+let one_at_a_time ?(tries = 2700) key f =
   let take () = Ctx.locked running_lock (fun () -> if Hashtbl.mem running key then false else (Hashtbl.replace running key (); true)) in
   let rec wait n = take () || (n > 0 && (Unix.sleepf 0.05; wait (n - 1))) in
   if not (wait tries) then demo_error 500 "This demo is still running from another request: try again in a moment."
@@ -359,9 +362,9 @@ let demo ~file ~demo ~repo ~branch =
   let csrc = Json.get_string c "source" and dsrc = Json.get_string d "source" in
   let comp = match Ui_kit.components_in csrc with x :: _ -> x | [] -> failwith (Printf.sprintf "%s defines no component" file) in
   let demo_name = match Ui_kit.components_in dsrc with x :: _ -> x | [] -> failwith (Printf.sprintf "%s defines no component" demo) in
-  match Sys.getenv_opt "LYN_LYNO" with
-  | None | Some "" -> demo_error 500 "The live demo is built by `lyno serve`, and this program wasn't started by it."
-  | Some lyno ->
+  match Option.value ~default:"" (Sys.getenv_opt "LYN_LYNO") with
+  | "" -> demo_error 500 "The live demo is built by `lyno serve`, and this program wasn't started by it."
+  | lyno ->
       one_at_a_time (String.concat "\000" [ repo; commit; file; demo ]) (fun () ->
           let dir = temp_folder () in
           Fun.protect ~finally:(fun () -> remove dir) (fun () ->

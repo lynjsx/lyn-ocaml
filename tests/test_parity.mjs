@@ -5,7 +5,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
-import { ROOT, TMP, app, ask as plainAsk, check, done, run, same, serve, sleep } from './lib.mjs';
+import { LYNO, ROOT, TMP, app, ask as plainAsk, check, done, run, same, serve, sleep } from './lib.mjs';
 import { SHAPES, problems as shapeProblems } from './shapes.mjs';
 
 // with its length, as a browser sends it: node sends a DELETE's body without one, so no server would read it
@@ -77,6 +77,10 @@ check(/is there already/.test((await newApp('my-shop')).out), 'not into a folder
 fs.mkdirSync(path.join(made, 'empty'));
 check(/is there already/.test((await newApp('empty')).out) && files(path.join(made, 'empty')).length === 0, 'not into an empty one either, and nothing is written');
 check(/letters/.test((await newApp('a b')).out) && !fs.existsSync(path.join(made, 'a b')), 'a name with a space is refused');
+{
+  const r = await newApp('tea_shop.v2');
+  same([r.code, JSON.parse(fs.readFileSync(path.join(made, 'tea_shop.v2', 'lyn.json'), 'utf8')).name], [0, 'Tea Shop V2'], 'a name with _ and . : its words', r.out);
+}
 same((await run(['check', shop])).out.trim(), 'No mistakes', 'what it made compiles');
 check(/2 passed, 0 failed/.test((await run(['test', shop])).out), 'and its tests pass');
 same((await run(['migrate', shop])).out.trim(), 'ran 001_notes.sql', 'lyno migrate');
@@ -84,6 +88,27 @@ same((await run(['migrate', shop])).out.trim(), 'Nothing to run', 'twice: nothin
 check(fs.existsSync(path.join(shop, 'database/app.sqlite')), 'into database/app.sqlite');
 same((await run(['migrate', '--rollback', shop])).out.trim(), 'undone 001_notes.sql', 'and back');
 same((await run(['migrate', '--rollback', shop])).out.trim(), 'Nothing to undo', 'and nothing more');
+{
+  // lyno without its library beside it: said, for each command
+  const alone = path.join(TMP, 'lyno-alone');
+  fs.rmSync(alone, { recursive: true, force: true });
+  fs.mkdirSync(path.join(alone, 'bin'), { recursive: true });
+  fs.copyFileSync(LYNO, path.join(alone, 'bin', 'lyno'));
+  fs.chmodSync(path.join(alone, 'bin', 'lyno'), 0o755);
+  for (const cmd of [['check', shop], ['serve', shop, '--port', '0']]) {
+    const r = await run(cmd, { bin: path.join(alone, 'bin', 'lyno'), env: { LYN_HOME: '' } });
+    check(r.code !== 0 && /The library lyn isn't beside lyno/.test(r.out), `lyno ${cmd[0]} without its library`, r.out);
+  }
+  fs.rmSync(alone, { recursive: true, force: true });
+  // a cache folder that can't be one: said as a folder lyno can't write in, not as an exception
+  const json = fs.readFileSync(path.join(shop, 'lyn.json'), 'utf8');
+  fs.writeFileSync(path.join(shop, 'lyn.json'), JSON.stringify({ ...JSON.parse(json), cache: '/dev/null/lyn-cache' }));
+  for (const cmd of [['check', shop], ['serve', shop, '--port', '0']]) {
+    const r = await run(cmd);
+    check(r.code === 2 && /it has to be a folder lyno may write in/.test(r.out) && !/Fatal error/.test(r.out), `lyno ${cmd[0]} with a cache that can't be a folder`, r.out);
+  }
+  fs.writeFileSync(path.join(shop, 'lyn.json'), json);
+}
 {
   // a lyn.json that isn't JSON: said in one line, and nothing runs
   const json = fs.readFileSync(path.join(shop, 'lyn.json'), 'utf8');
@@ -190,6 +215,9 @@ let import ~csv () = Admin.json (Json.Arr (List.map (fun r -> Json.Obj (List.map
 [@admin group="Shop", title="Bars"] [@permission "orders.see"]
 let bars () = Admin.chart [ ("a", 1.5); ("b", 2.) ]
 
+[@admin group="Owners", title="Card"] [@role "admin"]
+let card () = Admin.detail [ ("tea", "green") ]
+
 [@admin group="Owners", title="Secret", description="Only for the owner"] [@role "admin"]
 let secret () = Admin.text "line 1\\nline 2"
 
@@ -199,6 +227,15 @@ let broken () : Admin.view = failwith "hunter2"
 let () = Admin.register "wipe" ~group:"Owners" ~title:"Wipe" ~view:"action" ~confirm:"Sure?" ~role:"admin" ~params:[ ("what", "string", true) ] (fun args -> Admin.done_ ("wiped " ^ List.assoc "what" args))
 `,
   'ui/components/badge.lyno': 'let Badge ~text () = <span class="badge">{text}</span>\n',
+  // the places a permission is named: on a component, on a tag, in the code, and on a tag it can't tell
+  'ui/components/guarded.lyno': `let Note ~text () = <em>{text}</em>
+let Guarded () =
+  <div>
+    <Note text="report" permission="reports.see" />
+    <section permission="reports.edit">{if Auth.allowed "reports.edit" then "yes" else "no"}</section>
+    <button onClick={fun _ -> ()} permission="reports.run">run</button>
+  </div>
+`,
   'database/migrations/001_things.sql': 'CREATE TABLE things (id INTEGER PRIMARY KEY, name TEXT);\n\n-- down\nDROP TABLE things;\n',
   'database/migrations/002_more.sql': 'CREATE TABLE more (id INTEGER PRIMARY KEY);\n\n-- down\nDROP TABLE more;\n',
   '.env': 'SECRET_TOKEN=abc123-very-secret\nPLAIN=hello\n',
@@ -516,7 +553,9 @@ try {
   // the installs changed the project: lyno serve builds it again and starts the new program, which ends the
   // connections of the old one. The demos are asked for once that is over.
   for (let i = 0; i < 1200 && !/Built in/.test(g.log); i++) await sleep(50);
-  for (let n = -1; n !== (g.log.match(/Built in/g) || []).length;) { n = (g.log.match(/Built in/g) || []).length; await sleep(1500); }
+  // quiet for longer than a build takes: a build that started before the last look ends in that time
+  const builds = () => [...g.log.matchAll(/Built in ([\d.]+) s/g)].map(m => Number(m[1]));
+  for (let n = -1; n !== builds().length;) { n = builds().length; await sleep(1500 + 2000 * Math.max(0, ...builds())); }
   check(/Built in/.test(g.log), 'lyno serve built the project again after the installs', g.log.slice(-500));
 
   // the live demo, built by lyno in a folder of its own
@@ -605,13 +644,13 @@ try {
   for (const k of ['ok', 'title', 'prefix', 'rpcPath', 'studioUrl', 'mode', 'loggedIn', 'loginAvailable', 'user', 'framework', 'features', 'text', 'rbacSummary', 'counts', 'groups', 'items']) check(k in schema, `schema has ${k}`);
   same([schema.title, schema.mode, schema.loggedIn, schema.loginAvailable, schema.features], [NAME + ' Admin', 'guarded', true, true, ['groups', 'login', 'devLogin', 'rbac', 'rbac.inspect', 'docs', 'csv.import', 'csv.export']], 'its title, mode and every feature');
   same(Object.keys(schema.text).sort(), asked('admin.html'), 'and every text admin.html asks for');
-  same(schema.groups.map(x => [x.name, x.slug, x.icon, x.order, x.count]), [['Shop', 'shop', 'box', 2, 5], ['Owners', 'owners', '', 100, 3]], 'groups, as Admin.group says');
-  same(schema.items.map(i => [i.id, i.type]), [['admin_rpc:Ui.Panels.Shop.numbers', 'stats'], ['admin_rpc:Ui.Panels.Shop.bars', 'chart'], ['admin_rpc:Ui.Panels.Shop.broken', 'custom'], ['admin_rpc:Ui.Panels.Shop.echo', 'action'], ['admin_rpc:Ui.Panels.Shop.import', 'import'], ['admin_rpc:Ui.Panels.Shop.people', 'table'], ['admin_rpc:Ui.Panels.Shop.secret', 'log'], ['registered:wipe', 'action']], 'items by order and title, with the view [@admin] says or the body shows');
+  same(schema.groups.map(x => [x.name, x.slug, x.icon, x.order, x.count]), [['Shop', 'shop', 'box', 2, 5], ['Owners', 'owners', '', 100, 4]], 'groups, as Admin.group says');
+  same(schema.items.map(i => [i.id, i.type]), [['admin_rpc:Ui.Panels.Shop.numbers', 'stats'], ['admin_rpc:Ui.Panels.Shop.bars', 'chart'], ['admin_rpc:Ui.Panels.Shop.broken', 'custom'], ['admin_rpc:Ui.Panels.Shop.card', 'detail'], ['admin_rpc:Ui.Panels.Shop.echo', 'action'], ['admin_rpc:Ui.Panels.Shop.import', 'import'], ['admin_rpc:Ui.Panels.Shop.people', 'table'], ['admin_rpc:Ui.Panels.Shop.secret', 'log'], ['registered:wipe', 'action']], 'items by order and title, with the view [@admin] says or the body shows');
   const echo = schema.items.find(i => i.fn === 'Ui.Panels.Shop.echo');
   same(echo.params.map(p => [p.name, p.valueType, p.input, p.required]), [['n', 'int', 'number', true], ['text', 'string', 'text', true], ['flag', 'bool', 'checkbox', false]], 'fields from the labelled parameters');
   same([echo.ability, echo.source, echo.discovery, echo.attributes], ['orders.see', 'ui/panels/shop.lyno:9', 'attribute', ['[@admin]', '[@permission "orders.see"]']], 'and where it is');
   same(schema.items.find(i => i.id === 'registered:wipe').discovery, 'registered', 'Admin.register');
-  same(schema.counts, { total: 8, groups: 2, endpoints: 0, rpcs: 0, adminRpcs: 8, byType: schema.counts.byType }, 'counts');
+  same(schema.counts, { total: 9, groups: 2, endpoints: 0, rpcs: 0, adminRpcs: 9, byType: { action: 2, stats: 1, chart: 1, custom: 1, detail: 1, import: 1, table: 1, log: 1 } }, 'counts');
 
   // running panels
   const invoke = (id, args, cookie = annCookie, extra = {}) => admin('invoke', cookie, { method: 'POST', body: { id, args, ...extra } });
@@ -663,6 +702,11 @@ try {
   same([state.ok, state.dbAvailable, state.users.length], [true, true, 4], 'rbac');
   const perm = state.permissions.find(p => p.key === 'orders.see');
   check(perm && perm.sources.some(x => x.kind === 'component_attr' && x.file === 'ui/panels/shop.lyno') && perm.sources.some(x => x.kind === 'lyn.json'), 'a permission, and where it is named', perm);
+  const sources = key => state.permissions.find(p => p.key === key)?.sources.map(x => [x.kind, x.tag ?? null, x.file, x.line]);
+  same([sources('reports.see'), sources('reports.edit'), sources('reports.run')], [
+    [['jsx_component', 'Note', 'ui/components/guarded.lyno', 4]],
+    [['component_body', null, 'ui/components/guarded.lyno', 5], ['jsx_tag', 'section', 'ui/components/guarded.lyno', 5]],
+    [['jsx_tag', '', 'ui/components/guarded.lyno', 6]]], 'on a component, on a tag, in the code; a tag it can\'t tell is none');
   same((await admin('rbac', vic)).status, 403, 'Access Control isn\'t for who isn\'t let in');
   const p1 = await admin('rbac/permissions', annCookie, { method: 'POST', body: { key: 'reports.see', label: 'Reports «ü»', category: 'Reports', description: '</script>' } });
   same([p1.status, p1.json.permission?.key, p1.json.permission?.label], [200, 'reports.see', 'Reports «ü»'], 'a permission of its own');
@@ -759,7 +803,10 @@ try {
 // ---- without accounts: only this computer, in development ----
 const nothing = app('parity-nothing', {}, { name: 'Nothing' });
 check(/no \.lyno files here yet/.test((await run(['check', nothing])).out), 'an app with no code at all is told where a page goes');
-const bare = app('parity-bare', { 'ui/components/hello.lyno': 'let Hello () = <p>hi</p>\n' }, { name: 'Bare' }); // no pages, no database, no .env
+// no pages, no database, no .env; its cache somewhere else, by an absolute path
+const bareCache = path.join(TMP, 'parity-bare-cache');
+fs.rmSync(bareCache, { recursive: true, force: true });
+const bare = app('parity-bare', { 'ui/components/hello.lyno': 'let Hello () = <p>hi</p>\n' }, { name: 'Bare', cache: bareCache });
 const b = await serve(bare, 8786, { env: { LYN_ENV: '', HOSTS: 'admin.test', LYN_ADMIN_HOSTS: 'admin.test' } });
 try {
   const sch = await ask(b, '/_lyn/admin/api/schema', { headers: A });
@@ -774,6 +821,7 @@ try {
   same((await ask(b, '/_lyn/admin/api/rbac', { headers: A })).json.users, [], 'nobody to inspect');
   same([(await ask(b, '/_lyn/studio/api/routes')).json, (await ask(b, '/')).status], [{ pages: [], endpoints: [], serverFunctions: [] }, 404], 'no pages');
   check(!fs.existsSync(path.join(bare, 'database')), 'and looking made no database');
+  same([(await ask(b, '/_lyn/studio/api/graph')).status, fs.existsSync(path.join(bareCache, 'studio.json')), fs.existsSync(path.join(bare, '.lyn-cache'))], [200, true, false], 'Studio\'s data in a cache folder elsewhere');
 } finally { await b.stop(); }
 // a port that is taken
 const taken = await serve(bare, 8786, { env: { LYN_ENV: '' } });
@@ -783,10 +831,13 @@ try {
 } finally { await taken.stop(); }
 
 // ---- an app of before: its old names work and are said one time ----
+// where Studio's data goes is a folder: said, and the app runs all the same
+fs.mkdirSync(path.join(oldApp, '.lyn-cache', 'studio.json'), { recursive: true });
 const old = await serve(oldApp, 8786, { env: { LYN_ENV: '' } });
 try {
   same((await ask(old, '/_lyn/admin/api/schema', { headers: A })).json.title, 'Old Shop Admin', '"title" is the name');
   const lines = old.log.split('\n').filter(l => /^lyno: (lyn\.json|data\/)/.test(l));
+  check(/lyno: Studio's data can't be written: /.test(old.log), 'Studio\'s data that can\'t be written is said', old.log);
   same(lines, ['lyno: lyn.json: "title" is now "name": both are there, and the app is called by its "title" until you remove it', 'lyno: lyn.json: "navigation": "full" is now "mpa"', 'lyno: data/files: stored files are now in storage/ (or set STORAGE)'], 'each old name is said, one line each', old.log);
 } finally { await old.stop(); }
 

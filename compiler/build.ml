@@ -61,7 +61,7 @@ let includes () = List.concat_map (fun d -> [ "-I"; d ]) (Lazy.force tools).incl
 
 (* LYN_LINK: more for ocamlopt to link into the program, as "-I <dir> <archive>.cmxa". Only for working on Lyn itself:
    the coverage job (make coverage) links bisect_ppx's runtime this way into the apps the tests build. *)
-let extra_link () = match Sys.getenv_opt "LYN_LINK" with Some s -> List.filter (fun a -> a <> "") (String.split_on_char ' ' s) | None -> []
+let extra_link () = List.filter (fun a -> a <> "") (String.split_on_char ' ' (Option.value ~default:"" (Sys.getenv_opt "LYN_LINK")))
 
 (* ---- files ---- *)
 

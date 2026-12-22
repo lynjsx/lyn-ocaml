@@ -12,7 +12,7 @@ let file = ref "database/app.sqlite"
 let path () = match Config.string "DATABASE" with "" -> if Config.env () = "test" then ":memory:" else !file | p -> p
 
 (** What runs once the database is open, before anything else uses it: the migrations of database/migrations *)
-let on_open : (unit -> unit) ref = ref (fun () -> ())
+let on_open : (unit -> unit) ref = ref ignore
 
 (** Who wants to see each query (Studio's profiler): its text, values, rows and milliseconds *)
 let trace : (string -> Sqlite.sql_val list -> int -> float -> unit) option ref = ref None

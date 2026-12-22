@@ -48,18 +48,7 @@ let script_json (j : Json.t) =
   go 0 false;
   Buffer.contents b
 
-(** Fills the placeholders in one pass: a value that holds another placeholder's name stays as it is *)
-let fill (page : string) (vars : (string * string) list) =
-  let n = String.length page in
-  let b = Buffer.create (n + 1024) in
-  let rec go i =
-    if i < n then
-      match if page.[i] = '_' then List.find_opt (fun (k, _) -> i + String.length k <= n && String.sub page i (String.length k) = k) vars else None with
-      | Some (k, v) -> Buffer.add_string b v; go (i + String.length k)
-      | None -> Buffer.add_char b page.[i]; go (i + 1)
-  in
-  go 0;
-  Buffer.contents b
+let fill = Studio.fill
 
 let title () = if App.it.name <> "" && App.it.name <> "app" then App.it.name ^ " Admin" else "Lyn Admin"
 
@@ -101,13 +90,13 @@ let not_local (r : Http.Request.t) =
     Some (error 403 ("Lyn Admin is restricted to localhost in dev mode unless LYN_ADMIN_PASSWORD, an authenticator or a guard is configured" ^ Local_visitor.reason r))
   else None
 
-(** The quick sign-in asks for no password, so it is only for the developer at this computer: in development, when
-    nothing else decides who gets in, for a request made here to a name of this computer (a name in LYN_ADMIN_HOSTS
-    doesn't count: it may be a tunnel's) *)
 (** The developer, at this computer, with nothing else deciding who gets in (in development: LYN_ENV, the one setting
     that says so, isn't production) *)
 let developer (r : Http.Request.t) = Page.development () && (not (explicit_access ())) && Local_visitor.is_local r
 
+(** The quick sign-in asks for no password, so it is only for the developer at this computer: in development, when
+    nothing else decides who gets in, for a request made here to a name of this computer (a name in LYN_ADMIN_HOSTS
+    doesn't count: it may be a tunnel's) *)
 let quick_login (r : Http.Request.t) = developer r && Local_visitor.asks_for_this_computer r
 
 (** The developer at a name such as myapp.test: the sign-in page says where the quick sign-in works *)
@@ -313,10 +302,9 @@ let api_login (r : Http.Request.t) =
                     if Auth.check password hash then
                       let id = fst (Option.get found) in
                       let acc = List.find_opt (fun (u : Auth.user) -> u.id = id) (Auth.table_accounts 100_000) in
-                      let u = match Auth.find id with Some u -> Some u | None -> acc in
-                      match u with
-                      | Some u -> Some (summary u, "table", Option.value ~default:"" (account_mark "table" (summary u)), Auth.find id)
-                      | None -> None
+                      Option.map
+                        (fun (u : Auth.user) -> (summary u, "table", Option.value ~default:"" (account_mark "table" (summary u)), Auth.find id))
+                        (match Auth.find id with Some u -> Some u | None -> acc)
                     else None
                 | None -> raise (Answer (error 400 "No sign-in is set up for the Admin Console. Set LYN_ADMIN_PASSWORD in .env, add a users table with a password_hash column, or give Admin.authenticate."))
               in
@@ -529,7 +517,7 @@ let permissions_catalog () : Json.t list =
         [ ("key", Str k); ("label", Str label); ("category", Str category); ("description", Str description); ("isCustom", Bool (c <> None)); ("sources", Arr sources) ])
     keys
 
-let db_available () = try Sql.path () <> "" with _ -> false
+let db_available () = Sql.path () <> ""
 
 let schema (r : Http.Request.t) =
   ignore r;
@@ -612,7 +600,7 @@ let may_use_rbac () = unlimited () || Auth.allowed rbac_ability
 
 let grantable perms =
   if not (unlimited ()) then
-    let held = match who () with Some u -> Auth.permissions_of u | None -> [] in
+    let held = Option.fold ~none:[] ~some:Auth.permissions_of (who ()) in
     List.iter (fun p -> if p <> "" && not (List.exists (fun g -> Auth.covers g p) held) then raise (Answer (error 403 (Printf.sprintf "This needs the '%s' permission, which your account doesn't have." p)))) perms
 
 let strs (j : Json.t) k = List.filter_map (function Json.Str s -> Some s | Int i -> Some (Int64.to_string i) | _ -> None) (Json.get_array j k)
@@ -722,14 +710,14 @@ let rbac_inspect (r : Http.Request.t) =
       let roles =
         List.filter_map
           (fun rid ->
-            match Rbac.role rid with
-            | Some j ->
+            Option.map
+              (fun j ->
                 let how = List.sort_uniq compare (List.filter_map (fun (x, s) -> if x = rid then Some (if s = "user role" then "user.role (" ^ String.lowercase_ascii u.role ^ ")" else s) else None) sources) in
-                Some (Json.Obj [ ("id", Json.int rid); ("slug", Str (Json.get_string j "slug")); ("name", Str (Json.get_string j "name")); ("sources", Arr (List.map (fun s -> Json.Str s) how)); ("permissions", Option.value ~default:(Json.Arr []) (Json.get j "permissions")) ])
-            | None -> None)
+                Json.Obj [ ("id", Json.int rid); ("slug", Str (Json.get_string j "slug")); ("name", Str (Json.get_string j "name")); ("sources", Arr (List.map (fun s -> Json.Str s) how)); ("permissions", Option.value ~default:(Json.Arr []) (Json.get j "permissions")) ])
+              (Rbac.role rid))
           ids
       in
-      let perms = List.sort_uniq compare (try Auth.permissions_of u with _ -> u.permissions) in
+      let perms = List.sort_uniq compare (Auth.permissions_of u) in
       let check = String.trim (Option.value ~default:"" (List.assoc_opt "check" r.query)) in
       json
         (Obj

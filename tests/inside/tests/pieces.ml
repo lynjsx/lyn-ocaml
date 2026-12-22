@@ -1,0 +1,126 @@
+(* The small parts at their edges: the users table as accounts, the CRUD generator's own checks, calls to other
+   services that answer badly, middlewares without a name, CSV, the profiler's file and its failures, a query tracer
+   that fails, component names *)
+
+module H = Lyn.Http
+
+let () = Test.case "the users table as accounts: without an id column, and a name that can't be a table" (fun () ->
+  Sql.batch "CREATE TABLE users (email TEXT, role TEXT)";
+  Fun.protect ~finally:(fun () -> Sql.batch "DROP TABLE users") (fun () ->
+      Test.same (Auth.table_accounts 10) [];
+      Test.same (Auth.columns "users", Auth.columns "no'such") ([ "email"; "role" ], []));
+  let opened = !Sql.opened in
+  Sql.opened := None;
+  Fun.protect ~finally:(fun () -> Sql.opened := opened) (fun () -> Test.same (Auth.columns "users") []))
+
+let () = Test.case "the CRUD generator checks what it is given, and makes a form with no fields" (fun () ->
+  let refused f = match f () with _ -> "" | exception Failure m -> m in
+  let source ?(table = "notes") fields = Lyn.Crud.source ~table ~component:"Notes" ~fields ~virtual_:false ~auth:false in
+  Test.same (refused (fun () -> source ~table:"9notes" [])) {|"9notes" isn't a name for a table|};
+  Test.same (refused (fun () -> source [ ("Title", "string") ]), refused (fun () -> source [ ("_", "string") ])) ({|"Title" isn't a field name|}, {|"_" isn't a field name|});
+  Test.same (refused (fun () -> source [ ("title", "blob") ])) {|title: "blob" isn't a type|};
+  Test.check "only an id" (Test.contains (source [ ("id", "int") ]) "INSERT INTO notes DEFAULT VALUES");
+  Test.same (Lyn.Crud.table_name "Item_") "item_")
+
+(* a server that answers each connection with the next of these, as they are *)
+let answering texts =
+  let s = Unix.socket ~cloexec:true PF_INET SOCK_STREAM 0 in
+  Unix.setsockopt s SO_REUSEADDR true;
+  Unix.bind s (ADDR_INET (Unix.inet_addr_loopback, 0));
+  Unix.listen s 8;
+  let port = match Unix.getsockname s with ADDR_INET (_, p) -> p | _ -> 0 in
+  let serve () =
+    List.iter
+      (fun text ->
+        let c, _ = Unix.accept ~cloexec:true s in
+        let buf = Bytes.create 65536 in
+        ignore (Unix.read c buf 0 65536);
+        ignore (Unix.write_substring c text 0 (String.length text));
+        Unix.close c)
+      texts;
+    Unix.close s
+  in
+  (port, Thread.create serve ())
+
+let () = Test.case "another service that answers badly, or can't be found" (fun () ->
+  let module M = Lyn.Mesh in
+  Test.check "an address" (match M.register "nowhere" " , " () with _ -> false | exception Failure m -> Test.contains m "no address");
+  let port, t = answering [ "HTTP/1.1 200 OK\r\n\r\n{\"ok\":true}"; "HTTP/1.1\r\n\r\n{}"; "HTTP/1.1 abc OK\r\n\r\nnot json"; "no blank line"; "no blank line" ] in
+  let service = { M.name = "other"; urls = [ Printf.sprintf "http://127.0.0.1:%d" port ]; prefixes = [ "Other." ]; timeout = 5; retries = 0 } in
+  let call () = M.call service ~user:"7" (Json.Obj [ ("fn", Str "Other.f"); ("args", Arr []) ]) in
+  Test.same (call ()) (200, Json.Obj [ ("ok", Bool true) ]);
+  Test.same (fst (call ())) 502;
+  Test.same (call ()) (502, Json.Obj [ ("ok", Bool false); ("error", Str "other didn't answer in JSON") ]);
+  Test.same (call ()) (503, Json.Obj [ ("ok", Bool false); ("error", Str "other can't be reached") ]);
+  Test.same (fst (M.call { service with retries = 1 } ~user:"" (Json.Obj []))) 503;
+  Thread.join t;
+  Test.same (M.split_url "http://billing/api") ("billing", 80, "/api");
+  Test.same (fst (M.call { service with urls = [ "http://no-such-host.invalid:1" ] } ~user:"" (Json.Obj []))) 503)
+
+let () = Test.case "a middleware without a name is named by its place" (fun () ->
+  let old = !Lyn.Middleware.all in
+  Fun.protect ~finally:(fun () -> Lyn.Middleware.all := old) (fun () ->
+      Lyn.Middleware.use (fun next r -> next r);
+      Test.same (List.rev (Lyn.Middleware.names ()) |> List.hd) (Printf.sprintf "middleware %d" (List.length old + 1))))
+
+let () = Test.case "CSV whose last row ends in an empty cell; a panel of a view the console doesn't have" (fun () ->
+  Test.same (Lyn.Admin.csv "a,b\n1,") [ [ ("a", "1"); ("b", "") ] ];
+  let old = !Lyn.Admin.panels in
+  Fun.protect ~finally:(fun () -> Lyn.Admin.panels := old) (fun () ->
+      Lyn.Admin.register "odd.view" ~group:"g" ~title:"t" ~view:"carousel" ~permission:"p" (fun _ -> Lyn.Admin.text "");
+      Test.same (List.map (fun (p : Lyn.Admin.panel) -> p.view) (List.filter (fun (p : Lyn.Admin.panel) -> p.fn = "odd.view") !Lyn.Admin.panels)) [ "custom" ]))
+
+let () = Test.case "the profiler: a file it can't write, a request with route values, a route that fails" (fun () ->
+  let module P = Lyn.Profiler in
+  let file = !P.file in
+  let dir = Filename.concat (Filename.get_temp_dir_name ()) (Printf.sprintf "lyn-prof-%d" (Unix.getpid ())) in
+  Sql.mkdir dir;
+  Fun.protect ~finally:(fun () -> P.file := file; (try Sys.remove (dir ^ ".new") with Sys_error _ -> ())) (fun () ->
+      (* a folder where the file would be; a file where its folder would be *)
+      P.file := dir;
+      P.save ();
+      P.file := "/dev/null/lyn/profiler.json";
+      P.save ();
+      Test.check "neither stops the app" true);
+  let saved = !P.entries and on = !P.on in
+  Fun.protect ~finally:(fun () -> P.entries := saved; P.on := on) (fun () ->
+      P.on := true;
+      let r = { (H.Request.make ~headers:[ ("content-type", "application/json") ] ~body:{|{"a":1}|} "POST" "/items/5") with params = [ ("id", "5") ] } in
+      ignore (P.around r ~user:(fun () -> Json.Null) ~route:(fun () -> Json.Obj [ ("kind", Str "page") ]) (fun () -> H.Response.text "ok"));
+      let e = List.hd !P.entries in
+      Test.same (Option.bind (Json.get e "params") (fun p -> Json.get p "route")) (Some (Json.Obj [ ("id", Str "5") ]));
+      let n = List.length !P.entries in
+      ignore (P.around r ~user:(fun () -> Json.Null) ~route:(fun () -> failwith "no route") (fun () -> H.Response.text "ok"));
+      Test.same (List.length !P.entries) n;
+      (* a call whose body isn't JSON: an rpc, of no function *)
+      ignore (Lyn.Server.handle (H.Request.make ~body:"not json" "POST" "/_lyn/rpc"));
+      Test.same (Json.get (List.hd !P.entries) "route") (Some (Json.Obj [ ("kind", Str "rpc"); ("pattern", Str "/_lyn/rpc"); ("handler", Str ""); ("params", Obj []) ]))))
+
+let () = Test.case "a database file that isn't one: no tables, no columns, no Access Control" (fun () ->
+  let opened = !Sql.opened and present = !Lyn.Rbac.present in
+  let file = Filename.temp_file "lyn-junk" ".sqlite" in
+  Out_channel.with_open_bin file (fun oc -> output_string oc (String.make 4096 'x'));
+  Sql.opened := None;
+  Lyn.Rbac.present := None;
+  Hashtbl.replace Lyn.Config.file "DATABASE" file;
+  Fun.protect
+    ~finally:(fun () ->
+      Option.iter Lyn.Sqlite.close !Sql.opened;
+      Sql.opened := opened;
+      Lyn.Rbac.present := present;
+      Hashtbl.remove Lyn.Config.file "DATABASE";
+      Sys.remove file)
+    (fun () -> Test.same (Auth.has_table "users", Auth.columns "users", Lyn.Rbac.exists ()) (false, [], false)))
+
+let () = Test.case "the visitor's address behind a proxy: only proxies, or something too long to be an address, is the proxy's" (fun () ->
+  Hashtbl.replace Lyn.Config.file "TRUSTED_PROXIES" "10.0.0.1,10.0.0.2";
+  Fun.protect ~finally:(fun () -> Hashtbl.remove Lyn.Config.file "TRUSTED_PROXIES") (fun () ->
+      let ip xff = H.Request.ip (H.Request.make ~peer:"10.0.0.1" ~headers:[ ("X-Forwarded-For", xff) ] "GET" "/") in
+      Test.same (List.map ip [ "203.0.113.5, 10.0.0.2"; "10.0.0.2, 10.0.0.1"; ", "; String.make 46 'a' ]) [ "203.0.113.5"; "10.0.0.1"; "10.0.0.1"; "10.0.0.1" ];
+      Test.same (H.Request.ip (H.Request.make ~peer:"10.0.0.1" "GET" "/")) "10.0.0.1"))
+
+let () = Test.case "a query tracer that fails doesn't fail the query; component names with a prime" (fun () ->
+  let saved = !Sql.trace in
+  Sql.trace := Some (fun _ _ _ _ -> failwith "tracer");
+  Fun.protect ~finally:(fun () -> Sql.trace := saved) (fun () -> Test.same (Sql.count "SELECT 2" []) 2);
+  Test.same (Lyn.Ui_kit.components_in "let Card' () = <p />\nlet Card2_x () = <p />\nlet lower () = 1\nlet ") [ "Card'"; "Card2_x" ])

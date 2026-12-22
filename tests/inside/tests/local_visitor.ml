@@ -317,3 +317,13 @@ let () = Test.case "a quick sign-in's session stays here" (fun () ->
           let c = cookie () in
           Test.same ((Option.get (C.session (H.Request.make ~headers:[ ("Cookie", c) ] "GET" "/"))).C.mark) "";
           Test.same (schema ~cookie:c [ ("Host", "localhost") ], schema ~cookie:c (List.assoc "its own name" tunnels)) (200, 200))))
+
+let () = Test.case "the small rules: white space, hex digits in capitals, quotes, brackets, a for without =, an empty Host" (fun () ->
+  Test.same (List.map V.space [ ' '; '\t'; '\n'; '\r'; '\011'; '\012'; 'a' ]) [ true; true; true; true; true; true; false ];
+  Test.same (List.map V.hex [ '0'; 'a'; 'F'; 'g' ]) [ true; true; true; false ];
+  Test.same (List.map V.is_loopback [ "::FFFF:7F00:1"; "::ffff:127.0.0.1"; "::ffff:127.0.0"; "::ffff:10.0.0.1" ]) [ true; true; false; false ];
+  Test.same (V.header_name "X-Real-IP2") "x-real-ip2";
+  Test.same (V.trim_quotes "\t\"127.0.0.1\" ") "127.0.0.1";
+  Test.same (List.map V.hop_address [ "127.0.0.1]"; "[::1"; "[::1]:80"; "[a]b]" ]) [ "127.0.0.1]"; "[::1"; "::1"; "[a]b]" ];
+  Test.same (V.forwarded_for "for x;for\t=\n1.2.3.4") [ "1.2.3.4" ];
+  Test.same (List.map (fun h -> V.asks_for_this_computer (H.Request.make ~headers:h "GET" "/")) [ [ ("Host", "  ") ]; []; [ ("Host", "example.com") ] ]) [ true; true; false ])

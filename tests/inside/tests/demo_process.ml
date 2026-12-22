@@ -89,3 +89,19 @@ let () = Test.case "one demo runs once at a time" (fun () ->
   (* and when the demo fails, the next one isn't kept waiting *)
   (match R.one_at_a_time "failing demo" (fun () -> failwith "boom") with _ -> () | exception Failure _ -> ());
   Test.same (R.one_at_a_time ~tries:0 "failing demo" (fun () -> Lyn.Http.Response.text "ok")).status 200)
+
+let () = Test.case "a demo's process that a signal ends; files and folders that can't be read or removed" (fun () ->
+  Test.same (said (sh "kill -SEGV $$")) "over: it was stopped by a signal (out of memory, too much CPU time, or it crashed)";
+  Test.same (R.file_size "/nowhere/at/all", R.read_some "/nowhere/at/all" 10) (0, "");
+  (* in a folder that can't be written: what is in it stays, and nothing stops *)
+  let top = Filename.concat (Filename.get_temp_dir_name ()) ("lyn-locked-" ^ Lyn.Crypto.random_hex 6) in
+  Unix.mkdir top 0o700;
+  let sub = Filename.concat top "sub" and file = Filename.concat top "file" in
+  Unix.mkdir sub 0o700;
+  Out_channel.with_open_bin file (fun oc -> output_string oc "x");
+  Unix.chmod top 0o500;
+  Fun.protect ~finally:(fun () -> Unix.chmod top 0o700; R.remove top) (fun () ->
+      R.remove sub;
+      R.remove file;
+      if Unix.geteuid () <> 0 then Test.check "still there" (Sys.file_exists sub && Sys.file_exists file));
+  Test.check "and then gone" (not (Sys.file_exists top)))

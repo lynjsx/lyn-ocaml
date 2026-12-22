@@ -45,7 +45,7 @@ let ipv6 s =
       let l = String.split_on_char ':' part in
       let n = List.length l in
       let each = List.mapi (fun i g ->
-          if last && i = n - 1 && String.contains g '.' then Option.map (fun b -> match b with [ a; b; c; d ] -> [ (a lsl 8) lor b; (c lsl 8) lor d ] | _ -> []) (ipv4 g)
+          if last && i = n - 1 && String.contains g '.' then (match ipv4 g with Some [ a; b; c; d ] -> Some [ (a lsl 8) lor b; (c lsl 8) lor d ] | _ -> None)
           else group g) l in
       if List.for_all Option.is_some each then Some (List.concat_map Option.get each) else None
   in

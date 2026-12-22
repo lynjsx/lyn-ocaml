@@ -213,3 +213,56 @@ let () = Test.case "a live demo needs lyno serve, and two components" (fun () ->
           Test.check "says why" (Test.contains a.body "lyno serve");
           Test.check "the component" (Test.contains (refused (fun () -> R.demo ~file:"none.lyno" ~demo:"demo.lyno" ~repo:"o/d" ~branch:"main")) "none.lyno defines no component");
           Test.check "the demo" (Test.contains (refused (fun () -> R.demo ~file:"card.lyno" ~demo:"none.lyno" ~repo:"o/d" ~branch:"main")) "none.lyno defines no component"))))
+
+(* a lyno whose build runs this shell text in the demo's folder ($2) *)
+let fake_lyno dir name text =
+  let p = Filename.concat dir name in
+  Out_channel.with_open_bin p (fun oc -> output_string oc ("#!/bin/sh\n" ^ text));
+  Unix.chmod p 0o755;
+  p
+
+(* ... and makes a dist/app that writes this page *)
+let lyno_making dir name page =
+  fake_lyno dir name (Printf.sprintf "mkdir -p \"$2/dist\"\ncat > \"$2/dist/app\" <<'APP'\n#!/bin/sh\ncat <<'PAGE'\n%s\nPAGE\nAPP\nchmod +x \"$2/dist/app\"\n" page)
+
+let () = Test.case "a live demo: its page, the nonce of its scripts, and each way it can fail" (fun () ->
+  in_tmp (fun dir ->
+      let c = sha '3' in
+      commit_of "o/live" "main" c;
+      answer (raw "o/live" c "card.lyno") 200 "let Card () = <p>card</p>\n";
+      answer (raw "o/live" c "demo.lyno") 200 "let Demo () = <Card />\n";
+      let before = Option.value ~default:"" (Sys.getenv_opt "LYN_LYNO") in
+      Fun.protect ~finally:(fun () -> Unix.putenv "LYN_LYNO" before) (fun () ->
+          let run lyno = Unix.putenv "LYN_LYNO" lyno; R.demo ~file:"card.lyno" ~demo:"demo.lyno" ~repo:"o/live" ~branch:"main" in
+          let csp (a : Lyn.Http.Response.t) = Option.value ~default:"" (Lyn.Http.Response.header a "Content-Security-Policy") in
+          let a = run (lyno_making dir "good" {|<html><head><script nonce="abc+/=_-">x</script></head><body><p>hi</p></body></html>|}) in
+          Test.same a.status 200;
+          Test.check "the scripts' nonce" (Test.contains (csp a) "script-src 'self' 'nonce-abc+/=_-';" && String.starts_with ~prefix:"sandbox allow-scripts;" (csp a));
+          Test.check "the page, in a body of its own style" (Test.contains a.body "<body style=\"margin:0;padding:16px" && Test.contains a.body "<p>hi</p>");
+          let a = run (lyno_making dir "odd" {|<html><script nonce="a;b'">x</script><p>no body</p></html>|}) in
+          Test.check "a nonce that isn't one is left out" (a.status = 200 && Test.contains (csp a) "script-src 'self';" && not (Test.contains (csp a) "nonce"));
+          let a = run (lyno_making dir "open" {|<html><script nonce="abc></script>|}) in
+          Test.check "and one that isn't closed" (a.status = 200 && not (Test.contains (csp a) "nonce"));
+          let a = run (fake_lyno dir "broken" "echo 'demo.lyno:3: Card takes no title' >&2\nexit 1\n") in
+          Test.check "a demo that doesn't compile" (a.status = 500 && Test.contains a.body "The demo doesn't compile" && Test.contains a.body "Card takes no title");
+          let a = run (fake_lyno dir "loud" "head -c 6000000 /dev/zero | tr '\\000' x\n") in
+          Test.check "a build that writes too much" (a.status = 500 && Test.contains a.body "The demo doesn't compile" && Test.contains a.body "wrote more than");
+          let a = run (fake_lyno dir "crash" "mkdir -p \"$2/dist\"\nprintf '#!/bin/sh\\necho gone >&2\\nexit 3\\n' > \"$2/dist/app\"\nchmod +x \"$2/dist/app\"\n") in
+          Test.check "a demo that doesn't render" (a.status = 500 && Test.contains a.body "The demo didn't render" && Test.contains a.body "gone"))))
+
+let () = Test.case "a category with an underscore; a list that can't be kept; a bundle that isn't JSON" (fun () ->
+  in_tmp (fun dir ->
+      let c = sha '4' in
+      commit_of "o/under" "main" c;
+      answer (api ("o/under/git/trees/" ^ c ^ "?recursive=1")) 200 {|{"tree":[{"path":"components/data_grid/Grid/component/grid.lyno","type":"blob"}]}|};
+      (* where the cache would be is a file: the list is made all the same, and not kept *)
+      let cache = Lyn.App.it.cache in
+      Lyn.App.it.cache <- Filename.concat dir "not-a-folder";
+      Out_channel.with_open_bin Lyn.App.it.cache (fun oc -> output_string oc "x");
+      Fun.protect ~finally:(fun () -> Lyn.App.it.cache <- cache) (fun () ->
+          let l = R.list ~repo:"o/under" ~branch:"main" ~refresh:false in
+          Test.same (List.map (fun i -> Json.get_string i "category") (Json.get_array l "items")) [ "Data grid" ];
+          Test.same (Json.get (R.list ~repo:"o/under" ~branch:"main" ~refresh:false) "cached") (Some (Json.Bool false)));
+      answer (raw "o/under" c "junk.lyn-ui.json") 200 "not json";
+      Test.check "a bundle that isn't JSON isn't installed"
+        (refused (fun () -> R.install ~file:"junk.lyn-ui.json" ~repo:"o/under" ~branch:"main" ~force:false (Filename.concat dir "ui/components")) <> "")))

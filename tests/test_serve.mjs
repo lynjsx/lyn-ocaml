@@ -46,6 +46,11 @@ if (p) {
 }
 write('ui/second.lyno', '[@route "GET", "/second"]\nlet Second () = <p>new file</p>\n');
 await until(async () => (await ask(s, '/second')).text.includes('new file'), 'a new file is a new page');
+// a mistake in an attribute: Studio's data says where, and leaves out what it is on
+write('ui/second.lyno', '[@role] [@server]\nlet nope () = 1\n');
+const studioData = () => JSON.parse(fs.readFileSync(path.join(dir, '.lyn-cache/studio.json'), 'utf8'));
+await until(async () => studioData().problems.some(p => p.file === 'ui/second.lyno' && p.message.includes('takes one name in quotes')), 'Studio\'s data has the mistake, where it is');
+check(!studioData().serverFunctions.some(f => /nope$/.test(f.function)), 'and not the function it is on');
 write('ui/second.lyno', 'let () = failwith "not today"\n');
 await until(async () => /The app stopped[\s\S]*not today/.test(await html()), 'an app that stops at its start says why');
 fs.rmSync(path.join(dir, 'ui/second.lyno'));

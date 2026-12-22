@@ -186,6 +186,12 @@ let () = Test.case "Access Control: who may, what they may hand out" (fun () ->
           Test.same (Json.get (Option.get (Json.get i "check")) "allowed", List.length (Json.get_array i "groups")) (Some (Json.Bool true), 1);
           let i = body (api "rbac/inspect?userId=7") in
           Test.same (Json.get_array i "roles" <> [], Json.get i "check") (true, None);
+          (* a role whose slug is the user's own role column: that is where it comes from *)
+          Test.same (status (post {|{"name":"Clerks","slug":"clerk"}|} "roles")) 200;
+          let i = body (api "rbac/inspect?userId=7") in
+          Test.same
+            (List.map (fun r -> (Json.get_string r "slug", List.map (function Json.Str s -> s | _ -> "?") (Json.get_array r "sources"))) (Json.get_array i "roles"))
+            [ ("exp", [ "group: Team" ]); ("clerk", [ "user.role (clerk)" ]) ];
           Test.same (api "rbac/inspect?userId=nobody") (404, Json.Obj [ ("ok", Bool false); ("error", Str "No user has the id nobody") ]));
       Test.same (status (api "rbac/inspect"), status (api ~meth:"POST" "rbac/inspect?userId=1")) (400, 405);
       (* someone with Access Control but not everything: only what they hold *)
