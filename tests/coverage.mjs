@@ -1,7 +1,8 @@
 // What `make coverage` measured with bisect_ppx: the library, the compiler, and the code this branch changed in
 // them. bisect_ppx counts points (each expression a branch can reach); a line counts only when every point on it
 // ran. Both are shown; below a minimum of points it fails.
-//   node tests/coverage.mjs _coverage/<run> [--lines]      --lines lists the changed lines with a point no test ran
+//   node tests/coverage.mjs _coverage/<run> [--lines] [--points]
+//   --lines lists the changed lines with a point no test ran; --points shows each such point, where it is in its line
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -60,12 +61,12 @@ for (const [name, { offsets, counts }] of [...points].sort()) {
   const starts = [0];
   for (let k = 0; k < source.length; k++) if (source[k] === '\n') starts.push(k + 1);
   const lineOf = o => { let lo = 0, hi = starts.length - 1; while (lo < hi) { const m = (lo + hi + 1) >> 1; if (starts[m] <= o) lo = m; else hi = m - 1; } return lo + 1; };
-  const r = { name, points: 0, run: 0, lines: new Map(), minePoints: 0, mineRun: 0, missed: new Set() };
+  const r = { name, points: 0, run: 0, lines: new Map(), minePoints: 0, mineRun: 0, missed: new Set(), where: [] };
   offsets.forEach((o, n) => {
     const line = lineOf(o), ran = counts[n] > 0, isMine = mine.get(name)?.has(line);
     r.points++; if (ran) r.run++;
     r.lines.set(line, (r.lines.get(line) ?? true) && ran);
-    if (isMine) { r.minePoints++; if (ran) r.mineRun++; else r.missed.add(line); }
+    if (isMine) { r.minePoints++; if (ran) r.mineRun++; else { r.missed.add(line); r.where.push(`${name}:${line}:${o - starts[line - 1]}: ${source.slice(o, o + 60).split('\n')[0]}`); } }
   });
   r.lineCount = r.lines.size; r.linesRun = [...r.lines.values()].filter(Boolean).length;
   r.mineLines = [...r.lines.keys()].filter(l => mine.get(name)?.has(l)); r.mineLinesRun = r.mineLines.filter(l => r.lines.get(l)).length;
@@ -81,6 +82,7 @@ console.log(`\n${'library (lib/)'.padEnd(26)} ${col(lib.pr, lib.p)} ${col(lib.lr
 console.log(`${'compiler (compiler/, bin/)'.padEnd(26)} ${col(comp.pr, comp.p)} ${col(comp.lr, comp.l)}`);
 console.log(`${'changed on this branch'.padEnd(26)} ${col(all.mpr, all.mp)} ${col(all.mlr, all.ml)}`);
 if (process.argv.includes('--lines')) for (const r of rows) if (r.missed.size) console.log(`${r.name}: ${[...r.missed].sort((a, b) => a - b).join(' ')}`);
+if (process.argv.includes('--points')) for (const r of rows) for (const w of r.where) console.log(w);
 
 let bad = false;
 if (pct(lib.pr, lib.p) < MIN.library) { console.log(`The library's coverage, ${pct(lib.pr, lib.p).toFixed(2)} % of points, is below ${MIN.library} %`); bad = true; }

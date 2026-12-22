@@ -32,7 +32,7 @@ coverage:
 	for d in $(DEMOS); do if [ -d examples/$$d/tests ]; then \
 		echo "== examples/$$d"; $(LYNO) test examples/$$d || bad="$$bad examples/$$d"; fi; done; \
 	bisect-ppx-report summary --coverage-path $(COVERAGE); \
-	node tests/coverage.mjs $(COVERAGE) --lines || bad="$$bad coverage"; \
+	node tests/coverage.mjs $(COVERAGE) --lines --points || bad="$$bad coverage"; \
 	if [ -n "$$bad" ]; then echo "Failed:$$bad"; exit 1; fi
 
 check-demos: all
