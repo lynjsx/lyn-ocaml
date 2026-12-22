@@ -368,37 +368,121 @@ try {
 }
 
 // A stand-in for GitHub: what it answers depends on the repository's name
+const SHA_A = 'a'.repeat(40), SHA_B = 'b'.repeat(40), SHA_C = 'c'.repeat(40), SHA_D = 'd'.repeat(40), SHA_E = 'e'.repeat(40);
+const registry = {
+  components: [
+    { name: 'Card', file: 'cards/card.lyno', category: 'Cards', description: 'A card', version: '2.0.0', tags: ['UI', 'cards', 7], contributor: { name: 'Zoë', website: 'https://z.example', date: '2026-01-01' }, demo: 'cards/demo.lyno', docs: '/cards/readme.md', faq: 'cards/faq.md', image: 'cards/card.png' },
+    { file: 'pkg/badge.lyn-ui.json', website: 'javascript:alert(1)', image: '../x.png' },
+    { name: 'Evil', file: '../evil.lyno' }, { name: 'Nothing' }, { name: 'Code', file: 'a.ml' },
+    { name: 'Empty', file: 'cards/empty.lyno' },
+    { name: 'Broken', file: 'cards/broken.lyno', demo: 'cards/broken_demo.lyno' },
+  ],
+};
+const raw = {
+  'cards/card.lyno': 'let Card ~title () = <div class="card">{title}</div>\n',
+  'cards/demo.lyno': 'let CardDemo () = <Card title="Hello from the demo" />\n',
+  'cards/readme.md': '# Card\n',
+  'pkg/badge.lyn-ui.json': JSON.stringify({ schema: 'lyn-ui/v1', name: 'Pill', language: 'ocaml', source: 'let Pill ~text () = <span class="pill">{text}</span>\n' }),
+  'cards/empty.lyno': 'let x = 1\n',
+  'cards/broken.lyno': 'let Broken () = <p>{nowhere}</p>\n',
+  'cards/broken_demo.lyno': 'let BrokenDemo () = <Broken />\n',
+};
+const tree = {
+  tree: [
+    { type: 'blob', path: 'components/forms/Text-Input/component/input.lyno' }, { type: 'blob', path: 'components/forms/Text-Input/demo/demo.lyno' },
+    { type: 'blob', path: 'components/forms/Text-Input/docs/readme.md' }, { type: 'blob', path: 'components/forms/Text-Input/preview/shot.png' },
+    { type: 'blob', path: 'components/Badge/component/badge.lyn-ui.json' }, { type: 'blob', path: 'Lonely/demo/demo.lyno' },
+    { type: 'tree', path: 'components/forms' }, { type: 'blob', path: 'components/forms/Text-Input/component/second.lyno' }, { type: 'blob', path: 'README.md' },
+  ],
+};
+let tampered = false;
 const fake = http.createServer((req, res) => {
   const send = (status, body, headers = {}) => { res.writeHead(status, { 'Content-Type': 'application/json', ...headers }); res.end(body); };
-  if (req.url.includes('/limited/')) return send(403, '{"message":"API rate limit exceeded"}', { 'X-RateLimit-Remaining': '0' });
-  if (req.url.includes('/junk/')) return send(200, '<html>not json</html>');
-  if (req.url.includes('/missing/')) return send(404, '{"message":"Not Found"}');
-  if (req.url.includes('/good/') && req.url.startsWith('/api/repos/o/good/commits/')) return send(200, JSON.stringify({ sha: 'a'.repeat(40) }));
-  if (req.url.startsWith('/raw/o/good/' + 'a'.repeat(40) + '/registry.json')) return send(200, JSON.stringify({ components: [{ name: 'Card', file: 'cards/card.lyno', category: 'Cards', description: 'A card' }] }));
-  if (req.url.startsWith('/raw/o/good/' + 'a'.repeat(40) + '/cards/card.lyno')) return send(200, 'let Card ~title () = <div class="card">{title}</div>\n');
+  const u = req.url;
+  if (u.includes('/limited/')) return send(403, '{"message":"API rate limit exceeded"}', { 'X-RateLimit-Remaining': '0' });
+  if (u.includes('/junk/')) return send(200, '<html>not json</html>');
+  if (u.includes('/missing/')) return send(404, '{"message":"Not Found"}');
+  const commits = { good: SHA_A, tree: SHA_B, treejunk: SHA_C, tree500: SHA_D, tampered: SHA_E };
+  const c = u.match(/^\/api\/repos\/o\/([\w-]+)\/commits\//);
+  if (c) {
+    if (commits[c[1]]) return send(200, JSON.stringify({ sha: commits[c[1]].toUpperCase() }));
+    if (c[1] === 'emptyrepo') return send(409, '{"message":"Git Repository is empty."}');
+    if (c[1] === 'nosha') return send(200, '{"sha":"zzz"}');
+    return send(500, 'no');
+  }
+  if (u.startsWith(`/raw/o/good/${SHA_A}/registry.json`)) return send(200, JSON.stringify(registry));
+  if (u.startsWith(`/raw/o/good/${SHA_A}/`)) { const f = decodeURIComponent(u.slice(`/raw/o/good/${SHA_A}/`.length)); return raw[f] === undefined ? send(404, 'Not Found') : send(200, raw[f]); }
+  if (u.startsWith(`/api/repos/o/tree/git/trees/${SHA_B}`)) return send(200, JSON.stringify(tree));
+  if (u.startsWith(`/api/repos/o/treejunk/git/trees/`)) return send(200, '<html>');
+  if (u.startsWith(`/raw/o/tampered/${SHA_E}/registry.json`)) return send(200, JSON.stringify([{ file: 't.lyno' }]));
+  if (u.startsWith(`/raw/o/tampered/${SHA_E}/t.lyno`)) return send(200, tampered ? 'let T () = <p>changed on the way</p>\n' : 'let T () = <p>as it was</p>\n');
+  if (u.startsWith('/raw/')) return send(404, 'Not Found');
   send(500, 'no');
 });
 await new Promise(r => fake.listen(8784, '127.0.0.1', r));
 const g = await serve(dir, 8782, { env: { LYN_ENV: '', LYN_GITHUB_BASE: 'http://127.0.0.1:8784' } });
 try {
-  const remote = repo => ask(g, `/_lyn/studio/api/ui/remote?repo=${repo}&branch=main&refresh=1`, { headers: S });
+  const remote = (repo, more = '&refresh=1') => ask(g, `/_lyn/studio/api/ui/remote?repo=${repo}&branch=main${more}`, { headers: S });
   const limited = await remote('o/limited');
-  check(limited.status >= 400 && /rate limit/.test(limited.json.error), 'GitHub\'s rate limit is said as it is', limited.json);
+  same([limited.status, limited.json.error], [500, 'GitHub refuses for now (HTTP 403, its rate limit): try again in a while'], 'GitHub\'s rate limit is said as it is');
   const junk = await remote('o/junk');
-  check(junk.status >= 400 && junk.json.error, 'nonsense from GitHub is an error, not a crash', junk.json);
+  check(junk.status === 500 && /resolve o\/junk@main/.test(junk.json.error), 'nonsense from GitHub is an error, not a crash', junk.json);
   same([(await remote('o/missing')).status, (await remote('o/missing')).json.empty], [200, true], 'a repository that isn\'t there is empty');
+  same([(await remote('o/emptyrepo')).json.empty, (await remote('o/emptyrepo')).json.commit], [true, null], 'an empty repository too');
+  check(/resolve o\/nosha@main to a commit$/.test((await remote('o/nosha')).json.error), 'a commit that isn\'t a SHA');
+  check(/\(HTTP 500\)/.test((await remote('o/broken')).json.error), 'GitHub failing');
   const good = await remote('o/good');
-  same([good.status, good.json.commit, good.json.items?.map(i => i.name)], [200, 'a'.repeat(40), ['Card']], 'a registry');
-  same((await remote('o/good')).status, 200, 'and again');
-  for (const repo of ['../x', 'o', 'o/x/y', '-o/x', 'o/.x']) same((await remote(encodeURIComponent(repo))).status >= 400, true, `not a repository: ${repo}`);
-  const prev = await ask(g, '/_lyn/studio/api/ui/remote/preview?repo=o/good&branch=main&file=cards/card.lyno', { headers: S });
-  same([prev.status, prev.json.kind, prev.json.source?.includes('let Card')], [200, 'lyn', true], 'a preview');
-  for (const file of ['../x.lyno', '/etc/passwd', 'cards/card.ml', 'a//b.lyno']) check((await ask(g, `/_lyn/studio/api/ui/remote/preview?repo=o/good&branch=main&file=${encodeURIComponent(file)}`, { headers: S })).status >= 400, `no preview of ${file}`);
-  const installs = await Promise.all([1, 2].map(() => ask(g, '/_lyn/studio/api/ui/remote/install', { method: 'POST', headers: S, body: JSON.stringify({ repo: 'o/good', branch: 'main', file: 'cards/card.lyno' }) })));
+  same([good.status, good.json.commit, good.json.source, good.json.cached, good.json.items?.map(i => i.name), good.json.categories, good.json.tags, good.json.componentsDir, good.json.componentsNamespace],
+    [200, SHA_A, 'registry.json', false, ['Card', 'badge', 'Empty', 'Broken'], ['Cards', 'General'], ['cards', 'ui'], 'ui/components', 'Ui.Components'], 'a registry: what is wrong in it is left out');
+  same(good.json.items[0], { name: 'Card', version: '2.0.0', description: 'A card', category: 'Cards', author: 'Zoë', website: 'https://z.example', contributedAt: '2026-01-01', tags: ['UI', 'cards'], file: 'cards/card.lyno', demo: 'cards/demo.lyno', docs: 'cards/readme.md', faq: 'cards/faq.md', image: 'cards/card.png', imageUrl: `https://raw.githubusercontent.com/o/good/${SHA_A}/cards/card.png`, kind: 'lyn', installed: false }, 'an item, whole');
+  same([good.json.items[1].author, good.json.items[1].website, good.json.items[1].image, good.json.items[1].kind, good.json.items[1].version], ['o', null, null, 'bundle', '1.0.0'], 'and one with little in it: no address that isn\'t http, no image out of the repository');
+  same([(await remote('o/good', '')).json.cached, (await remote('o/good', '')).json.items.length], [true, 4], 'and again, from the cache');
+  const t = await remote('o/tree');
+  same([t.json.source, t.json.items.map(i => [i.name, i.category, i.kind, i.demo, i.docs, i.image, i.tags])],
+    ['github-tree', [['Text-Input', 'Forms', 'lyn', 'components/forms/Text-Input/demo/demo.lyno', 'components/forms/Text-Input/docs/readme.md', 'components/forms/Text-Input/preview/shot.png', ['forms', 'lyn', 'demo', 'docs']], ['Badge', 'Components', 'bundle', null, null, null, ['components', 'bundle']]]], 'without registry.json: the folders of the repository');
+  check(/isn't JSON/.test((await remote('o/treejunk')).json.error), 'a tree that isn\'t JSON');
+  check(/Could not query GitHub repository o\/tree500 \(HTTP 500\)/.test((await remote('o/tree500')).json.error), 'a tree GitHub fails at');
+  for (const repo of ['../x', 'o', 'o/x/y', '-o/x', 'o/.x']) same((await remote(encodeURIComponent(repo))).status, 500, `not a repository: ${repo}`);
+  same((await ask(g, '/_lyn/studio/api/ui/remote?repo=o/good&branch=' + encodeURIComponent('../main'), { headers: S })).status, 500, 'not a branch');
+
+  const preview = (file, branch = 'main') => ask(g, `/_lyn/studio/api/ui/remote/preview?repo=o/good&branch=${branch}&file=${encodeURIComponent(file)}`, { headers: S });
+  const prev = await preview('cards/card.lyno');
+  same([prev.status, prev.json.kind, prev.json.source, prev.json.commit, prev.json.url, prev.json.sha256], [200, 'lyn', raw['cards/card.lyno'], SHA_A, `https://raw.githubusercontent.com/o/good/${SHA_A}/cards/card.lyno`, crypto.createHash('sha256').update(raw['cards/card.lyno']).digest('hex')], 'a preview, at one commit');
+  same([(await preview('/cards/readme.md')).json.kind, (await preview('cards/readme.md', SHA_A)).json.commit], ['markdown', SHA_A], 'markdown; a branch that is a commit');
+  const bundlePrev = (await preview('pkg/badge.lyn-ui.json')).json;
+  same([bundlePrev.kind, bundlePrev.source, bundlePrev.bundle?.name], ['bundle', JSON.parse(raw['pkg/badge.lyn-ui.json']).source, 'Pill'], 'a bundle');
+  for (const file of ['../x.lyno', '/etc/passwd', 'cards/card.ml', 'a//b.lyno', '']) check((await preview(file)).status >= 400, `no preview of ${file || 'nothing'}`);
+  check(/Could not fetch cards\/gone.lyno from o\/good \(HTTP 404\)/.test((await preview('cards/gone.lyno')).json.error), 'a file that isn\'t there');
+  check(/has no branch or commit/.test((await ask(g, '/_lyn/studio/api/ui/remote/preview?repo=o/missing&branch=main&file=a.lyno', { headers: S })).json.error), 'a repository that isn\'t there');
+
+  const install = body => ask(g, '/_lyn/studio/api/ui/remote/install', { method: 'POST', headers: S, body: JSON.stringify({ repo: 'o/good', branch: 'main', ...body }) });
+  const installs = await Promise.all([1, 2].map(() => install({ file: 'cards/card.lyno' })));
   same(installs.map(r => r.status).sort(), [200, 500], 'installed twice at once: one time');
+  const ok = installs.find(r => r.status === 200).json;
+  same([ok.path, ok.commit, ok.namespace, fs.readFileSync(path.join(dir, 'ui/components/card.lyno'), 'utf8')], ['ui/components/card.lyno', SHA_A, 'Ui.Components', raw['cards/card.lyno']], 'into ui/components');
   const lock = JSON.parse(fs.readFileSync(path.join(dir, 'lyn-ui.lock.json'), 'utf8'));
-  check(JSON.stringify(lock).includes('a'.repeat(40)), 'with its commit in lyn-ui.lock.json', lock);
-  same((await ask(g, '/_lyn/studio/api/ui/remote/install', { method: 'POST', headers: S, body: JSON.stringify({ repo: 'o/good', branch: 'main', file: 'cards/card.lyno', commit: 'xyz' }) })).status >= 400, true, 'a commit that isn\'t one');
+  same(Object.entries(lock.components).map(([p, e]) => [p, e.repo, e.branch, e.commit, e.file, e.sourceSha256 === ok.sha256]), [['ui/components/card.lyno', 'o/good', 'main', SHA_A, 'cards/card.lyno', true]], 'with its commit in lyn-ui.lock.json');
+  same([(await install({ file: 'cards/card.lyno', commit: SHA_A, force: true })).json.commit, (await install({ file: 'cards/card.lyno', commit: 'xyz', force: true })).json.commit], [SHA_A, SHA_A], 'at a commit; what isn\'t one is the branch');
+  same([(await install({ file: 'pkg/badge.lyn-ui.json' })).json.path], ['ui/components/pill.lyno'], 'a bundle');
+  check(/defines no component/.test((await install({ file: 'cards/empty.lyno' })).json.error), 'a file without a component');
+  check(/Only .lyno or .lyn-ui.json/.test((await install({ file: 'cards/readme.md' })).json.error), 'only components');
+  same((await install({})).status, 400, 'a file is needed');
+  const tamper = body => ask(g, '/_lyn/studio/api/ui/remote/install', { method: 'POST', headers: S, body: JSON.stringify({ repo: 'o/tampered', branch: 'main', file: 't.lyno', ...body }) });
+  same((await tamper({})).status, 200, 'a component installed');
+  tampered = true;
+  const changed = await tamper({ force: true });
+  check(changed.status === 500 && /doesn't match the sha256/.test(changed.json.error), 'the same commit with other bytes is refused', changed.json);
+  same(fs.readFileSync(path.join(dir, 'ui/components/t.lyno'), 'utf8'), 'let T () = <p>as it was</p>\n', 'and nothing was written');
+
+  // the live demo, built by lyno in a folder of its own
+  const demo = (file, demoFile, headers = { 'Sec-Fetch-Site': 'same-origin' }) => ask(g, `/_lyn/studio/api/ui/remote/demo?repo=o/good&branch=main&file=${file}&demo=${demoFile}`, { headers });
+  const live = await demo('cards/card.lyno', 'cards/demo.lyno');
+  same([live.status, live.headers['x-frame-options'], live.headers['cache-control']], [200, 'SAMEORIGIN', 'no-store'], 'a live demo', live.text.slice(0, 600));
+  check(live.text.includes('Hello from the demo') && /script-src 'self' 'nonce-[\w+/=-]+'/.test(live.headers['content-security-policy']) && /frame-ancestors 'self'/.test(live.headers['content-security-policy']), 'with the component in it, and its scripts by nonce', live.headers['content-security-policy']);
+  const broken = await demo('cards/broken.lyno', 'cards/broken_demo.lyno');
+  same([broken.status, /doesn't compile/.test(broken.text) && /nowhere/.test(broken.text)], [422, true], 'a demo that doesn\'t compile says why');
+  same([(await demo('cards/card.lyno', '')).status, (await demo('cards/card.lyno', 'cards/demo.lyno', {})).status, (await demo('cards/card.lyno', 'cards/demo.lyno', { 'Sec-Fetch-Site': 'same-origin', Origin: 'http://evil.example' })).status], [400, 403, 403], 'a demo needs both files, and is for Studio\'s own frame');
+  check(/defines no component/.test((await demo('cards/empty.lyno', 'cards/demo.lyno')).text), 'a demo of nothing');
 } finally { await g.stop(); }
 // GitHub can't be reached at all
 const away = await serve(dir, 8782, { env: { LYN_ENV: '', LYN_GITHUB_BASE: 'http://127.0.0.1:1' } });

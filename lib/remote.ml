@@ -178,7 +178,8 @@ let list ~repo ~branch ~refresh : Json.t =
     if refresh then None
     else
       match Unix.stat cache with
-      | st when Unix.time () -. st.st_mtime < ttl && Unix.time () >= st.st_mtime -> (
+      (* a file from the future isn't fresh; Unix.time has no fraction, so the same second counts as now *)
+      | st when Unix.gettimeofday () -. st.st_mtime < ttl && Unix.gettimeofday () +. 1. >= st.st_mtime -> (
           match Json.parse (In_channel.with_open_bin cache In_channel.input_all) with Ok (Obj l) -> Some (Json.Obj (List.map (fun (k, v) -> if k = "cached" then (k, Json.Bool true) else (k, v)) l)) | _ -> None)
       | _ | (exception Unix.Unix_error _) -> None
   in
