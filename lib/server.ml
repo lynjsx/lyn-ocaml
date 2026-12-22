@@ -1,10 +1,5 @@
 (** The running app: what every request goes through, and the program's start. *)
 
-let local_peer (r : Http.Request.t) = String.starts_with ~prefix:"127." r.peer || r.peer = "::1"
-
-(** A proxy on this computer makes every visitor look local: what it adds gives it away *)
-let forwarded r = List.exists (fun h -> Http.Request.header r h <> None) [ "x-forwarded-for"; "x-forwarded-host"; "x-forwarded-proto"; "x-real-ip"; "forwarded"; "via" ]
-
 let host_name h = if h <> "" && h.[0] = '[' then (match String.index_opt h ']' with Some i -> String.sub h 0 (i + 1) | None -> h) else match String.index_opt h ':' with Some i -> String.sub h 0 i | None -> h
 let local_name h = List.mem h [ "localhost"; "127.0.0.1"; "[::1]" ] || String.ends_with ~suffix:".localhost" h
 

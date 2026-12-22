@@ -72,7 +72,6 @@ let studio_url () = if Studio.on () then Json.Str Studio.prefix else Json.Null
 
 (* ---- how the console is reached ---- *)
 
-let loopback (r : Http.Request.t) = Studio.loopback r && not (Studio.proxied r)
 let env_str k = match Config.get k with Some v when String.trim v <> "" -> Some (String.trim v) | _ -> None
 let env_credentials () = env_str "LYN_ADMIN_PASSWORD" <> None || env_str "LYN_ADMIN_PASSWORD_HASH" <> None
 let users_table () = Auth.has_table "users"
@@ -87,8 +86,21 @@ let guarded () = !Admin.guard <> None
 let dev_loopback () = (not (guarded ())) && (not (login_required ())) && Page.development ()
 let mode () = if dev_loopback () then "dev-loopback" else "guarded"
 
-(** The quick sign-in list is for localhost in development *)
-let quick_login (r : Http.Request.t) = Page.development () && (not (Config.production ())) && loopback r
+(** Something besides being at this computer decides who gets in: a guard, an authenticator or LYN_ADMIN_PASSWORD.
+    (A users table doesn't: in development, its accounts sign in only here.) *)
+let explicit_access () = guarded () || !Admin.authenticator <> None || env_credentials ()
+
+(** In development with nothing else deciding, the console is only for this computer: why a request isn't from it *)
+let not_local (r : Http.Request.t) =
+  if Page.development () && (not (explicit_access ())) && not (Local_visitor.is_local r) then
+    Some (error 403 ("Lyn Admin is restricted to localhost in dev mode unless LYN_ADMIN_PASSWORD, an authenticator or a guard is configured" ^ Local_visitor.reason r))
+  else None
+
+(** The quick sign-in asks for no password, so it is only for the developer at this computer: in development, when
+    nothing else decides who gets in, for a request made here to a name of this computer (a name in LYN_ADMIN_HOSTS
+    doesn't count: it may be a tunnel's) *)
+let quick_login (r : Http.Request.t) =
+  Page.development () && (not (Config.production ())) && (not (explicit_access ())) && Local_visitor.is_local r && Local_visitor.asks_for_this_computer r
 
 let is_admin_role role = List.mem (String.lowercase_ascii (String.trim role)) admin_roles
 
@@ -114,6 +126,9 @@ let idle = 12 * 3600
 let longest = 7 * 24 * 3600
 
 type session = { hash : string; who : Json.t; kind : string; mark : string }
+
+(** The mark of a quick sign-in's session *)
+let quick_mark = "quick"
 
 (** The env account's mark: changing LYN_ADMIN_* signs its sessions out. Salted and slow, as it stands for the password. *)
 let env_mark salt =
@@ -159,7 +174,11 @@ let session (r : Http.Request.t) =
       | None -> None
       | Some s ->
           let current = match s.kind with "env" -> if env_credentials () then Some (env_mark (List.hd (String.split_on_char ':' s.mark))) else Some "" | k -> account_mark k s.who in
-          let still = s.mark = "" || match current with Some c -> Crypto.constant_time_eq c s.mark | None -> true in
+          let still =
+            if s.mark = quick_mark then quick_login r (* only from this computer, and only while no password is set *)
+            else if s.mark = "" then !Admin.authenticator <> None (* an authenticator's; or a quick sign-in from before they were marked *)
+            else match current with Some c -> Crypto.constant_time_eq c s.mark | None -> true
+          in
           if not still then (ignore (Sql.run "DELETE FROM lyn_admin_sessions WHERE hash = ?" [ `Text h ]); None)
           else (
             ignore (Sql.run "UPDATE lyn_admin_sessions SET seen = ? WHERE hash = ?" [ `Int n; `Text h ]);
@@ -306,8 +325,9 @@ let api_dev_login (r : Http.Request.t) =
       match List.find_opt (fun (u : Auth.user) -> u.id = id) (dev_accounts r) with
       | None -> error 403 "Admin account not found or does not have an admin role"
       | Some u ->
-          start_session r ~kind:"app" ~mark:"" (summary u);
-          (match Auth.find u.id with Some u -> (try Auth.login u with _ -> ()) | None -> ());
+          (* the console's session only, marked: not the app's own, which would outlive the rule (a password set later
+             wouldn't end it) *)
+          start_session r ~kind:"app" ~mark:quick_mark (summary u);
           json (Obj [ ("ok", Bool true); ("user", summary u) ])
 
 let login_page (r : Http.Request.t) =
@@ -337,7 +357,7 @@ let access_error (r : Http.Request.t) ~api =
         match who () with
         | None -> Some (if api || wants_json r then error 401 "Unauthenticated" else login_page r)
         | Some u -> if has_any u then None else Some (if api then error 403 "Forbidden" else forbidden_page r "The signed-in account has no admin panel it may use.")
-      else if Page.development () then (if loopback r then None else Some (error 403 "Lyn Admin is restricted to localhost in dev mode unless sign-in or a guard is configured"))
+      else if Page.development () then not_local r
       else Some (error 403 "Forbidden")
 
 (* ---- the schema ---- *)
@@ -682,20 +702,24 @@ let handle (r : Http.Request.t) =
   let sub = String.sub r.path (String.length prefix) (String.length r.path - String.length prefix) in
   let api_call = String.starts_with ~prefix:"/api/" sub in
   secured
-    (match Studio.host_error ~env:"LYN_ADMIN_HOSTS" ~guarded:(not (dev_loopback ())) ~extra:!Admin.hosts ~what:"Lyn Admin" r with
+    (if Studio.unreadable r then error 400 Studio.unreadable_error
+    else
+    match Studio.host_error ~env:"LYN_ADMIN_HOSTS" ~guarded:(not (dev_loopback ())) ~extra:!Admin.hosts ~what:"Lyn Admin" r with
     | Some m -> error 403 m
     | None ->
-        if dev_loopback () && not (loopback r) then error 403 "Lyn Admin is restricted to localhost in dev mode unless sign-in or a guard is configured"
-        else if sub = "/login" then (if r.meth = "GET" || r.meth = "HEAD" then login_page r else not_allowed "GET, HEAD")
-        else if sub = "/api/login" || sub = "/api/logout" || sub = "/api/dev-login" then
-          match admin_call r with
-          | Some e -> e
-          | None -> (try (match sub with "/api/login" -> api_login r | "/api/dev-login" -> api_dev_login r | _ -> api_logout r) with Answer a -> a | e -> error 500 (if Page.development () then Printexc.to_string e else "Internal Server Error"))
-        else (
-          adopt r;
-          match access_error r ~api:api_call with
-          | Some e -> e
-          | None ->
-              if sub = "" || sub = "/" then (if r.meth = "GET" || r.meth = "HEAD" then html r (fill Shared_ui.admin (page_vars ())) else not_allowed "GET, HEAD")
-              else if api_call then match admin_call r with Some e -> e | None -> api (String.sub sub 5 (String.length sub - 5)) r
-              else Http.Response.text ~status:404 "Not Found"))
+        (match not_local r with
+        | Some e -> e
+        | None ->
+            if sub = "/login" then (if r.meth = "GET" || r.meth = "HEAD" then login_page r else not_allowed "GET, HEAD")
+            else if sub = "/api/login" || sub = "/api/logout" || sub = "/api/dev-login" then
+              match admin_call r with
+              | Some e -> e
+              | None -> (try (match sub with "/api/login" -> api_login r | "/api/dev-login" -> api_dev_login r | _ -> api_logout r) with Answer a -> a | e -> error 500 (if Page.development () then Printexc.to_string e else "Internal Server Error"))
+            else (
+              adopt r;
+              match access_error r ~api:api_call with
+              | Some e -> e
+              | None ->
+                  if sub = "" || sub = "/" then (if r.meth = "GET" || r.meth = "HEAD" then html r (fill Shared_ui.admin (page_vars ())) else not_allowed "GET, HEAD")
+                  else if api_call then match admin_call r with Some e -> e | None -> api (String.sub sub 5 (String.length sub - 5)) r
+                  else Http.Response.text ~status:404 "Not Found")))

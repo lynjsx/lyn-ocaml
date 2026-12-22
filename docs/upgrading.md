@@ -23,6 +23,12 @@ Nothing has to change. Studio and the Admin Console are the pages every Lyn port
 Schedules and Mail pages are gone (the tables `lyn_schedule` and `lyn_mail` are in its Database tab). The Admin Console
 asks who is there when the app has accounts, and answers 403, not 404, to somebody who may use none of its panels.
 
+Studio, the Admin Console without a password and its quick sign-in look harder at who is on [this
+computer](security.md#this-computer): a tunnel or proxy that names the visitor in any of eight headers, or another host in
+`X-Forwarded-Host`, is refused; a proxy that names only 127.0.0.1 isn't, and `Via` alone no longer counts. In development,
+an app whose only sign-in is its users table opens the console only on this computer; set `LYN_ADMIN_PASSWORD` to sign in
+from elsewhere. Quick sign-in sessions from before end once.
+
 lyn.json and the folders are the same in every port now (see [Project structure](project-structure.md)). An app
 made before keeps working and says once what is new:
 

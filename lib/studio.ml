@@ -49,6 +49,13 @@ let names_allowed env extra =
   let from_env = List.concat_map (fun v -> String.split_on_char ',' v) (List.filter_map Fun.id [ Hashtbl.find_opt Config.file env; Sys.getenv_opt env ]) in
   List.sort_uniq compare (List.filter_map (fun h -> if String.trim h = "" then None else host_name h) (extra @ from_env))
 
+(** A Host, Origin or Sec-Fetch-Site that isn't text (not UTF-8, or with a NUL), in any of its lines: refused before
+    anything reads it *)
+let unreadable (r : Http.Request.t) =
+  List.exists (fun (k, v) -> List.mem k [ "host"; "origin"; "sec-fetch-site" ] && ((not (String.is_valid_utf_8 v)) || String.contains v '\000')) r.headers
+
+let unreadable_error = "The Host, Origin and Sec-Fetch-Site headers have to be text (UTF-8, without NUL)"
+
 (** DNS rebinding: a page on another site that points its own name at 127.0.0.1 gives itself away by Host *)
 let host_error ~env ~guarded ~extra ~what (r : Http.Request.t) =
   let allowed = names_allowed env extra in
@@ -108,12 +115,6 @@ let frame (r : Http.Request.t) f =
   if fetch_site r <> Some "same-origin" then Http.Response.text ~status:403 "Lyn Studio only shows this page inside Studio itself (it needs a browser that sends Sec-Fetch-Site: same-origin)."
   else if cross_origin r then error 403 "Cross-origin requests to Lyn Studio are not allowed"
   else f ()
-
-let loopback (r : Http.Request.t) = r.peer = "::1" || String.starts_with ~prefix:"127." r.peer
-
-(** A proxy on this computer makes every visitor look local: what it adds gives it away *)
-let proxied (r : Http.Request.t) =
-  Http.Request.behind_proxy r || List.exists (fun h -> Http.Request.header r h <> None) [ "x-forwarded-for"; "x-forwarded-host"; "x-forwarded-proto"; "x-real-ip"; "forwarded"; "via" ]
 
 (* ---- the page ---- *)
 
@@ -588,6 +589,8 @@ let api action (r : Http.Request.t) =
 let on () = Config.env () = "development" || !in_production
 
 let handle (r : Http.Request.t) =
+  if unreadable r then error 400 unreadable_error
+  else
   match host_error ~env:"LYN_STUDIO_HOSTS" ~guarded:(!guard <> None) ~extra:!hosts ~what:"Lyn Studio" r with
   | Some m -> error 403 m
   | None ->
@@ -595,8 +598,8 @@ let handle (r : Http.Request.t) =
       else if cross_origin r then error 403 "Cross-origin requests to Lyn Studio are not allowed"
       else
         (* only exactly true lets in: Studio runs SQL and signs in as anyone *)
-        let who = match !guard with Some g -> (try g r with _ -> false) | None -> loopback r && not (proxied r) in
-        if not who then error 403 (if !guard <> None then "Forbidden" else "Lyn Studio is restricted to localhost unless an explicit guard is configured")
+        let who = match !guard with Some g -> (try g r with _ -> false) | None -> Local_visitor.is_local r in
+        if not who then error 403 (if !guard <> None then "Forbidden" else "Lyn Studio is restricted to localhost unless an explicit guard is configured" ^ Local_visitor.reason r)
         else
           let sub = String.sub r.path (String.length prefix) (String.length r.path - String.length prefix) in
           if sub = "" || sub = "/" then if r.meth = "GET" || r.meth = "HEAD" then page () else error 405 "Method Not Allowed" |> Http.Response.with_header "Allow" "GET, HEAD"

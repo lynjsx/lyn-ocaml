@@ -292,7 +292,9 @@ const d = await serve(dir, 8758, { env: { HOSTS: '' } });
 const dev = (url, headers) => ask(d, url, { headers: { Accept: 'text/html', ...headers } });
 same((await dev('/_lyn/studio', { Host: 'localhost:8758' })).status, 200, 'Studio is there in development');
 for (const u of ['/', '/_lyn/studio', '/_lyn/studio/api/db/rows?table=users', '/_lyn/admin', '/_lyn/hmr']) same((await dev(u, { Host: 'evil.example:8758' })).status, 403, `${u} under a name that another site made point here`);
-for (const h of ['X-Forwarded-For', 'X-Real-IP', 'Forwarded', 'Via']) same((await dev('/_lyn/studio', { Host: 'localhost', [h]: '1.2.3.4' })).status, 403, `no Studio through a proxy (${h})`);
+for (const [h, v] of [['X-Forwarded-For', '1.2.3.4'], ['X-Real-IP', '1.2.3.4'], ['CF-Connecting-IP', '1.2.3.4'], ['True-Client-IP', '1.2.3.4'], ['X-Client-IP', '1.2.3.4'], ['X-Cluster-Client-IP', '1.2.3.4'], ['Fly-Client-IP', '1.2.3.4'], ['Forwarded', 'for=1.2.3.4'], ['X-Forwarded-Host', 'evil.example']])
+  same((await dev('/_lyn/studio', { Host: 'localhost', [h]: v })).status, 403, `no Studio through a proxy (${h})`);
+same((await dev('/_lyn/studio', { Host: 'localhost', 'X-Forwarded-For': '127.0.0.1' })).status, 200, 'but through a proxy on this computer that names only it (tests/test_visitor.mjs has the rest)');
 same((await ask(d, '/_lyn/studio/api/cache/flush', { method: 'POST', headers: { Host: 'localhost', Origin: 'https://evil.example', 'X-Lyn-Studio': '1' } })).status, 403, 'nor for a form on another site');
 await d.stop();
 const lan = Object.values(os.networkInterfaces()).flat().find(i => i.family === 'IPv4' && !i.internal)?.address;
@@ -301,7 +303,8 @@ if (lan) {
   const from = (url) => new Promise(r => { const c = net.connect(8758, lan); let o = ''; c.on('connect', () => c.write(`GET ${url} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n`)); c.on('data', x => o += x); c.on('error', () => r('error')); c.on('close', () => r(o)); });
   const st = await from('/_lyn/studio');
   check(/^HTTP\/1.1 403/.test(st), 'with --host 0.0.0.0, Studio is still only for this computer', st.slice(0, 100));
-  check(/<title>Sign In/.test(await from('/_lyn/admin')), 'and admin asks who is there');
+  const adm = await from('/_lyn/admin');
+  check(/^HTTP\/1.1 403/.test(adm) && /restricted to localhost/.test(adm), 'and the console too, while only the users table signs in (LYN_ADMIN_PASSWORD signs in from elsewhere)', adm.slice(0, 300));
   await w.stop();
 } else console.log('  left out: this computer has no other address, so --host 0.0.0.0 wasn\'t tested');
 done('security');

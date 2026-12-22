@@ -142,9 +142,11 @@ module Request = struct
   let ip r =
     if not (behind_proxy r) then r.peer
     else
-      match header r "x-forwarded-for" with
-      | None -> r.peer
-      | Some l ->
+      (* every X-Forwarded-For line, in the order they came: a proxy may add its own after the visitor's *)
+      match List.filter_map (fun (k, v) -> if k = "x-forwarded-for" then Some v else None) r.headers with
+      | [] -> r.peer
+      | lines ->
+          let l = String.concat "," lines in
           let l = List.rev_map String.trim (String.split_on_char ',' l) in
           (match List.find_opt (fun a -> a <> "" && not (List.mem a (Lazy.force proxies))) l with Some a when String.length a <= 45 -> a | _ -> r.peer)
 

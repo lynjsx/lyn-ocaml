@@ -13,8 +13,8 @@ http://127.0.0.1:8080/_lyn/studio, while `lyno serve` runs. It is the same page 
 | Profiler | the last 80 requests: time, SQL and its time, the answer; passwords and cookies are masked |
 | Diagnostics | what `lyno check` says |
 
-It has no password. That is why it is only there in development, only for a browser on the same computer, and not through a
-proxy. The built program has no Studio. `lyno serve` writes what the compiler knows (pages, server functions, permissions,
+It has no password. That is why it is only there in development, and only for a browser on the same computer, not through a
+tunnel or a proxy: [This computer](security.md#this-computer). The built program has no Studio. `lyno serve` writes what the compiler knows (pages, server functions, permissions,
 the last build) into `.lyn-cache/studio.json` for it.
 
 Look at **Routes & RPC** before you put an app online: `[@public]` stands beside everything that anybody may use.

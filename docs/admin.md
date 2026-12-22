@@ -93,13 +93,15 @@ The console asks who is there when the app has accounts: `Auth.users`, a `users`
 Who is signed in to the app itself is let in too, when they may use a panel. Somebody who may use none gets 403.
 `Admin.protect (fun r -> ...)` replaces all of this with a guard of your own: only a request it says `true` to gets in.
 
-Without accounts, in development, only a browser on the same computer gets in. In production the console of an app
+Without `LYN_ADMIN_PASSWORD`, an authenticator or a guard, in development, only a browser on the same computer gets in
+([This computer](security.md#this-computer)), also to sign in with the users table. In production the console of an app
 without accounts or a guard answers 403.
 
 Signing in is limited to 10 tries a minute from one address, and 20 in five minutes for one account from addresses that
 haven't signed in to it before. The console's session (the `lyn_admin` cookie) ends after 12 hours without use, and
-when the account's password or role changes. On localhost, in development, the sign-in page lists the accounts with an
-administrator's role to sign in with one click.
+when the account's password or role changes. On localhost, in development, when nothing else decides who gets in, the sign-in page lists the
+accounts with an administrator's role to sign in with one click. That session works only from this computer, and ends when
+a password, an authenticator or a guard is set.
 
 The host name has to be `localhost`, an address, or one in `LYN_ADMIN_HOSTS` (`Admin.allow_hosts [ ... ]` in code)
 when the console has no accounts.

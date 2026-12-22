@@ -74,13 +74,6 @@ let () = Test.case "the console's calls" (fun () ->
       call [ ("X-Lyn-Admin", "1"); ("Sec-Fetch-Site", "none") ]; call [ ("X-Lyn-Admin", "1") ] ]
     [ Some 403; Some 403; Some 403; None; None ])
 
-let () = Test.case "this computer, and a proxy on it" (fun () ->
-  Test.same (List.map (fun peer -> S.loopback (req ~peer [])) [ "::1"; "127.0.0.2"; "10.0.0.1"; "::2" ]) [ true; true; false; false ];
-  Test.same
-    (List.map (fun h -> S.proxied (req [ (h, "x") ])) [ "X-Forwarded-For"; "X-Forwarded-Host"; "X-Forwarded-Proto"; "X-Real-IP"; "Forwarded"; "Via"; "X-Other" ])
-    [ true; true; true; true; true; true; false ];
-  Test.same (List.map (fun (peer, h) -> C.loopback (req ~peer h)) [ ("127.0.0.1", []); ("127.0.0.1", [ ("Via", "1.1 proxy") ]); ("10.0.0.1", []) ]) [ true; false; false ])
-
 let () = Test.case "every answer of the console is kept to itself" (fun () ->
   let a = C.secured (H.Response.text "x") in
   Test.same

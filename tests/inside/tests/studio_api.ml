@@ -16,7 +16,7 @@ let says part r = Test.contains (err r) part
 let () = Test.case "who Studio answers" (fun () ->
   Test.same (status (ask ~peer:"10.0.0.1" "/api/overview")) 403;
   Test.check "only this computer" (says "restricted to localhost" (ask ~peer:"10.0.0.1" "/api/overview"));
-  Test.same (status (ask ~headers:[ ("Host", "localhost"); ("Via", "1.1 proxy") ] "/api/overview")) 403;
+  Test.same (status (ask ~headers:[ ("Host", "localhost"); ("X-Forwarded-For", "203.0.113.9") ] "/api/overview")) 403;
   Test.check "a host name that isn't this computer's" (says "doesn't answer to the host name" (ask ~headers:[ ("Host", "evil.example") ] "/api/overview"));
   Test.check "another site" (says "other sites" (ask ~headers:[ ("Host", "localhost"); ("Sec-Fetch-Site", "cross-site") ] "/api/overview"));
   Test.check "another origin" (says "Cross-origin" (ask ~headers:[ ("Host", "localhost"); ("Origin", "http://evil.example") ] "/api/overview"));
