@@ -1,0 +1,82 @@
+(* The Access Control tab's roles, groups and permissions, from inside: names, keys, slugs that are taken, what a user
+   ends up with, and what deleting takes away *)
+
+module R = Lyn.Rbac
+
+let refused f = match f () with _ -> "" | exception Invalid_argument m -> m
+let ids l = List.map (fun j -> Json.get_int j "id") l
+let slug j = Json.get_string j "slug"
+
+let () = Test.case "permission keys, wildcards and names" (fun () ->
+  Test.same
+    (List.map (fun (g, p) -> R.covers g p) [ ("*", "a.b"); ("a.b", "a.b"); ("a.*", "a.b"); ("a.*", "a."); ("a.*", "a"); ("a.*", "ab.c"); (".*", "x"); ("a.b", "a.c"); ("a.*", "a.b.c") ])
+    [ true; true; true; false; false; false; false; false; true ];
+  Test.same (List.map R.valid_key [ "invoices.export"; "a:b-c_d*"; ""; String.make 121 'a'; String.make 120 'a'; "a b"; "é"; "a/b" ]) [ true; true; false; false; true; false; false; false ];
+  Test.same (List.map R.humanize [ "invoices.export"; "user_admin.read-only"; "x" ]) [ "Invoices Export"; "User admin Read only"; "X" ];
+  Test.same (List.map R.category_of [ "invoices.export"; "plain" ]) [ "Invoices"; "General" ];
+  Test.same (List.map R.slugify [ "Sales Team"; "a--b"; "Ünï Côde!"; "x."; "  " ]) [ "sales-team"; "a--b"; "n-c-de"; "x."; "" ])
+
+let () = Test.case "roles: names, slugs that are taken, permissions" (fun () ->
+  Test.check "a name" (Test.contains (refused (fun () -> R.save_role ~name:"  " ~description:"" [])) "needs a name");
+  Test.check "keys" (Test.contains (refused (fun () -> R.save_role ~name:"X" ~description:"" [ "ok"; "not ok" ])) "isn't a permission key");
+  let a = R.save_role ~name:" Sales Team " ~description:" d " [ "b.read"; "a.write"; "b.read" ] in
+  Test.same (slug a, Json.get_string a "name", Json.get_string a "description", Json.get_array a "permissions") ("sales-team", "Sales Team", "d", [ Json.Str "a.write"; Str "b.read" ]);
+  let b = R.save_role ~name:"Sales team" ~description:"" [] in
+  let c = R.save_role ~name:"Other" ~slug:"sales-team" ~description:"" [] in
+  let d = R.save_role ~name:"!!!" ~description:"" [] in
+  let e = R.save_role ~name:"!!!" ~slug:"  " ~description:"" [] in
+  Test.same (List.map slug [ b; c; d; e ]) [ "sales-team-2"; "sales-team-3"; "item"; "item-2" ];
+  (* renaming keeps its own slug, and can't take another's *)
+  let id = Json.get_int a "id" in
+  Test.same (slug (R.save_role ~id ~name:"Sales Team" ~description:"" [ "c.x" ])) "sales-team";
+  Test.same (slug (R.save_role ~id ~name:"Sales Team" ~slug:"item" ~description:"" [ "c.x" ])) "item-3";
+  Test.check "a role that isn't there" (Test.contains (refused (fun () -> R.save_role ~id:99999 ~name:"N" ~description:"" [])) "no such role");
+  Test.same (R.role 99999) None;
+  Test.same (List.length (R.roles ())) 5;
+  List.iter (fun j -> ignore (R.delete_role (Json.get_int j "id"))) [ b; c; d; e ];
+  Test.same (R.delete_role 99999) false;
+  Test.same (ids (R.roles ())) [ id ])
+
+let () = Test.case "groups, members, and what a user has" (fun () ->
+  let role = List.hd (R.roles ()) in
+  let rid = Json.get_int role "id" in
+  let viewer = R.save_role ~name:"viewer" ~description:"" [ "reports.*" ] in
+  Test.check "a name" (Test.contains (refused (fun () -> R.save_group ~name:"" ~description:"" [] [])) "needs a name");
+  let g = R.save_group ~name:"Night shift" ~description:"" [ rid; 99999 ] [ "u1"; ""; "u2"; "u1" ] in
+  Test.same (Json.get_array g "roleIds", Json.get_array g "memberIds", Json.get_int g "memberCount") ([ Json.Int (Int64.of_int rid) ], [ Json.Str "u1"; Str "u2" ], 2);
+  Test.same (List.map (fun j -> Json.get_string j "slug") (Json.get_array g "roles")) [ slug role ];
+  let g2 = R.save_group ~name:"Night Shift" ~description:"" [] [] in
+  Test.same (slug g2) "night-shift-2";
+  let gid = Json.get_int g "id" in
+  Test.check "a group that isn't there" (Test.contains (refused (fun () -> R.save_group ~id:99999 ~name:"N" ~description:"" [] [])) "no such user group");
+  (* what u1 has: the role their `role` names, and their groups' roles; once a request *)
+  Test.inside (fun () ->
+      Test.same (R.permissions ~id:"u1" ~role:"VIEWER") [ "c.x"; "reports.*" ];
+      Test.same (R.permissions ~id:"u1" ~role:"VIEWER") [ "c.x"; "reports.*" ];
+      Test.same (R.permissions ~id:"u3" ~role:"") []);
+  Test.same (List.map snd (R.roles_of ~id:"u2" ~role:"viewer")) [ "user role"; "group: Night shift" ];
+  Test.same (List.map slug (R.groups_of "u1")) [ "night-shift" ];
+  (* the group renamed, its members and roles replaced *)
+  let g = R.save_group ~id:gid ~name:"Day shift" ~description:"" [ Json.get_int viewer "id" ] [ "u3" ] in
+  Test.same (slug g, Json.get_array g "memberIds", Json.get_array g "effectivePermissions") ("day-shift", [ Json.Str "u3" ], [ Json.Str "reports.*" ]);
+  Test.same (R.groups_of "u1") [];
+  (* deleting a role takes it out of every group *)
+  Test.same (R.delete_role (Json.get_int viewer "id")) true;
+  Test.same (Json.get_array (Option.get (R.group gid)) "roleIds") [];
+  let first = R.delete_group gid in
+  let again = R.delete_group gid in
+  Test.same [ first; again; R.delete_group (Json.get_int g2 "id") ] [ true; false; true ];
+  Test.same (R.groups ()) [])
+
+let () = Test.case "custom permissions" (fun () ->
+  Test.check "a key" (Test.contains (refused (fun () -> R.save_permission ~key:"no good" ~label:"" ~category:"" ~description:"")) "A permission's key");
+  let p = R.save_permission ~key:" invoices.export " ~label:"" ~category:"" ~description:" d " in
+  Test.same (Json.get_string p "key", Json.get_string p "label", Json.get_string p "category", Json.get_string p "description") ("invoices.export", "Invoices Export", "Invoices", "d");
+  let p = R.save_permission ~key:"invoices.export" ~label:" Export " ~category:" Money " ~description:"" in
+  Test.same (Json.get_string p "label", Json.get_string p "category") ("Export", "Money");
+  Test.same (List.map (fun (k, l, c, _) -> (k, l, c)) (R.custom_permissions ())) [ ("invoices.export", "Export", "Money") ];
+  let role = R.save_role ~name:"exporter" ~description:"" [ "invoices.export"; "other" ] in
+  let first = R.delete_permission "invoices.export" in
+  Test.same [ first; R.delete_permission "invoices.export" ] [ true; false ];
+  Test.same (Json.get_array (Option.get (R.role (Json.get_int role "id"))) "permissions") [ Json.Str "other" ];
+  Test.same (R.custom_permissions ()) [])
