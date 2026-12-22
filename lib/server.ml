@@ -52,9 +52,14 @@ let handle (r : Http.Request.t) : Http.Response.t =
       Request.Slot.set r;
       let t = Unix.gettimeofday () in
       let route () : Json.t =
-        match List.find_opt (fun (x : Page.route) -> (x.meth = r.meth || (x.meth = "GET" && r.meth = "HEAD")) && Page.matches x (Page.segs r.path) <> None) !Page.routes with
-        | Some x -> Obj [ ("path", Str x.path); ("component", Str x.name) ]
-        | None -> Null
+        if r.path = "/_lyn/rpc" then
+          let fn = match Json.parse r.body with Ok j -> Json.get_string j "fn" | Error _ -> "" in
+          Obj [ ("kind", Str "rpc"); ("pattern", Str "/_lyn/rpc"); ("handler", Str fn); ("params", Obj []) ]
+        else
+          match List.find_map (fun (x : Page.route) -> if x.meth = r.meth || (x.meth = "GET" && r.meth = "HEAD") then Option.map (fun ps -> (x, ps)) (Page.matches x (Page.segs r.path)) else None) !Page.routes with
+          | Some (x, ps) ->
+              Obj [ ("kind", Str (match x.answer with Page.Page _ -> "page" | Endpoint _ -> "endpoint")); ("pattern", Str x.path); ("handler", Str x.name); ("params", Obj (List.map (fun (k, v) -> (k, Json.Str v)) ps)) ]
+          | None -> Null
       in
       let user () : Json.t = match Auth.current () with Some u -> Auth.user_json u | None -> Null in
       let a = Profiler.around r ~user ~route (fun () -> Middleware.wrap (fun r -> Page.guarded r (r.meth ^ " " ^ r.path) (fun () -> dispatch r)) r) in

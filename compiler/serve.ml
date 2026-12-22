@@ -114,7 +114,7 @@ let main root host port =
      let tm = Unix.localtime t1 in
      let compile : Lyn.Json.t =
        Obj
-         [ ("durationMs", Float (Float.round ((t1 -. t0) *. 100000.) /. 100.)); ("compiledFiles", Lyn.Json.int changed); ("totalFiles", Lyn.Json.int (List.length made.project.units));
+         [ ("durationMs", Float (Float.round ((t1 -. t0) *. 100000.) /. 100.)); ("compiledFiles", Lyn.Json.int (min changed (List.length made.project.units))); ("totalFiles", Lyn.Json.int (List.length made.project.units));
            ("time", Str (Printf.sprintf "%02d:%02d:%02d" tm.tm_hour tm.tm_min tm.tm_sec)); ("timestamp", Float t1) ]
      in
      try Studio_data.write ~compile "." made.project with Sys_error m -> prerr_endline ("lyno: Studio's data can't be written: " ^ m));

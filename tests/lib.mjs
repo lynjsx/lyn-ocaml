@@ -80,7 +80,8 @@ export const rpc = (s, fn, args = [], cookie = '', headers = {}) => ask(s, '/_ly
   headers: { 'Content-Type': 'application/json', 'X-Lyn-Rpc': '1', ...(cookie ? { Cookie: cookie } : {}), ...headers },
 });
 
-const CHROME = [process.env.CHROME, '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome', '/usr/bin/google-chrome', '/usr/bin/chromium', '/usr/bin/chromium-browser'].find(f => f && fs.existsSync(f));
+// CHROME=none: no browser, as on a computer without one (not in CI)
+const CHROME = process.env.CHROME === 'none' && !process.env.CI ? undefined : [process.env.CHROME, '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome', '/usr/bin/google-chrome', '/usr/bin/chromium', '/usr/bin/chromium-browser'].find(f => f && fs.existsSync(f));
 
 /** A headless Chrome, or null when there is none on this computer; in CI that is an error, so nothing is left out unseen */
 export async function chrome(port) {

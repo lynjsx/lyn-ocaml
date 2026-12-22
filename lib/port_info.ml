@@ -45,7 +45,7 @@ let admin_text () : Json.t =
           "No admin panels were found yet. Put <code>[@admin ...]</code> and a guard (<code>[@permission \"...\"]</code> or <code>[@role \"...\"]</code>) on a function in any <code>.lyno</code> file: its labelled parameters become the form's fields, and what it gives (<code>Admin.table</code>, <code>Admin.stats</code>, ...) is shown." );
       ( "emptyCode",
         Str
-          "(* ui/admin/users.lyno *)\n\
+          "(* ui/panels/users.lyno *)\n\
            [@admin group=\"Users\", view=\"table\", title=\"All users\"] [@permission \"users.see\"]\n\
            let all_users ?(search = \"\") () =\n\
           \  Admin.table [ \"name\"; \"email\" ]\n\
