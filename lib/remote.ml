@@ -286,7 +286,8 @@ let demo ~file ~demo ~repo ~branch =
       put ("ui/components/" ^ Ui_kit.file_name comp ^ ".lyno") csrc;
       let page = Printf.sprintf "%s\n\n[@route \"GET\", \"/\"]\nlet DemoPage__ () =\n  Page.title %S;\n  <%s />\n" dsrc (comp ^ " demo") demo_name in
       put "ui/pages/demo.lyno" page;
-      let env = Array.append [| "LYN_ENV=development"; "LYN_SOCKET=" |] (Array.of_list (List.filter (fun s -> not (String.starts_with ~prefix:"LYN_" s)) (Array.to_list (Unix.environment ())))) in
+      (* the app's settings are its own; LYN_LINK is how lyno itself links programs *)
+      let env = Array.append [| "LYN_ENV=development"; "LYN_SOCKET=" |] (Array.of_list (List.filter (fun s -> not (String.starts_with ~prefix:"LYN_" s) || String.starts_with ~prefix:"LYN_LINK=" s) (Array.to_list (Unix.environment ())))) in
       let built, out, err = run_quiet [| lyno; "build"; dir |] env in
       if not built then
         demo_page ~status:422 (Printf.sprintf "<!doctype html><meta charset=\"utf-8\"><title>Demo</title><h3>The demo doesn't compile</h3><pre>%s</pre>" (Html.escape (String.trim (out ^ "\n" ^ err))))

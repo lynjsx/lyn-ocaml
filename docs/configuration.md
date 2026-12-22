@@ -68,6 +68,8 @@ DATABASE=database/app.sqlite
 | `LYN_SERVICE_NAME`, `LYN_SERVICE_SECRET` | `app`; none | this app's name among [services](studio.md#services), and what their calls are signed with |
 | `LYN_GITHUB_BASE` | GitHub | for tests, in development only: an `http://127.0.0.1:...` server that stands in for GitHub in Studio's UI tab (`/api/...` for api.github.com, `/raw/...` for raw.githubusercontent.com) |
 
+`lyno` itself reads `LYN_LINK`: more arguments for `ocamlopt` when it puts a program together, before `lyn.cmxa`. `make coverage` links bisect_ppx's runtime into the apps the tests build this way.
+
 Your own settings are read in the same way:
 
 ```ocaml
