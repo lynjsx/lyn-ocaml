@@ -489,7 +489,10 @@ try {
   same([ok.path, ok.commit, ok.namespace, fs.readFileSync(path.join(dir, 'ui/components/card.lyno'), 'utf8')], ['ui/components/card.lyno', SHA_A, 'Ui.Components', raw['cards/card.lyno']], 'into ui/components');
   const lock = JSON.parse(fs.readFileSync(path.join(dir, 'lyn-ui.lock.json'), 'utf8'));
   same(Object.entries(lock.components).map(([p, e]) => [p, e.repo, e.branch, e.commit, e.file, e.sourceSha256 === ok.sha256]), [['ui/components/card.lyno', 'o/good', 'main', SHA_A, 'cards/card.lyno', true]], 'with its commit in lyn-ui.lock.json');
-  same([(await install({ file: 'cards/card.lyno', commit: SHA_A, force: true })).json.commit, (await install({ file: 'cards/card.lyno', commit: 'xyz', force: true })).json.commit], [SHA_A, SHA_A], 'at a commit; what isn\'t one is the branch');
+  same([(await install({ file: 'cards/card.lyno', commit: SHA_A, force: true })).json.commit, (await install({ file: 'cards/card.lyno', commit: SHA_A.toUpperCase(), force: true })).json.commit], [SHA_A, SHA_A], 'at a commit, in either case');
+  const notCommit = await install({ file: 'cards/card.lyno', commit: 'xyz', force: true });
+  same([notCommit.status, notCommit.json.error, (await install({ file: 'cards/card.lyno', commit: 'a'.repeat(39), force: true })).status, (await install({ file: 'cards/card.lyno', commit: ['x'], force: true })).status],
+    [422, '"commit" must be a full commit id (40 or 64 hexadecimal digits)', 422, 422], 'and another commit is refused');
   same([(await install({ file: 'pkg/badge.lyn-ui.json' })).json.path], ['ui/components/pill.lyno'], 'a bundle');
   check(/defines no component/.test((await install({ file: 'cards/empty.lyno' })).json.error), 'a file without a component');
   check(/Only .lyno or .lyn-ui.json/.test((await install({ file: 'cards/readme.md' })).json.error), 'only components');

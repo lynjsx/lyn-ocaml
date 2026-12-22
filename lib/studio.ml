@@ -562,7 +562,12 @@ let ui_remote_install r =
   if file = "" then error 400 "Component file is required"
   else
     let repo, branch = repo_branch (arg_string b) in
-    let commit = match arg_string b "commit" with c when Remote.is_sha c -> Some c | _ -> None in
+    let commit =
+      match String.lowercase_ascii (arg_string b "commit") with
+      | "" -> None
+      | c when Remote.is_sha c -> Some c
+      | _ -> stop 422 {|"commit" must be a full commit id (40 or 64 hexadecimal digits)|}
+    in
     let path, commit, sha = Remote.install ~file ~repo ~branch ?commit ~force:(arg_bool b "force") App.it.components in
     json (Obj [ ("ok", Bool true); ("path", Str (rel path)); ("namespace", Str (components_ns ())); ("commit", Str commit); ("sha256", Str sha) ])
 
