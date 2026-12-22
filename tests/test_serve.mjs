@@ -19,7 +19,8 @@ const s = await serve(dir, 8753);
 const c = await chrome(8754);
 const p = c && await c.page();
 const html = async () => (await ask(s, '/', { headers: { Accept: 'text/html' } })).text;
-const until = async (f, what) => { for (let i = 0; i < 300; i++) { if (await f()) return check(true, what); await sleep(50); } check(false, what, s.log.slice(-600)); };
+// while the program is put together again, a connection can be cut: that is a no, and it asks again
+const until = async (f, what) => { for (let i = 0; i < 300; i++) { if (await f().catch(() => false)) return check(true, what); await sleep(50); } check(false, what, s.log.slice(-600)); };
 if (p) {
   await p.go(`${s.base}/`);
   await p.js(`document.querySelector('button').click()`);
