@@ -7,6 +7,8 @@
   (flags (:standard -O2))
   (names lyn_stubs))
  (c_library_flags (-lsqlite3))
+ ;; make coverage only (dune build --instrument-with bisect_ppx): an app never has it
+ (instrumentation (backend bisect_ppx))
  (flags (:standard -w -a+8+26-32-34-69)))
 
 ;; The pages of Studio and the Admin Console: lib/ui/*, the same files in every Lyn port (lyn-php's src/Dev/ui), as

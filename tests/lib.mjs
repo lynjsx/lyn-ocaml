@@ -46,7 +46,8 @@ export async function serve(dir, port, options = {}) {
   p.stderr.on('data', d => s.log += d);
   const closed = new Promise(r => p.on('close', code => { s.ended = code; running.delete(p); r(); }));
   s.stop = async () => { if (s.ended === null) p.kill('SIGTERM'); await closed; };
-  for (let i = 0; i < 400; i++) {
+  // 20 s; under make coverage (BISECT_FILE) the program is put together more slowly
+  for (let i = 0; i < (process.env.BISECT_FILE ? 3600 : 400); i++) {
     if (s.ended !== null) throw new Error(`the server of ${dir} ended with ${s.ended}:\n${s.log}`);
     // "Listening" too: the answer could come from another server on that port
     if (s.log.includes('Listening on')) try { await ask(s, '/_lyn/health'); return s; } catch { /* not yet */ }

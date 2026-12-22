@@ -84,7 +84,7 @@ let load ?(buffers = []) root : t =
   let json =
     match read_file file with
     | s -> ( match Lyn.Json.parse s with Ok (Obj _ as j) -> j | Ok _ -> bad 1 "It has to be an object: { ... }"; Obj [] | Error e -> bad 1 ("This isn't JSON: " ^ e); Obj [])
-    | exception Sys_error _ -> bad 1 "There is no lyn.json here: run this in an app's folder, or make one with `lyno new my-app`"; Obj []
+    | exception Sys_error _ -> bad 1 "There is no lyn.json here: run this in an app's folder, or make one with `lyno new my-app`"; Lyn.Json.Obj []
   in
   let known = [ "name"; "sources"; "pages"; "components"; "public"; "cache"; "navigation"; "bootstrap"; "database"; "migrations"; "port";
       "version"; "lang"; "title"; "styles"; "scripts"; "icon"; "roles"; "login"; "head"; "host" ] in

@@ -222,7 +222,7 @@ let preview ~file ~repo ~branch : Json.t =
     Json.Obj ([ ("file", Json.Str file); ("kind", Str "bundle"); ("source", Str src); ("bundle", match bundle with Some b -> b | None -> Null) ] @ pinned)
   else Json.Obj ([ ("file", Json.Str file); ("kind", Str (if Filename.check_suffix file ".md" then "markdown" else "lyn")); ("source", Str body); ("bundle", Null) ] @ pinned)
 
-let read_lock () = match Json.parse (In_channel.with_open_bin lock_file In_channel.input_all) with Ok (Obj _ as j) -> j | _ -> Obj [ ("components", Obj []) ] | exception Sys_error _ -> Obj [ ("components", Obj []) ]
+let read_lock () = match Json.parse (In_channel.with_open_bin lock_file In_channel.input_all) with Ok (Obj _ as j) -> j | _ -> Obj [ ("components", Obj []) ] | exception Sys_error _ -> Json.Obj [ ("components", Json.Obj []) ]
 
 (** Installs a remote component into dir, at the commit given (or where the branch is now): its path, commit and
     the sha256 of the file written. A file the lock file has from the same commit must hash the same. *)
