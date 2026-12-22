@@ -47,9 +47,10 @@ jobs:
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '22'
-      - run: |
+      - timeout-minutes: 15
+        run: |
           sudo apt-get update
-          sudo apt-get install -y ocaml opam libsqlite3-dev sqlite3 build-essential
+          sudo apt-get install -y -o Acquire::Retries=3 -o Acquire::http::Timeout=60 ocaml opam libsqlite3-dev sqlite3 build-essential
           opam init --bare --disable-sandboxing --no-setup -y
           opam switch create cov ocaml-system -y
           opam install --switch=cov -y dune ocamlfind bisect_ppx
@@ -67,9 +68,10 @@ jobs:
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '22'
-      - run: |
+      - timeout-minutes: 15
+        run: |
           sudo apt-get update
-          sudo apt-get install -y ocaml opam libsqlite3-dev sqlite3 build-essential
+          sudo apt-get install -y -o Acquire::Retries=3 -o Acquire::http::Timeout=60 ocaml opam libsqlite3-dev sqlite3 build-essential
           opam init --bare --disable-sandboxing --no-setup -y
           opam switch create cov ocaml-system -y
           opam install --switch=cov -y dune ocamlfind bisect_ppx

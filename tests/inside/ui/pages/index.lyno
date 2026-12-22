@@ -1,0 +1,2 @@
+[@route "GET", "/"]
+let Index () = <p>Studio and the Admin Console, from inside</p>
