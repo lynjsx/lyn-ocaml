@@ -17,7 +17,7 @@ lyno check && lyno test
 
 Before 1.0 a version may change how something is written. This page will say what and how.
 
-## Unreleased
+## 0.2.1
 
 A security fix for `lyno serve`; built programs aren't affected. In your app there is nothing to change.
 
