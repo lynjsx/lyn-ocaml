@@ -79,11 +79,12 @@ let () = Test.case "migrations written in the code, and the queue with nothing i
   Test.same (Json.get_array (snd (post "migrations/rollback" "{}")) "rolledBack") [];
   let q = snd (api "queue") in
   Test.same (Json.get q "initialized", Json.get_int (Option.get (Json.get q "stats")) "pending") (Some (Json.Bool false), 0);
-  Test.check "retry needs an id" (says "failed job id" (post "queue/retry" {|{"id":0}|}));
-  Test.check "forget needs an id" (says "failed job id" (post "queue/forget" {|{"id":"x"}|}));
+  Test.check "retry needs an id" (says "failed job id" (post "queue/retry" "{}"));
+  Test.check "forget needs an id" (says "failed job id" (post "queue/forget" {|{"id":"","all":false}|}));
+  Test.same (status (post "queue/retry" {|{"id":[1]}|}), status (post "queue/forget" {|{"id":{"a":1}}|}), status (post "queue/retry" {|{"all":"yes"}|})) (422, 422, 400);
   Test.same (Json.get_int (snd (post "queue/work" {|{"queue":" a, ,b ","maxJobs":1000}|})) "processed") 0;
-  Test.same (Json.get_int (snd (post "queue/retry" {|{"id":12345}|})) "retried", Json.get (snd (post "queue/retry" {|{"id":12345}|})) "jobId") (0, Some Json.Null);
-  Test.same (Json.get (snd (post "queue/forget" {|{"id":12345}|})) "ok") (Some (Json.Bool false));
+  Test.same (post "queue/retry" {|{"id":12345}|}) (404, Json.Obj [ ("error", Str "No failed job has the id 12345") ]);
+  Test.same (post "queue/forget" {|{"id":"x"}|}) (404, Json.Obj [ ("error", Str "No failed job has the id x") ]);
   Test.same (Json.get_int (snd (post "queue/retry" {|{"all":true}|})) "retried", Json.get_int (snd (post "queue/forget" {|{"all":"1"}|})) "removed") (0, 0))
 
 let () = Test.case "caches, impersonation and secrets" (fun () ->
@@ -111,8 +112,9 @@ let () = Test.case "caches, impersonation and secrets" (fun () ->
   Test.same (C.find c "k") None;
   (* impersonation: who, by id or email, and refusals *)
   Test.check "an id or an email" (says "account id or email" (post "impersonation/start" "{}"));
-  Test.check "an email nobody has" (says "account id or email" (post "impersonation/start" {|{"email":"nobody@example.com"}|}));
-  Test.same (status (post "impersonation/start" {|{"id":"42"}|})) 400;
+  Test.same (post "impersonation/start" {|{"email":"Nobody@Example.com"}|}) (404, Json.Obj [ ("error", Str "No account has the email nobody@example.com") ]);
+  Test.same (post "impersonation/start" {|{"id":42}|}) (404, Json.Obj [ ("error", Str "No account has the id 42") ]);
+  Test.same (status (post "impersonation/start" {|{"id":["42"]}|}), status (post "impersonation/start" "[]")) (422, 400);
   Test.same (Json.get (snd (post "impersonation/stop" "{}")) "isImpersonating") (Some (Json.Bool false));
   Test.same (Json.get (snd (api "impersonation")) "impersonatorId") (Some Json.Null);
   (* a secret's value only by POST, and only a key that is there *)

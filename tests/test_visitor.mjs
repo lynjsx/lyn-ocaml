@@ -94,7 +94,14 @@ try {
 } finally { await s.stop(); }
 
 // ---- a password set since ends the quick session ----
-s = await serve(dir, PORT, { env: { LYN_ENV: 'development', HOSTS: 'abc.example-tunnel.dev', LYN_ADMIN_PASSWORD: 'supersecret' } });
+s = await serve(dir, PORT, { env: { LYN_ENV: 'development', HOSTS: 'abc.example-tunnel.dev', LYN_ADMIN_PASSWORD: 'supersecret', LYN_ADMIN_HOSTS: '' } });
+try {
+  // in development a password doesn't stop another site's page from reaching this machine under a name of its own
+  const refused = await raw(PORT, tunnels['X-Forwarded-For'], { path: '/_lyn/admin/api/login', method: 'POST', body: '{"email":"admin","password":"supersecret"}', host: 'abc.example-tunnel.dev' });
+  same(status(refused), 403, 'with a password, a tunnel\'s name still has to be allowed');
+  check(refused.includes("Lyn Admin does not answer to Host 'abc.example-tunnel.dev'. Add LYN_ADMIN_HOSTS=abc.example-tunnel.dev"), 'and it says how', refused);
+} finally { await s.stop(); }
+s = await serve(dir, PORT, { env: { LYN_ENV: 'development', HOSTS: 'abc.example-tunnel.dev', LYN_ADMIN_PASSWORD: 'supersecret', LYN_ADMIN_HOSTS: 'abc.example-tunnel.dev' } });
 try {
   same(status(await raw(PORT, [`Cookie: ${quickCookie}`], { path: '/_lyn/admin/api/schema' })), 401, 'a password set since ends the quick sign-in\'s session');
   check(!(await raw(PORT, [], { path: '/_lyn/admin/login' })).includes('maya@example.com'), 'and nobody is listed');

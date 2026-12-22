@@ -6,21 +6,32 @@ import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
 import { ROOT, TMP, app, ask as plainAsk, check, done, run, same, serve, sleep } from './lib.mjs';
+import { SHAPES, problems as shapeProblems } from './shapes.mjs';
 
 // with its length, as a browser sends it: node sends a DELETE's body without one, so no server would read it
-const ask = (s, url, o = {}) => plainAsk(s, url, o.body === undefined ? o : { ...o, headers: { 'Content-Length': Buffer.byteLength(o.body), ...o.headers } });
+// and every answer of 200 compared with the contract's shapes (tests/studio-api.shapes)
+const unlike = new Set(), answered = new Set();
+const ask = async (s, url, o = {}) => {
+  const r = await plainAsk(s, url, o.body === undefined ? o : { ...o, headers: { 'Content-Length': Buffer.byteLength(o.body), ...o.headers } });
+  const action = url.match(/^\/_lyn\/(?:studio|admin)\/api\/([^?]+)/)?.[1];
+  if (action && SHAPES[action] && r.status === 200 && r.json !== undefined) {
+    answered.add(action);
+    for (const p of shapeProblems(r.json, SHAPES[action], action)) unlike.add(p);
+  }
+  return r;
+};
 
 const UI = path.join(ROOT, 'lib/ui');
 const read = f => fs.readFileSync(path.join(UI, f), 'utf8');
 const sha = text => crypto.createHash('sha256').update(text).digest('hex');
 
 // ---- the shared files ----
-const SHARED = { // lyn-php's src/Dev/ui, branch shared-ui
-  'studio.html': '18136b00fac241a9c38bb8352c265a16e8da3c09d256f6bf4f479a3464d09d50',
-  'studio-graph.js': '71d0298774f8b8eef55f4b50b224fe12932a836da0423ee31b69691ea014965b',
-  'admin.html': '772b71a19cf9163d590966d125b33591aff79c19c3789fba5a34605f84ee336f',
-  'admin-login.html': '6ec58299edf61010c0d5f6d60b669fe87d29d733fedf72f6148bfcea0823a644',
-  'admin-forbidden.html': 'f3c1a9a6bf00745ce78b66305f3e0f0d41d7d054f67c0551dfe97d77e8636311',
+const SHARED = { // lyn-php's src/Dev/ui, branch shared-ui, 9dd7ae6
+  'studio.html': '3776d6deeff10f5fd40b8dc81bd443c0c27f824defcc4ae16db61a1179f2940d',
+  'studio-graph.js': '69291bbca5b3c031b65b1c10d7aaad0e07db6b8586d3515fb286b7e72dd87d3c',
+  'admin.html': 'e927c948e6e49327b034ca443c6d42137931a48a15de495912d6897e5975b58a',
+  'admin-login.html': 'f92e55dad619f09053b25af3b759faf66d543e9278ca42db04a70e4a3ea6d4d5',
+  'admin-forbidden.html': 'c0b658c5f8856905640bf945a088e5dd4a6d3075995d7f436e794ab0940e8bcc',
 };
 same(fs.readdirSync(UI).sort(), Object.keys(SHARED).sort(), 'lib/ui has the five shared files and nothing else');
 for (const [f, h] of Object.entries(SHARED)) same(sha(fs.readFileSync(path.join(UI, f))), h, `${f} is lyn-php's, byte for byte`);
@@ -232,7 +243,7 @@ try {
   const secret = o.env.find(e => e.key === 'SECRET_TOKEN'), plainEnv = o.env.find(e => e.key === 'PLAIN');
   check(secret && !JSON.stringify(o).includes('abc123-very-secret') && plainEnv?.value === 'hello', '.env: a secret is masked, the rest shown', o.env);
   same((await post('env/reveal', { key: 'SECRET_TOKEN' })).json, { key: 'SECRET_TOKEN', value: 'abc123-very-secret' }, 'env/reveal');
-  same([(await post('env/reveal', { key: 'PATH' })).status, (await post('env/reveal', {})).status, (await post('env/reveal', '{"key":')).status, (await post('env/reveal', '[1]')).status], [404, 404, 404, 404], 'only what .env set; a missing key, broken or wrong-typed JSON');
+  same([(await post('env/reveal', { key: 'PATH' })).status, (await post('env/reveal', {})).status, (await post('env/reveal', '{"key":')).status, (await post('env/reveal', '[1]')).status, (await post('env/reveal', { key: ['PATH'] })).status], [404, 404, 400, 400, 422], 'only what .env set; a missing key; a body that isn\'t an object; a key that is a list');
 
   // routes, graph, middlewares, services, diagnostics
   const routes = (await studio('routes')).json;
@@ -260,7 +271,9 @@ try {
   const q = await post('db/query', { sql: 'SELECT n FROM many' });
   same([q.json.type, q.json.rows.length, q.json.count], ['select', 200, 250], 'db/query: the first 200 rows');
   const big = await post('db/query', { sql: 'SELECT 9007199254740993 AS big, -9223372036854775807 AS least, \'</script>\' AS s' });
-  check(big.text.includes('"big":9007199254740993') && big.text.includes('"least":-9223372036854775807') && big.json.rows[0].s === '</script>', 'numbers beyond 2^53 are written whole', big.text);
+  same(big.json.rows, [{ big: '9007199254740993', least: '-9223372036854775807', s: '</script>' }], 'numbers beyond 2^53 are texts, written whole', big.text);
+  const edge = await post('db/query', { sql: 'SELECT 9007199254740991 AS a, -9007199254740991 AS b, 9007199254740992 AS c' });
+  same(edge.json.rows, [{ a: 9007199254740991, b: -9007199254740991, c: '9007199254740992' }], 'and those up to 2^53 - 1 numbers');
   for (const [sql, why] of [['DELETE FROM many', 'it changes the database'], ['SELECT 1; SELECT 2', 'it is more than one statement'], ['  ', null]]) {
     const r = await post('db/query', { sql });
     if (why) same([r.status, r.json.error], [403, `Not run, because ${why}. To run it anyway, enable "Allow write queries"`], `db/query refuses: ${why}`);
@@ -287,14 +300,17 @@ try {
   for (let i = 0; i < 100 && failed.length === 0; i++) { await post('queue/work', { queue: 'slow', maxJobs: 1000 }); failed = (await studio('queue')).json.failed; if (!failed.length) await sleep(50); }
   same([failed.length, failed[0]?.queue, /it fails/.test(failed[0]?.error_message || '')], [1, 'slow', true], 'queue/work, with maxJobs beyond 100: the job fails', failed);
   for (const k of ['id', 'queue', 'name', 'payload', 'exception_class', 'error_message']) check(failed[0] && k in failed[0], `a failed job has ${k}`);
-  same([(await post('queue/retry', {})).status, (await post('queue/retry', { id: 'abc' })).status, (await post('queue/forget', { id: -1 })).status], [400, 400, 400], 'retry and forget need an id or all');
+  same([(await post('queue/retry', {})).status, (await post('queue/forget', { all: false })).status, (await post('queue/retry', { id: 'abc' })).status, (await post('queue/forget', { id: -1 })).status, (await post('queue/retry', { id: [1] })).status],
+    [400, 400, 404, 404, 422], 'retry and forget need an id or all; an id no failed job has; an id that is a list');
+  same((await post('queue/retry', { id: String(failed[0].id) + 'x' })).status, 404, 'an id is compared as text: "7x" isn\'t 7');
   const retries = await Promise.all([post('queue/retry', { id: failed[0].id }), post('queue/retry', { id: failed[0].id })]);
-  same([retries.map(r => r.status), retries.map(r => r.json.retried).sort()], [[200, 200], [0, 1]], 'one job retried twice at once: one time');
+  same(retries.map(r => r.status).sort(), [200, 404], 'one job retried twice at once: one time');
+  same(retries.find(r => r.status === 200)?.json.jobId, failed[0].id, 'its id sent back as it came');
   same((await post('queue/retry', { all: true })).json.ok, true, 'retry all');
   await push();
   for (let i = 0; i < 100 && (await studio('queue')).json.failed.length < 2; i++) { await post('queue/work', { queue: 'slow' }); await sleep(50); }
   same((await post('queue/forget', { all: true })).json.removed >= 1, true, 'forget the failed ones');
-  same((await post('queue/forget', { id: 999999 })).json.removed, 0, 'forgetting a job that isn\'t there');
+  same((await post('queue/forget', { id: 999999 })).status, 404, 'forgetting a job that isn\'t there');
 
   // the cache
   await ask(s, '/');
@@ -320,7 +336,7 @@ try {
   const imp = (await studio('impersonation')).json;
   same([imp.currentUser, imp.isImpersonating, imp.accounts.map(a => a.name)], [null, false, ['ann', 'carl', 'vic', 'dee']], 'impersonation: the accounts');
   check(!JSON.stringify(imp).includes('pbkdf2'), 'without their passwords');
-  same([(await post('impersonation/start', {})).status, (await post('impersonation/start', { id: '9999' })).status], [400, 400], 'nobody, or somebody who isn\'t there');
+  same([(await post('impersonation/start', {})).status, (await post('impersonation/start', { id: '9999' })).status, (await post('impersonation/start', { email: 'nobody@example.com' })).status, (await post('impersonation/start', { id: { a: 1 } })).status], [400, 404, 404, 422], 'nobody, somebody who isn\'t there, an id that is an object');
   const as = await post('impersonation/start', { email: 'CARL@example.com' });
   same([as.json.ok, as.json.currentUser?.name, as.json.isImpersonating], [true, 'carl', true], 'signs in as carl, by e-mail');
   same((await ask(s, '/_lyn/rpc', { method: 'POST', body: JSON.stringify({ fn: 'Ui.Pages.Index.total', args: [2026, null, null] }), headers: { 'Content-Type': 'application/json', 'X-Lyn-Rpc': '1', Cookie: as.cookie } })).json, { ok: true, result: 2026 }, 'and is carl');
@@ -339,7 +355,7 @@ try {
   same((await post('ui/crud', { model: 'Tea Cup', fields: 'name:string' })).status >= 400, true, 'not over a page that is there');
   same([(await post('ui/crud', {})).status >= 400, (await post('ui/crud', { model: '<script>' })).status >= 400], [true, true], 'a model that isn\'t a name');
   const exp = await post('ui/export', { file: 'ui/components/badge.lyno', author: 'Zoë' });
-  same([exp.status, exp.json.bundle?.schema, exp.json.bundle?.language, exp.json.bundle?.name, exp.json.bundle?.components, exp.json.bundle?.author], [200, 'lyn-ui/v1', 'ocaml', 'Badge', ['Badge'], 'Zoë'], 'ui/export', exp.json);
+  same([exp.status, exp.json.bundle?.schema, exp.json.bundle?.name, exp.json.bundle?.components, exp.json.bundle?.author], [200, 'lyn-ui/v1', 'Badge', ['Badge'], 'Zoë'], 'ui/export', exp.json);
   for (const [file, status] of [['../lyn.json', 400], ['/etc/passwd', 400], ['.env', 404], ['accounts.ml', 404], ['ui/nope.lyno', 404], ['ui/panels/../panels/shop.lyno', 400], ['ui/components/outside.lyno', 404], [7, 404]])
     same((await post('ui/export', { file })).status, status, `ui/export refuses ${file}`);
   same((await post('ui/export', { file: 'ui/panels/shop.lyno' })).status, 500, 'and a file without a component');
@@ -562,7 +578,8 @@ try {
   same((await invoke('registered:wipe', { what: 'all' })).json.result, { message: 'wiped all' }, 'a registered panel');
   const broke = await invoke('admin_rpc:Ui.Panels.Shop.broken', {});
   same([broke.status, /hunter2/.test(broke.json.error)], [500, true], 'a panel that fails: its message in development');
-  same([(await invoke('nope', {})).status, (await admin('invoke', annCookie, { method: 'POST', body: {} })).status, (await admin('invoke', annCookie, { method: 'POST', body: '[]' })).status, (await admin('invoke', annCookie, { method: 'POST', body: { id: 5 } })).status, (await admin('invoke', annCookie)).status], [404, 400, 400, 400, 405], 'an unknown panel, no id, a body that isn\'t an object, an id that is a number, GET');
+  same([(await invoke('nope', {})).status, (await admin('invoke', annCookie, { method: 'POST', body: {} })).status, (await admin('invoke', annCookie, { method: 'POST', body: '[]' })).status, (await admin('invoke', annCookie, { method: 'POST', body: { id: 5 } })).status, (await admin('invoke', annCookie)).status, (await admin('invoke', annCookie, { method: 'POST', body: { id: ['x'] } })).status, (await invoke('admin_rpc:Ui.Panels.Shop.numbers', [1])).status],
+    [404, 400, 400, 404, 405, 422, 422], 'an unknown panel, no id, a body that isn\'t an object, an id that is a number, GET, an id that is a list, args that aren\'t an object');
   same((await admin('invoke', annCookie, { method: 'POST', body: 'x'.repeat(11 * 1024 * 1024) })).status, 413, 'a body that is too large');
 
   // the docs
@@ -601,7 +618,7 @@ try {
   same([inspect.user, inspect.groups.map(x => x.name), inspect.roles.map(x => [x.slug, x.sources]), inspect.check], [{ id: '3', name: 'vic', email: 'vic@example.com', role: 'viewer' }, ['Audit'], [['auditor', ['group: Audit']]], { key: 'reports.see', allowed: true }], 'inspect');
   check(!JSON.stringify(inspect).includes('pbkdf2'), 'without the password');
   same((await admin('rbac/inspect', annCookie)).status, 400, 'inspect needs a user');
-  same((await admin('rbac/inspect?userId=9999', annCookie)).json.roles, [], 'a user who isn\'t there');
+  same((await admin('rbac/inspect?userId=9999', annCookie)).status, 404, 'a user who isn\'t there');
   same((await admin('schema', vic)).status, 200, 'vic is let in now: the group gave him orders.see');
   // who has admin.rbac but isn't an administrator hands out only what they have
   same((await admin('rbac/roles', carl, { method: 'POST', body: { name: 'Mine', permissions: ['orders.see'] } })).status, 200, 'carl gives what he has');
@@ -658,8 +675,9 @@ try {
   same((await eAdmin('schema', { cookie: bossCookie })).json.mode, 'guarded', 'guarded mode');
   same((await eAdmin('invoke', { cookie: bossCookie, body: { id: 'admin_rpc:Ui.Panels.Ops.ping', args: {} } })).json.result, { message: 'pong' }, 'and may use every panel');
   same((await eAdmin('dev-login', { body: { id: 'env-admin' } })).status, 403, 'no quick sign-in from another address');
-  for (const [what, body] of [['nothing', ''], ['broken JSON', '{"email":'], ['a list', '[1,2]'], ['no password', '{"username":"boss"}'], ['a password that is a number', '{"username":"boss","password":12345}'], ['null', '{"username":null,"password":null}'], ['an object', '{"username":{"a":1},"password":"x"}']])
-    same((await ask(e, '/_lyn/admin/api/login', { method: 'POST', body, headers: { ...A, 'X-Forwarded-For': `10.4.0.${body.length}` } })).status, 422, `signing in with ${what}`);
+  // a body that isn't a JSON object is 400; a field missing or of the wrong type 422
+  for (const [what, body, status] of [['nothing', '', 422], ['broken JSON', '{"email":', 400], ['a list', '[1,2]', 400], ['a text', '"boss"', 400], ['no password', '{"username":"boss"}', 422], ['a password that is a number', '{"username":"boss","password":12345}', 422], ['null', '{"username":null,"password":null}', 422], ['an object', '{"username":{"a":1},"password":"x"}', 422]])
+    same((await ask(e, '/_lyn/admin/api/login', { method: 'POST', body, headers: { ...A, 'X-Forwarded-For': `10.4.0.${body.length}` } })).status, status, `signing in with ${what}`);
   // from one address: 10 tries a minute
   const tries = [];
   for (let i = 0; i < 11; i++) tries.push((await eAdmin('login', { body: { username: 'someone', password: 'wrong' + i }, from: '10.3.0.1' })).status);
@@ -736,5 +754,9 @@ const bprod = await serve(bat, 8786, { bin: path.join(bat, 'app'), args: ['--por
 try {
   same([(await ask(bprod, '/_lyn/admin')).status, (await ask(bprod, '/_lyn/admin/api/schema', { headers: A })).status], [403, 403], 'its console is shut in production');
 } finally { await bprod.stop(); }
+
+// ---- the contract's shapes ----
+same([...unlike].sort(), [], 'every answer has the names and types of docs/studio-api.md');
+same(Object.keys(SHAPES).filter(a => !answered.has(a)), [], 'and every action with a shape was answered');
 
 done('Studio, Admin and the project layout');

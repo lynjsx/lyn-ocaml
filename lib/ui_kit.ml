@@ -82,7 +82,7 @@ let export ~file ?name ?(version = "1.0.0") ?(author = "") ?description () : Jso
   let name = clean_name (match name with Some n -> n | None -> List.hd comps) in
   Obj
     [ ("schema", Str schema); ("name", Str name); ("version", Str version); ("description", Str (match description with Some d -> d | None -> Printf.sprintf "Shareable Lyn UI component (%s)" name));
-      ("author", Str author); ("license", Str "MIT"); ("tags", Arr [ Str "lyn-ui"; Str "ocaml" ]); ("language", Str "ocaml"); ("components", Arr (List.map (fun c -> Json.Str c) comps));
+      ("author", Str author); ("license", Str "MIT"); ("tags", Arr [ Str "lyn-ui"; Str "ocaml" ]); ("components", Arr (List.map (fun c -> Json.Str c) comps));
       ("source", Str source) ]
 
 (** Installs a bundle (its JSON text) into dir: the path it wrote. `lyno serve` compiles it as soon as it is there. *)

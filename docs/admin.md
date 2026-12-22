@@ -103,8 +103,18 @@ when the account's password or role changes. On localhost, in development, when 
 accounts with an administrator's role to sign in with one click. That session works only from this computer, and ends when
 a password, an authenticator or a guard is set.
 
-The host name has to be `localhost`, an address, or one in `LYN_ADMIN_HOSTS` (`Admin.allow_hosts [ ... ]` in code)
-when the console has no accounts.
+The host name (DNS rebinding: another site's page reaching this machine under a name of its own) has to be `localhost`,
+`*.localhost`, an IP address, or one in `LYN_ADMIN_HOSTS` (comma-separated; `Admin.allow_hosts [ ... ]` in code). That
+holds in development, also with `LYN_ADMIN_PASSWORD`, and on a server whose only sign-in is the users table. With a
+guard or an authenticator, or `LYN_ADMIN_PASSWORD` on a server, the name is checked only against `LYN_ADMIN_HOSTS`, if
+it lists any. A refusal is `403` and names the setting:
+
+```text
+Lyn Admin does not answer to Host 'shop.example'. Add LYN_ADMIN_HOSTS=shop.example to .env, or pass it to Admin.allow_hosts.
+```
+
+The console's calls take a JSON object: anything else (a list, a text, broken JSON) is `400`; a field of the wrong type
+(a list where a name goes, an id that isn't a positive whole number) is `422` and names the field.
 
 ## Access Control
 

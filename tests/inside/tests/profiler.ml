@@ -41,7 +41,7 @@ let () = Test.case "a request, as the profiler keeps it" (fun () ->
     P.record r answer ~route:(Json.Str "route") ~ms:1.234 ~queries ~error ~user:Json.Null;
     List.hd !P.entries
   in
-  let q sql bindings : P.query = { sql; bindings; rows = 1; ms = 0.5 } in
+  let q sql bindings : P.query = { sql; bindings; rows = 1; ms = 0.5; at = 0. } in
   let e = keep ~path:"/login?token=abc&page=2" ~queries:[ q "SELECT ? , ?" [ Text "hunter2"; Text "ann" ] ] {|{"email":"ann","password":"hunter2"}|} in
   Test.same_text (Json.get_string e "uri") ("/login?token=" ^ H.url_encode P.mask ^ "&page=2");
   Test.check "the password is masked in the body, the query and the SQL values" (not (Test.contains (Json.to_string e) "hunter2") && not (Test.contains (Json.to_string e) "abc"));

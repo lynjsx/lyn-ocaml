@@ -71,7 +71,8 @@ let () = Test.case "the schema: groups, kinds of panels, their fields" (fun () -
       Test.same (Json.get_array orders "attributes") [ Json.Str "[@admin]"; Str {|[@permission "orders.see"]|} ];
       let labels = List.map (fun id -> Json.get_string (item id) "submitLabel") [ "admin_rpc:Shop.totals"; "admin_rpc:Shop.chart"; "admin_rpc:Shop.log"; "admin_rpc:Shop.detail"; "admin_rpc:Users.invite"; "admin_rpc:Users.import"; "admin_rpc:Users.purge"; "admin_rpc:Misc.odd" ] in
       Test.same labels [ "Fetch"; "Fetch"; "Load"; "Fetch"; "Submit"; "Import CSV"; "Run Action"; "Execute" ];
-      Test.same (Json.get (item "admin_rpc:Shop.totals") "autoLoad", Json.get (item "admin_rpc:Shop.totals") "icon", Json.get (item "admin_rpc:Shop.totals") "ability") (Some (Json.Bool true), Some Json.Null, Some Json.Null);
+      Test.same (Json.get (item "admin_rpc:Shop.totals") "autoLoad", Json.get (item "admin_rpc:Shop.totals") "icon", Json.get (item "admin_rpc:Shop.totals") "ability") (Some (Json.Bool true), Some (Json.Str ""), Some Json.Null);
+      Test.same (Json.get_string (item "admin_rpc:Shop.totals") "groupSlug", Json.get_string (item "admin_rpc:Misc.odd") "groupSlug") ("shop", "misc");
       let invite = item "admin_rpc:Users.invite" in
       Test.same (Json.get_string invite "confirm", List.map (fun p -> Json.get_string p "input") (Json.get_array invite "params")) ("Invite?", [ "email"; "checkbox"; "number"; "json" ]);
       Test.same (Json.get_array (item "admin_rpc:Shop.chart") "attributes", Json.get_array (item "admin_rpc:Shop.log") "attributes", Json.get_array (item "admin_rpc:Shop.detail") "attributes")
@@ -166,13 +167,26 @@ let () = Test.case "Access Control: who may, what they may hand out" (fun () ->
       Test.same (status (api ~meth:"POST" ~body:"nope" "rbac/permissions"), status (api ~meth:"PUT" ~body:"{}" "rbac/permissions")) (400, 405);
       let role = body (api ~meth:"POST" ~body:{|{"name":"Exporters","slug":"exp","permissions":["invoices.export",3]}|} "rbac/roles") in
       let rid = Json.get_int (Option.get (Json.get role "role")) "id" in
-      let group = body (api ~meth:"POST" ~body:(Printf.sprintf {|{"name":"Team","roleIds":[%d,"x"],"memberIds":["u9",7]}|} rid) "rbac/groups") in
+      let group = body (api ~meth:"POST" ~body:(Printf.sprintf {|{"name":"Team","roleIds":[%d],"memberIds":["u9",7]}|} rid) "rbac/groups") in
       let gid = Json.get_int (Option.get (Json.get group "group")) "id" in
-      (* who has what *)
-      let i = body (api "rbac/inspect?userId=u9&check=invoices.export") in
-      Test.same (Json.get (Option.get (Json.get i "check")) "allowed", List.length (Json.get_array i "groups")) (Some (Json.Bool true), 1);
-      let i = body (api "rbac/inspect?userId=7") in
-      Test.same (Json.get_array i "roles" <> [], Json.get i "check") (true, None);
+      (* a body that isn't an object is 400; a field of the wrong type 422, naming it *)
+      let post b what = api ~meth:"POST" ~body:b ("rbac/" ^ what) in
+      Test.same (status (post "[1]" "roles"), status (post "1" "groups"), status (post "\"x\"" "permissions")) (400, 400, 400);
+      Test.same (err (post {|{"name":["x"]}|} "roles"), err (post {|{"name":"T","permissions":"a.b"}|} "roles"), err (post {|{"name":"T","permissions":[{"k":1}]}|} "roles"))
+        ("name: has to be a text", "permissions: has to be a list", "permissions: has to be a list of texts or numbers");
+      Test.same (err (post {|{"name":"T","roleIds":[1,"x"]}|} "groups"), err (post {|{"name":"T","roleIds":"1"}|} "groups"), err (post {|{"name":"T","memberIds":{}}|} "groups"))
+        ("roleIds: has to be a positive whole number", "roleIds: has to be a list of ids", "memberIds: has to be a list");
+      Test.same (err (post {|{"id":-1,"name":"T"}|} "roles"), err (post {|{"id":1.5,"name":"T"}|} "groups"), err (post {|{"key":{"a":1}}|} "permissions"))
+        ("id: has to be a positive whole number", "id: has to be a positive whole number", "key: has to be a text");
+      Test.same (status (post {|{"name":"T","roleIds":[99999999999999]}|} "groups")) 422;
+      (* who has what: a user that is there *)
+      Auth.accounts (fun () -> [ Auth.user ~id:"u9" ~name:"Una" ~role:"clerk" (); Auth.user ~id:"7" ~name:"Seven" ~role:"clerk" () ]);
+      Fun.protect ~finally:(fun () -> Auth.lister := None) (fun () ->
+          let i = body (api "rbac/inspect?userId=u9&check=invoices.export") in
+          Test.same (Json.get (Option.get (Json.get i "check")) "allowed", List.length (Json.get_array i "groups")) (Some (Json.Bool true), 1);
+          let i = body (api "rbac/inspect?userId=7") in
+          Test.same (Json.get_array i "roles" <> [], Json.get i "check") (true, None);
+          Test.same (api "rbac/inspect?userId=nobody") (404, Json.Obj [ ("ok", Bool false); ("error", Str "No user has the id nobody") ]));
       Test.same (status (api "rbac/inspect"), status (api ~meth:"POST" "rbac/inspect?userId=1")) (400, 405);
       (* someone with Access Control but not everything: only what they hold *)
       set_user (Some (Auth.user ~id:"m1" ~name:"Manager" ~role:"manager" ~permissions:[ "admin.rbac"; "invoices.*" ] ()));
@@ -182,7 +196,8 @@ let () = Test.case "Access Control: who may, what they may hand out" (fun () ->
       set_user (Some boss);
       (* deleting, by the body or by the address *)
       Test.same (status (api ~meth:"DELETE" ~body:"" (Printf.sprintf "rbac/groups?id=%d" gid)), status (api ~meth:"DELETE" "rbac/groups")) (200, 400);
-      Test.same (status (api ~meth:"DELETE" ~body:(Printf.sprintf {|{"id":"%d"}|} rid) "rbac/roles"), status (api ~meth:"DELETE" "rbac/roles?id=x")) (200, 400);
+      Test.same (status (api ~meth:"DELETE" ~body:(Printf.sprintf {|{"id":"%d"}|} rid) "rbac/roles"), status (api ~meth:"DELETE" "rbac/roles?id=x"), status (api ~meth:"DELETE" "rbac/roles?id=")) (200, 422, 400);
+      Test.same (status (api ~meth:"DELETE" ~body:"[1]" "rbac/roles"), status (api ~meth:"DELETE" ~body:{|{"id":true}|} "rbac/groups"), status (api ~meth:"DELETE" ~body:{|{"key":" "}|} "rbac/permissions")) (400, 422, 400);
       Test.same (status (api ~meth:"DELETE" "rbac/permissions?key=invoices.export"), status (api ~meth:"GET" "rbac/roles"), status (api ~meth:"GET" "rbac/groups")) (200, 405, 405);
       List.iter (fun j -> ignore (Lyn.Rbac.delete_role (Json.get_int j "id"))) (Lyn.Rbac.roles ())))
 
@@ -196,7 +211,7 @@ let () = Test.case "the quick sign-in of development, on this computer only" (fu
           Test.same (C.mode ()) "dev-loopback";
           Test.same (List.map (fun (u : Auth.user) -> u.id) (C.dev_accounts (H.Request.make "GET" "/"))) [ "b1" ];
           Test.same (status (dev ~peer:"10.0.0.1" {|{"id":"b1"}|})) 403;
-          Test.same (status (dev "{}"), status (dev "junk"), status (dev {|{"id":"c3"}|})) (422, 422, 403);
+          Test.same (status (dev "{}"), status (dev "junk"), status (dev "[1]"), status (dev {|{"id":["b1"]}|}), status (dev {|{"id":"c3"}|})) (422, 400, 400, 422, 403);
           Test.same (status (dev {|{"id":"b1"}|})) 200;
           Test.same (let s, _, _ = send "/api/dev-login" in s) 405;
           (* the page lists them; from afar the console isn't there *)
@@ -205,3 +220,16 @@ let () = Test.case "the quick sign-in of development, on this computer only" (fu
           let s, _, _ = send ~peer:"10.0.0.1" ~headers:[ ("Host", "localhost") ] "" in
           Test.same s 403;
           Test.same (status (api "schema")) 200)))
+
+let () = Test.case "groups' slugs are unique, and none takes the console's own tabs" (fun () ->
+  let old = !A.panels in
+  A.protect (fun _ -> true);
+  set_user (Some boss);
+  Fun.protect ~finally:(fun () -> A.panels := old; A.guard := None; set_user None) (fun () ->
+      A.panels := [];
+      List.iteri (fun i g -> A.add (Printf.sprintf "S.f%d" i) ~group:g ~kind:"query" ~title:"T" ~order:(10 + i) ~guards:[] ~params:[] (fun _ -> A.text ""))
+        [ "R&D"; "R D"; "Overview"; "\xE6\x97\xA5\xE6\x9C\xAC"; "\xE4\xB8\xAD\xE6\x96\x87"; "rbac"; "Docs"; "r-d" ];
+      let s = body (api "schema") in
+      let slugs = List.map (fun g -> Json.get_string g "slug") (Json.get_array s "groups") in
+      Test.same slugs [ "r-d"; "r-d-2"; "overview-2"; "general"; "general-2"; "rbac-2"; "docs-2"; "r-d-3" ];
+      Test.same (List.map (fun i -> Json.get_string i "groupSlug") (Json.get_array s "items")) slugs))

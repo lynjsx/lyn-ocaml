@@ -83,7 +83,7 @@ check(/link\.txt/.test(built.out) && !fs.existsSync(path.join(dir, 'dist/public/
 fs.symlinkSync(path.join(TMP, 'outside.txt'), path.join(dir, 'dist/public/link.txt'));
 const at = path.join(dir, 'dist'), bin = path.join(at, 'app');
 const KEY = '7b1fe0c29a5d4e8836f2bb90cc41de57a0137f6e';
-const base = { APP_KEY: KEY, HOSTS: 'shop.example', LYN_ENV: '', MAIL_COMMAND: '/bin/cat', REQUEST_SECONDS: '2', MAX_CONNECTIONS: '40' };
+const base = { APP_KEY: KEY, HOSTS: 'shop.example', LYN_ADMIN_HOSTS: 'shop.example', LYN_ENV: '', MAIL_COMMAND: '/bin/cat', REQUEST_SECONDS: '2', MAX_CONNECTIONS: '40' };
 const start = (env = {}) => serve(at, 8758, { bin, args: ['--port', '8758'], cwd: at, env: { ...base, ...env } });
 
 // ---- it doesn't start with the doors open ----

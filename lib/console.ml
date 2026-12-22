@@ -90,6 +90,11 @@ let mode () = if dev_loopback () then "dev-loopback" else "guarded"
     (A users table doesn't: in development, its accounts sign in only here.) *)
 let explicit_access () = guarded () || !Admin.authenticator <> None || env_credentials ()
 
+(** Whether Host must name this computer (or an allowed name): unless the app has an access rule of its own, or a
+    password on a server. While it is developed a password doesn't change what the check is for: another site's
+    page reaching this machine under a name of its own. *)
+let host_checked () = (not (guarded () || !Admin.authenticator <> None)) && ((not (env_credentials ())) || Page.development ())
+
 (** In development with nothing else deciding, the console is only for this computer: why a request isn't from it *)
 let not_local (r : Http.Request.t) =
   if Page.development () && (not (explicit_access ())) && not (Local_visitor.is_local r) then
@@ -232,9 +237,29 @@ let too_many secs = error ~headers:[ ("Retry-After", string_of_int secs) ] 429 (
 
 (* ---- sign-in ---- *)
 
-let body_json (r : Http.Request.t) = match Json.parse r.body with Ok (Obj _ as j) -> Some j | _ -> None
+(** The request's JSON object; [None] for an empty body. A body that isn't a JSON object is 400. *)
+let body_json (r : Http.Request.t) =
+  if String.trim r.body = "" then None
+  else match Json.parse r.body with Ok (Obj _ as j) -> Some j | _ -> raise (Answer (error 400 "Send a JSON object"))
 
-let scalar (j : Json.t) k = match Json.get j k with Some (Str s) -> String.trim s | Some (Int i) -> Int64.to_string i | Some (Float f) -> Printf.sprintf "%g" f | _ -> ""
+let wrong_type k what = raise (Answer (error 422 (Printf.sprintf "%s: has to be %s" k what)))
+
+(** A text field (a number is written as one); missing or null is "", a list, an object or a flag is 422 naming it *)
+let scalar (j : Json.t) k =
+  match Json.get j k with
+  | None | Some Null -> ""
+  | Some (Str s) -> String.trim s
+  | Some (Int i) -> Int64.to_string i
+  | Some (Float f) when Float.is_integer f && Float.abs f < 1e15 -> Printf.sprintf "%.0f" f
+  | Some (Float f) -> Printf.sprintf "%g" f
+  | Some _ -> wrong_type k "a text"
+
+(** A list of texts or numbers, each written as text; missing or null is [] *)
+let scalars (j : Json.t) k =
+  match Json.get j k with
+  | None | Some Null -> []
+  | Some (Arr l) -> List.map (function Json.Str s -> s | Int i -> Int64.to_string i | _ -> wrong_type k "a list of texts or numbers") l
+  | Some _ -> wrong_type k "a list"
 
 let api_login (r : Http.Request.t) =
   if r.meth <> "POST" then not_allowed "POST"
@@ -245,7 +270,7 @@ let api_login (r : Http.Request.t) =
     | Ok () -> (
         let body = Option.value ~default:(Obj []) (body_json r) in
         let identity = match scalar body "email" with "" -> scalar body "username" | e -> e in
-        let password = match Json.get body "password" with Some (Str s) -> s | _ -> "" in
+        let password = match Json.get body "password" with Some (Str s) -> s | None | Some Null -> "" | Some _ -> wrong_type "password" "a text" in
         if identity = "" || password = "" then error 422 "Email/username and password are required."
         else
           let account = Crypto.sha256_hex (String.lowercase_ascii identity) in
@@ -399,7 +424,7 @@ let attributes (p : Admin.panel) =
   (if p.discovery = "attribute" then [ "[@admin]" ] else [])
   @ List.filter_map (function Guard.Auth -> Some "[@auth]" | Permission x -> Some (Printf.sprintf "[@permission %S]" x) | Role x -> Some (Printf.sprintf "[@role %S]" x) | Rate (n, s) -> Some (Printf.sprintf "[@rate_limit %d, %d]" n s) | Public -> Some "[@public]") p.guards
 
-let item_json (p : Admin.panel) : Json.t =
+let item_json ?(slugs = []) (p : Admin.panel) : Json.t =
   let params =
     List.map
       (fun (x : Admin.param) ->
@@ -415,8 +440,8 @@ let item_json (p : Admin.panel) : Json.t =
   let auto = (match p.view with "table" | "stats" | "chart" | "log" | "detail" -> true | _ -> false) && not required in
   let ability = List.find_map (function Guard.Permission x -> Some x | _ -> None) p.guards in
   Obj
-    [ ("id", Str p.id); ("kind", Str "admin_rpc"); ("group", Str p.group); ("groupSlug", Str (slugify p.group)); ("groupOrder", Null); ("type", Str p.view); ("title", Str p.title);
-      ("description", Str p.description); ("icon", if p.icon = "" then Null else Str p.icon); ("order", Json.int p.order); ("ability", match ability with Some a -> Str a | None -> Null);
+    [ ("id", Str p.id); ("kind", Str "admin_rpc"); ("group", Str p.group); ("groupSlug", Str (match List.assoc_opt (String.lowercase_ascii p.group) slugs with Some g -> g | None -> slugify p.group)); ("groupOrder", Null); ("type", Str p.view); ("title", Str p.title);
+      ("description", Str p.description); ("icon", Str p.icon); ("order", Json.int p.order); ("ability", match ability with Some a -> Str a | None -> Null);
       ("method", Str "POST"); ("path", Null); ("fn", Str p.fn); ("placeholders", Arr []); ("hasUpload", Bool false); ("params", Arr params);
       ("columns", Arr (List.map (fun c -> Json.Str c) p.columns)); ("attributes", Arr (List.map (fun a -> Json.Str a) (attributes p))); ("source", Str p.source);
       ("confirm", if p.confirm = "" then Null else Str p.confirm); ("danger", Bool false); ("autoLoad", Bool auto);
@@ -445,12 +470,23 @@ let groups_json (items : Admin.panel list) =
         let order = match info with Some { gorder = Some o; _ } -> o | _ -> order in
         let counted = List.fold_left (fun acc t -> match List.assoc_opt t acc with Some n -> (t, n + 1) :: List.remove_assoc t acc | None -> acc @ [ (t, 1) ]) [] (List.rev types) in
         ( (order, String.lowercase_ascii name),
-          Json.Obj
-            [ ("name", Str name); ("slug", Str (slugify name)); ("icon", Str (match info with Some i -> i.gicon | None -> "")); ("order", Json.int order);
-              ("description", Str (match info with Some i -> i.gdescription | None -> "")); ("count", Json.int count); ("types", Obj (List.map (fun (t, n) -> (t, Json.int n)) counted)) ] ))
+          (key, name, fun slug ->
+            Json.Obj
+              [ ("name", Str name); ("slug", Str slug); ("icon", Str (match info with Some i -> i.gicon | None -> "")); ("order", Json.int order);
+                ("description", Str (match info with Some i -> i.gdescription | None -> "")); ("count", Json.int count); ("types", Obj (List.map (fun (t, n) -> (t, Json.int n)) counted)) ]) ))
       !seen
   in
-  List.map snd (List.sort (fun (a, _) (b, _) -> compare a b) l)
+  (* two groups never share a tab, and none takes the place of the console's own: "R&D" and "R D", or two names
+     without a Latin letter, come to the same slug *)
+  let taken = ref [ "overview"; "rbac"; "docs" ] in
+  List.map
+    (fun (_, (key, name, group)) ->
+      let base = slugify name in
+      let rec free n = let s = if n = 1 then base else Printf.sprintf "%s-%d" base n in if List.mem s !taken then free (n + 1) else s in
+      let slug = free 1 in
+      taken := slug :: !taken;
+      (key, slug, group slug))
+    (List.sort (fun (a, _) (b, _) -> compare a b) l)
 
 (* ---- permissions: what the app names, where ---- *)
 
@@ -485,7 +521,7 @@ let permissions_catalog () : Json.t list =
       let label, category, description = match c with Some (_, l, c, d) -> ((if l = "" then Rbac.humanize k else l), (if c = "" then Rbac.category_of k else c), d) | None -> (Rbac.humanize k, Rbac.category_of k, "") in
       let sources = List.assoc k !found @ match c with Some _ -> [ Json.Obj [ ("kind", Str "custom") ] ] | None -> [] in
       Json.Obj
-        [ ("key", Str k); ("label", Str label); ("category", Str category); ("description", Str description); ("isCustom", Bool (c <> None)); ("custom", Bool (c <> None)); ("sources", Arr sources) ])
+        [ ("key", Str k); ("label", Str label); ("category", Str category); ("description", Str description); ("isCustom", Bool (c <> None)); ("sources", Arr sources) ])
     keys
 
 let db_available () = try Sql.path () <> "" with _ -> false
@@ -494,7 +530,8 @@ let schema (r : Http.Request.t) =
   ignore r;
   let items = visible () in
   let by_type = List.fold_left (fun acc (p : Admin.panel) -> match List.assoc_opt p.view acc with Some n -> (p.view, n + 1) :: List.remove_assoc p.view acc | None -> acc @ [ (p.view, 1) ]) [] items in
-  let groups = groups_json items in
+  let found = groups_json items in
+  let groups = List.map (fun (_, _, g) -> g) found and slugs = List.map (fun (k, s, _) -> (k, s)) found in
   let user = match who () with Some u -> summary u | None -> Null in
   let count_roles = try List.length (Rbac.roles ()) with _ -> 0 and count_groups = try List.length (Rbac.groups ()) with _ -> 0 in
   json
@@ -508,7 +545,7 @@ let schema (r : Http.Request.t) =
            Obj
              [ ("total", Json.int (List.length items)); ("groups", Json.int (List.length groups)); ("endpoints", Json.int 0); ("rpcs", Json.int 0); ("adminRpcs", Json.int (List.length items));
                ("byType", Obj (List.map (fun (t, n) -> (t, Json.int n)) by_type)) ] );
-         ("groups", Arr groups); ("items", Arr (List.map item_json items)) ])
+         ("groups", Arr groups); ("items", Arr (List.map (item_json ~slugs) items)) ])
 
 (* ---- running a panel ---- *)
 
@@ -527,7 +564,7 @@ let invoke (r : Http.Request.t) =
     match body_json r with
     | None -> error 400 "Specify an admin item id"
     | Some body -> (
-        let id = match Json.get body "id" with Some (Str s) -> String.trim s | _ -> "" in
+        let id = scalar body "id" in
         if id = "" then error 400 "Specify an admin item id"
         else
           match List.find_opt (fun (p : Admin.panel) -> p.id = id) !Admin.panels with
@@ -535,7 +572,7 @@ let invoke (r : Http.Request.t) =
           | Some p -> (
               if (who () <> None || guarded ()) && not (Admin.passes p) then error 403 "Forbidden"
               else
-                let args = match Json.get body "args" with Some (Obj l) -> l | _ -> [] in
+                let args = match Json.get body "args" with Some (Obj l) -> l | None | Some Null -> [] | Some _ -> wrong_type "args" "an object" in
                 let query = List.filter_map (fun (k, v) -> if List.exists (fun (x : Admin.param) -> x.pname = k) p.params || p.discovery = "registered" then Option.map (fun s -> (k, s)) (arg_text v) else None) args in
                 let query = List.filter (fun (_, v) -> v <> "") query in
                 let t0 = Unix.gettimeofday () in
@@ -574,8 +611,27 @@ let grantable perms =
     List.iter (fun p -> if p <> "" && not (List.exists (fun g -> Auth.covers g p) held) then raise (Answer (error 403 (Printf.sprintf "This needs the '%s' permission, which your account doesn't have." p)))) perms
 
 let strs (j : Json.t) k = List.filter_map (function Json.Str s -> Some s | Int i -> Some (Int64.to_string i) | _ -> None) (Json.get_array j k)
-let ints (j : Json.t) k = List.filter_map (function Json.Int i -> Some (Int64.to_int i) | Str s -> int_of_string_opt s | _ -> None) (Json.get_array j k)
-let id_of (j : Json.t) = match Json.get j "id" with Some (Int i) when i > 0L -> Some (Int64.to_int i) | Some (Str s) -> (match int_of_string_opt s with Some i when i > 0 -> Some i | _ -> None) | _ -> None
+
+(** A positive whole number, or one written as text *)
+let positive k = function
+  | Json.Int i when i > 0L && i < 1_000_000_000_000L -> Int64.to_int i
+  | Str s when String.length s < 13 && s <> "" && String.for_all (fun c -> c >= '0' && c <= '9') s && int_of_string s > 0 -> int_of_string s
+  | _ -> wrong_type k "a positive whole number"
+
+let ints (j : Json.t) k =
+  match Json.get j k with
+  | None | Some Null -> []
+  | Some (Arr l) -> List.map (positive k) l
+  | Some _ -> wrong_type k "a list of ids"
+
+(** The body's id: missing, null or "" is [None] *)
+let id_of (j : Json.t) = match Json.get j "id" with None | Some Null | Some (Str "") -> None | Some v -> Some (positive "id" v)
+
+(** A DELETE's id: the body's, or the query's when there is no body *)
+let delete_id (r : Http.Request.t) =
+  match body_json r with
+  | Some b -> id_of b
+  | None -> ( match List.assoc_opt "id" r.query with None | Some "" -> None | Some s -> Some (positive "id" (Str s)))
 let role_perms id = match Rbac.role id with Some j -> strs j "permissions" | None -> []
 let group_perms id = match Rbac.group id with Some j -> strs j "effectivePermissions" | None -> []
 
@@ -598,14 +654,17 @@ let rbac_permissions (r : Http.Request.t) =
   match r.meth with
   | "POST" ->
       let b = need_body r in
-      grantable [ Json.get_string b "key" ];
+      let key = scalar b "key" in
+      grantable [ key ];
       Rbac.ensure ();
-      let p = Rbac.save_permission ~key:(Json.get_string b "key") ~label:(Json.get_string b "label") ~category:(Json.get_string b "category") ~description:(Json.get_string b "description") in
+      let p = Rbac.save_permission ~key ~label:(scalar b "label") ~category:(scalar b "category") ~description:(scalar b "description") in
       json (Obj [ ("ok", Bool true); ("permission", p) ])
   | "DELETE" ->
-      let key = match body_json r with Some b -> Json.get_string b "key" | None -> Option.value ~default:"" (List.assoc_opt "key" r.query) in
-      grantable [ key ];
-      json (Obj [ ("ok", Bool true); ("deleted", Bool (Rbac.delete_permission key)) ])
+      let key = match body_json r with Some b -> scalar b "key" | None -> String.trim (Option.value ~default:"" (List.assoc_opt "key" r.query)) in
+      if key = "" then error 400 "Permission key is required"
+      else (
+        grantable [ key ];
+        json (Obj [ ("ok", Bool true); ("deleted", Bool (Rbac.delete_permission key)) ]))
   | _ -> not_allowed "POST, DELETE"
 
 let rbac_roles (r : Http.Request.t) =
@@ -613,13 +672,13 @@ let rbac_roles (r : Http.Request.t) =
   | "POST" ->
       let b = need_body r in
       let id = id_of b in
-      let perms = strs b "permissions" in
+      let perms = scalars b "permissions" in
       grantable (perms @ match id with Some i -> role_perms i | None -> []);
       Rbac.ensure ();
-      let slug = match Json.get b "slug" with Some (Str s) -> Some s | _ -> None in
-      json (Obj [ ("ok", Bool true); ("role", Rbac.save_role ?id ~name:(Json.get_string b "name") ?slug ~description:(Json.get_string b "description") perms) ])
+      let slug = match scalar b "slug" with "" -> None | s -> Some s in
+      json (Obj [ ("ok", Bool true); ("role", Rbac.save_role ?id ~name:(scalar b "name") ?slug ~description:(scalar b "description") perms) ])
   | "DELETE" -> (
-      let id = match body_json r with Some b -> id_of b | None -> Option.bind (List.assoc_opt "id" r.query) int_of_string_opt in
+      let id = delete_id r in
       match id with
       | None -> error 400 "Role id is required"
       | Some i -> grantable (role_perms i); json (Obj [ ("ok", Bool true); ("deleted", Bool (Rbac.delete_role i)) ]))
@@ -633,10 +692,10 @@ let rbac_groups (r : Http.Request.t) =
       let role_ids = ints b "roleIds" in
       grantable (List.concat_map role_perms role_ids @ match id with Some i -> group_perms i | None -> []);
       Rbac.ensure ();
-      let slug = match Json.get b "slug" with Some (Str s) -> Some s | _ -> None in
-      json (Obj [ ("ok", Bool true); ("group", Rbac.save_group ?id ~name:(Json.get_string b "name") ?slug ~description:(Json.get_string b "description") role_ids (strs b "memberIds")) ])
+      let slug = match scalar b "slug" with "" -> None | s -> Some s in
+      json (Obj [ ("ok", Bool true); ("group", Rbac.save_group ?id ~name:(scalar b "name") ?slug ~description:(scalar b "description") role_ids (scalars b "memberIds")) ])
   | "DELETE" -> (
-      let id = match body_json r with Some b -> id_of b | None -> Option.bind (List.assoc_opt "id" r.query) int_of_string_opt in
+      let id = delete_id r in
       match id with
       | None -> error 400 "User group id is required"
       | Some i -> grantable (group_perms i); json (Obj [ ("ok", Bool true); ("deleted", Bool (Rbac.delete_group i)) ]))
@@ -651,7 +710,7 @@ let rbac_inspect (r : Http.Request.t) =
       let u =
         match Auth.find uid with
         | Some u -> u
-        | None -> ( match List.find_opt (fun (u : Auth.user) -> u.id = uid) (try Auth.all_accounts 100_000 with _ -> []) with Some u -> u | None -> Auth.user ~id:uid ~name:"" ~role:"" ())
+        | None -> ( match List.find_opt (fun (u : Auth.user) -> u.id = uid) (try Auth.all_accounts 100_000 with _ -> []) with Some u -> u | None -> raise (Answer (error 404 ("No user has the id " ^ uid))))
       in
       let sources = try Rbac.roles_of ~id:u.id ~role:u.role with _ -> [] in
       let ids = List.sort_uniq compare (List.map fst sources) in
@@ -669,8 +728,7 @@ let rbac_inspect (r : Http.Request.t) =
       let check = String.trim (Option.value ~default:"" (List.assoc_opt "check" r.query)) in
       json
         (Obj
-           ([ ("ok", Json.Bool true); ("user", summary u); ("groups", Json.Arr (try Rbac.groups_of u.id with _ -> [])); ("roles", Json.Arr roles); ("permissions", Json.Arr (List.map (fun p -> Json.Str p) perms));
-              ("effectivePermissions", Arr (List.map (fun p -> Json.Str p) perms)) ]
+           ([ ("ok", Json.Bool true); ("user", summary u); ("groups", Json.Arr (try Rbac.groups_of u.id with _ -> [])); ("roles", Json.Arr roles); ("permissions", Json.Arr (List.map (fun p -> Json.Str p) perms)) ]
            @ if check = "" then [] else [ ("check", Obj [ ("key", Str check); ("allowed", Bool (Auth.may u check)) ]) ]))
 
 let api action (r : Http.Request.t) =
@@ -704,8 +762,8 @@ let handle (r : Http.Request.t) =
   secured
     (if Studio.unreadable r then error 400 Studio.unreadable_error
     else
-    match Studio.host_error ~env:"LYN_ADMIN_HOSTS" ~guarded:(not (dev_loopback ())) ~extra:!Admin.hosts ~what:"Lyn Admin" r with
-    | Some m -> error 403 m
+    match Studio.refused_host ~env:"LYN_ADMIN_HOSTS" ~guarded:(not (host_checked ())) ~extra:!Admin.hosts r with
+    | Some shown -> error 403 (Printf.sprintf "Lyn Admin does not answer to Host '%s'. Add LYN_ADMIN_HOSTS=%s to .env, or pass it to Admin.allow_hosts." shown shown)
     | None ->
         (match not_local r with
         | Some e -> e

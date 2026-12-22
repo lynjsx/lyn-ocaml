@@ -44,18 +44,43 @@ let () = Test.case ".env values that are secrets, masked by character" (fun () -
     [ "••••••••"; "••••••••"; "ab••••••••gh"; "abcd••••••••mnop"; "éé••••••••éé"; "€€••••••••€€"; "😀😀••••••••😀😀"; "ab••••••••g\xF0" ])
 
 let () = Test.case "the arguments of Studio's calls" (fun () ->
-  let j = Json.Obj [ ("s", Str " x "); ("i", Int 7L); ("f", Float 2.9); ("t", Bool true); ("one", Str "1"); ("yes", Str "true"); ("n", Str " 12 "); ("bad", Str "x"); ("zero", Int 0L); ("null", Null) ] in
-  Test.same (List.map (S.arg_string j) [ "s"; "i"; "f"; "missing"; "null" ]) [ "x"; "7"; ""; ""; "" ];
-  Test.same (List.map (S.arg_bool j) [ "t"; "i"; "zero"; "one"; "yes"; "s"; "missing" ]) [ true; true; false; true; true; false; false ];
-  Test.same (List.map (S.arg_int j) [ "i"; "f"; "n"; "bad"; "t"; "missing" ]) [ Some 7; Some 2; Some 12; None; None; None ];
-  Test.same (List.map (C.scalar j) [ "s"; "i"; "f"; "t"; "missing" ]) [ "x"; "7"; "2.9"; ""; "" ];
+  let j =
+    Json.Obj
+      [ ("s", Str " x "); ("i", Int 7L); ("f", Float 2.9); ("g", Float 3.); ("t", Bool true); ("one", Str "1"); ("yes", Str "true"); ("n", Str " 12 "); ("bad", Str "x");
+        ("zero", Int 0L); ("null", Null); ("l", Arr [ Str "a" ]); ("o", Obj []); ("big", Str "12345678901"); ("neg", Str "-3") ]
+  in
+  (* Studio's: a refusal is its answer, with the field named *)
+  let studio f = match f () with _ -> "" | exception S.Answer a -> Printf.sprintf "%d %s" a.status (Json.get_string (Result.get_ok (Json.parse a.body)) "error") in
+  Test.same (List.map (S.arg_string j) [ "s"; "i"; "f"; "missing"; "null" ]) [ "x"; "7"; "2.9"; ""; "" ];
+  Test.same (List.map (fun k -> studio (fun () -> S.arg_string j k)) [ "l"; "o"; "t" ]) [ "422 l: has to be a text"; "422 o: has to be a text"; "422 t: has to be a text" ];
+  Test.same (List.map (S.arg_bool j) [ "t"; "i"; "zero"; "one"; "yes"; "s"; "missing"; "null"; "f" ]) [ true; false; false; false; false; false; false; false; false ];
+  Test.same (S.arg_bool (Json.Obj [ ("x", Int 1L) ]) "x", studio (fun () -> S.arg_bool j "l"), studio (fun () -> S.arg_bool j "o")) (true, "422 l: has to be true or false", "422 o: has to be true or false");
+  Test.same (List.map (S.arg_int j) [ "i"; "g"; "n"; "missing"; "null"; "zero" ]) [ Some 7; Some 3; Some 12; None; None; Some 0 ];
+  Test.same (List.map (fun k -> studio (fun () -> S.arg_int j k)) [ "f"; "bad"; "t"; "big"; "neg"; "l" ])
+    (List.map (fun k -> "422 " ^ k ^ ": has to be a whole number") [ "f"; "bad"; "t"; "big"; "neg"; "l" ]);
+  (* the console's *)
+  let console f = match f () with _ -> "" | exception C.Answer a -> Printf.sprintf "%d %s" a.status (Json.get_string (Result.get_ok (Json.parse a.body)) "error") in
+  Test.same (List.map (C.scalar j) [ "s"; "i"; "f"; "g"; "missing"; "null" ]) [ "x"; "7"; "2.9"; "3"; ""; "" ];
+  Test.same (List.map (fun k -> console (fun () -> C.scalar j k)) [ "t"; "l"; "o" ]) [ "422 t: has to be a text"; "422 l: has to be a text"; "422 o: has to be a text" ];
   Test.same (List.map C.arg_text [ Json.Str "a"; Int 3L; Float 0.1; Bool true; Bool false; Null; Arr [] ]) [ Some "a"; Some "3"; Some "0.10000000000000001"; Some "true"; Some "false"; None; Some "[]" ];
-  Test.same (List.map (fun j -> C.id_of j) [ Json.Obj [ ("id", Int 3L) ]; Obj [ ("id", Int 0L) ]; Obj [ ("id", Str "4") ]; Obj [ ("id", Str "x") ]; Obj [ ("id", Str "-1") ]; Obj [] ]) [ Some 3; None; Some 4; None; None; None ];
+  Test.same (List.map (fun j -> C.id_of j) [ Json.Obj [ ("id", Int 3L) ]; Obj [ ("id", Str "4") ]; Obj []; Obj [ ("id", Null) ]; Obj [ ("id", Str "") ] ]) [ Some 3; Some 4; None; None; None ];
+  Test.same
+    (List.map (fun v -> console (fun () -> C.id_of (Json.Obj [ ("id", v) ]))) [ Json.Int 0L; Str "x"; Str "-1"; Float 1.5; Bool true; Str "9999999999999"; Int 1_000_000_000_000L ])
+    (List.init 7 (fun _ -> "422 id: has to be a positive whole number"));
   let l = Json.Obj [ ("a", Arr [ Str "x"; Int 2L; Null; Float 1.5 ]) ] in
-  Test.same (C.strs l "a", C.ints l "a", C.ints (Json.Obj [ ("a", Arr [ Str "3"; Str "x" ]) ]) "a") ([ "x"; "2" ], [ 2 ], [ 3 ]);
+  Test.same (C.strs l "a", C.ints (Json.Obj [ ("a", Arr [ Int 2L; Str "3" ]) ]) "a", C.ints (Json.Obj []) "a", C.scalars (Json.Obj [ ("a", Arr [ Str "x"; Int 2L ]) ]) "a") ([ "x"; "2" ], [ 2; 3 ], [], [ "x"; "2" ]);
+  Test.same (console (fun () -> C.ints l "a"), console (fun () -> C.scalars l "a"), console (fun () -> C.scalars (Json.Obj [ ("a", Str "x") ]) "a"))
+    ("422 a: has to be a positive whole number", "422 a: has to be a list of texts or numbers", "422 a: has to be a list");
   Test.same (List.map S.value [ Lyn.Sqlite.Null; Int 1L; Float 0.5; Text "t"; Blob "\000\001\002" ]) [ Json.Null; Int 1L; Float 0.5; Str "t"; Str "<3 bytes>" ];
+  (* numbers JavaScript can't hold exactly are sent as text *)
+  Test.same (List.map S.value [ Lyn.Sqlite.Int 9007199254740991L; Int 9007199254740992L; Int (-9007199254740993L); Int Int64.max_int ])
+    [ Json.Int 9007199254740991L; Str "9007199254740992"; Str "-9007199254740993"; Str "9223372036854775807" ];
   Test.same_text (S.quote_ident {|a"b|}) {|"a""b"|};
-  Test.same (S.body_json (Lyn.Http.Request.make ~body:"[1]" "POST" "/")) (Json.Obj []);
+  let req b = Lyn.Http.Request.make ~body:b "POST" "/" in
+  Test.same (S.body_json (req ""), S.body_json (req " \n"), S.body_json (req {|{"a":1}|})) (Json.Obj [], Json.Obj [], Json.Obj [ ("a", Int 1L) ]);
+  Test.same (List.map (fun b -> studio (fun () -> S.body_json (req b))) [ "[1]"; "1"; "null"; "\"x\""; "{nope"; "\xff" ]) (List.init 6 (fun _ -> "400 Send a JSON object"));
+  Test.same (C.body_json (req ""), C.body_json (req {|{}|})) (None, Some (Json.Obj []));
+  Test.same (List.map (fun b -> console (fun () -> C.body_json (req b))) [ "[1]"; "true"; "{" ]) (List.init 3 (fun _ -> "400 Send a JSON object"));
   Test.same (S.query (Lyn.Http.Request.make "GET" "/?q=%20a%20&e=") "q", S.query (Lyn.Http.Request.make "GET" "/") "q") ("a", ""))
 
 let () = Test.case "what lyno serve wrote, when it isn't there or isn't right" (fun () ->

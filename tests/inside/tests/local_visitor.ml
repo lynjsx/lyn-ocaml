@@ -213,17 +213,49 @@ let () = Test.case "the quick sign-in is off when something else decides" (fun (
                   Test.check (name ^ ", not listed: " ^ case) (not (listed headers));
                   Test.same ((quick headers).status, name ^ ": " ^ case) (403, name ^ ": " ^ case))
                 (local @ tunnels);
-              (* the password itself still works, through a tunnel too *)
-              let a = console ~meth:"POST" ~body:{|{"email":"admin","password":"supersecret"}|} ~peer:"127.0.0.1" (List.assoc "its own name" tunnels) "/api/login" in
-              Test.same (a.status, name) (200, name);
-              Test.same (schema ~cookie:(cookie ()) (List.assoc "its own name" tunnels)) 200))
+              (* the password itself still works, through a tunnel too, once its name is allowed: in development a
+                 password doesn't stop another site's page from reaching this machine under a name of its own *)
+              let login () = console ~meth:"POST" ~body:{|{"email":"admin","password":"supersecret"}|} ~peer:"127.0.0.1" (List.assoc "its own name" tunnels) "/api/login" in
+              let refused = login () in
+              Test.same (refused.status, name) (403, name);
+              Test.check "says which name to allow" (Test.contains refused.body "does not answer to Host 'abc.example-tunnel.dev'. Add LYN_ADMIN_HOSTS=abc.example-tunnel.dev");
+              Test.same (schema [ ("Host", "evil.test") ], schema [ ("Host", "localhost") ], schema [ ("Host", "127.0.0.1:8080") ], schema [ ("Host", "app.localhost") ]) (403, 401, 401, 401);
+              set "LYN_ADMIN_HOSTS" "abc.example-tunnel.dev";
+              Fun.protect ~finally:(fun () -> unset "LYN_ADMIN_HOSTS") (fun () ->
+                  Test.same ((login ()).status, name) (200, name);
+                  Test.same (schema ~cookie:(cookie ()) (List.assoc "its own name" tunnels)) 200;
+                  Test.same (schema [ ("Host", "evil.test") ]) 403)))
         [ ("LYN_ADMIN_PASSWORD", "supersecret"); ("LYN_ADMIN_PASSWORD_HASH", Lyn.Crypto.hash_password "supersecret") ];
       (* a guard, or an authenticator *)
       Lyn.Admin.guard := Some (fun _ -> true);
       Fun.protect ~finally:(fun () -> Lyn.Admin.guard := None) (fun () -> Test.same (quick []).status 403);
       Lyn.Admin.authenticate (fun ~email:_ ~password:_ -> None);
       Fun.protect ~finally:(fun () -> Lyn.Admin.authenticator := None) (fun () -> Test.same (quick []).status 403));
-  with_accounts (fun () -> with_env "LYN_ENV" "production" (fun () -> Test.same (quick []).status 403)))
+  with_accounts (fun () -> with_env "LYN_ENV" "production" (fun () -> Test.same (quick []).status 403)));
+  (* on a server, with a password: Host is checked only against the allowed names, if there are any; with a guard or an
+     authenticator the same *)
+  with_env "LYN_ENV" "production" (fun () ->
+      set "LYN_ADMIN_PASSWORD" "supersecret";
+      Fun.protect ~finally:(fun () -> unset "LYN_ADMIN_PASSWORD") (fun () ->
+          Test.same (schema [ ("Host", "admin.example.com") ], schema [ ("Host", "evil.test") ]) (401, 401);
+          set "LYN_ADMIN_HOSTS" "admin.example.com";
+          Fun.protect ~finally:(fun () -> unset "LYN_ADMIN_HOSTS") (fun () ->
+              Test.same (schema [ ("Host", "admin.example.com") ], schema [ ("Host", "evil.test") ], schema [ ("Host", "localhost") ], schema []) (401, 403, 403, 401))));
+  (* on a server with only the app's accounts (no password of the console's, no guard): its names have to be allowed *)
+  with_env "LYN_ENV" "production" (fun () ->
+      Auth.users (fun _ -> None);
+      Fun.protect ~finally:(fun () -> Auth.finder := None) (fun () ->
+          let refused = console [ ("Host", "shop.example") ] "/api/schema" in
+          Test.same (refused.status, schema [ ("Host", "localhost") ], schema [ ("Host", "203.0.113.4") ]) (403, 401, 401);
+          Test.check "says which name to allow" (Test.contains refused.body "Add LYN_ADMIN_HOSTS=shop.example");
+          set "LYN_ADMIN_HOSTS" "shop.example";
+          Fun.protect ~finally:(fun () -> unset "LYN_ADMIN_HOSTS") (fun () -> Test.same (schema [ ("Host", "shop.example") ], schema [ ("Host", "shop.example:443") ]) (401, 401))));
+  with_env "LYN_ENV" "development" (fun () ->
+      Lyn.Admin.guard := Some (fun _ -> true);
+      Fun.protect ~finally:(fun () -> Lyn.Admin.guard := None) (fun () ->
+          Test.same (schema [ ("Host", "evil.test") ]) 200;
+          set "LYN_ADMIN_HOSTS" "admin.example.com";
+          Fun.protect ~finally:(fun () -> unset "LYN_ADMIN_HOSTS") (fun () -> Test.same (schema [ ("Host", "evil.test") ], schema [ ("Host", "admin.example.com") ]) (403, 200))))
 
 let () = Test.case "a quick sign-in's session stays here" (fun () ->
   with_accounts (fun () ->

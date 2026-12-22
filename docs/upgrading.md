@@ -29,6 +29,13 @@ computer](security.md#this-computer): a tunnel or proxy that names the visitor i
 an app whose only sign-in is its users table opens the console only on this computer; set `LYN_ADMIN_PASSWORD` to sign in
 from elsewhere. Quick sign-in sessions from before end once.
 
+The Admin Console checks the host name as lyn-php does: in development also with `LYN_ADMIN_PASSWORD`, and on a server
+whose only sign-in is the users table. A console you open under a name of your own (`shop.example`, a tunnel's name) needs
+`LYN_ADMIN_HOSTS=shop.example` in `.env`; the 403 says so. Studio's and the console's calls answer `400` to a body
+that isn't a JSON object and `422` to a field of the wrong type; a queue job, an account or a user that isn't there is
+`404`; times in the queue and the profiler are Unix seconds (numbers), and whole numbers past 2^53 in the Database tab are
+texts.
+
 lyn.json and the folders are the same in every port now (see [Project structure](project-structure.md)). An app
 made before keeps working and says once what is new:
 

@@ -18,12 +18,12 @@ let file = ref ".lyn-cache/profiler.json"
 let lock = Mutex.create ()
 let entries : Json.t list ref = ref []
 
-type query = { sql : string; bindings : Sqlite.sql_val list; rows : int; ms : float }
+type query = { sql : string; bindings : Sqlite.sql_val list; rows : int; ms : float; at : float }
 
 module Queries = Ctx.Slot (struct type t = query list ref let name = "profiler.queries" end)
 
 (** What Sql tells about each query: kept for the request that made it *)
-let trace sql bindings rows ms = match Queries.get () with Some l -> if List.length !l < 200 then l := { sql; bindings; rows; ms } :: !l | None -> ()
+let trace sql bindings rows ms = match Queries.get () with Some l -> if List.length !l < 200 then l := { sql; bindings; rows; ms; at = Unix.gettimeofday () } :: !l | None -> ()
 
 let load () =
   match In_channel.with_open_bin !file In_channel.input_all with
@@ -131,7 +131,10 @@ let record (r : Http.Request.t) (a : Http.Response.t) ~route ~ms ~queries ~error
         ( "queries",
           Arr
             (List.map
-               (fun q -> Json.Obj [ ("sql", Str (cut 2000 q.sql)); ("bindings", Arr (List.map binding q.bindings)); ("rows", Json.int q.rows); ("durationMs", Float (Float.round (q.ms *. 1000.) /. 1000.)) ])
+               (fun q ->
+                 Json.Obj
+                   [ ("connection", Str "sqlite"); ("sql", Str (cut 2000 q.sql)); ("bindings", Arr (List.map binding q.bindings)); ("durationMs", Float (Float.round (q.ms *. 1000.) /. 1000.));
+                     ("rows", Json.int q.rows); ("time", Float q.at) ])
                (List.filteri (fun i _ -> i < 50) queries)) );
         ("error", match error with Some e -> Str e | None -> Null) ]
   in

@@ -57,7 +57,9 @@ let unreadable (r : Http.Request.t) =
 let unreadable_error = "The Host, Origin and Sec-Fetch-Site headers have to be text (UTF-8, without NUL)"
 
 (** DNS rebinding: a page on another site that points its own name at 127.0.0.1 gives itself away by Host *)
-let host_error ~env ~guarded ~extra ~what (r : Http.Request.t) =
+(** The Host name a request is refused for, if it is: with [guarded] and no allowed names nothing is checked, with
+    [guarded] only the allowed names pass, else also localhost, *.localhost and IP addresses. No Host passes. *)
+let refused_host ~env ~guarded ~extra (r : Http.Request.t) =
   let allowed = names_allowed env extra in
   if guarded && allowed = [] then None
   else
@@ -69,12 +71,15 @@ let host_error ~env ~guarded ~extra ~what (r : Http.Request.t) =
         match name with
         | Some n when List.mem n allowed -> None
         | Some n when (not guarded) && (n = "localhost" || String.ends_with ~suffix:".localhost" n || is_ip n) -> None
-        | _ ->
-            let shown = Option.value ~default:(String.trim raw) name in
-            Some
-              (Printf.sprintf
-                 "%s doesn't answer to the host name '%s': only to localhost, *.localhost, IP addresses and the names you allow, so that a page on another site can't reach it through DNS rebinding. To open it at this name, add %s=%s to .env"
-                 what shown env shown))
+        | _ -> Some (Option.value ~default:(String.trim raw) name))
+
+let host_error ~env ~guarded ~extra ~what r =
+  Option.map
+    (fun shown ->
+      Printf.sprintf
+        "%s doesn't answer to the host name '%s': only to localhost, *.localhost, IP addresses and the names you allow, so that a page on another site can't reach it through DNS rebinding. To open it at this name, add %s=%s to .env"
+        what shown env shown)
+    (refused_host ~env ~guarded ~extra r)
 
 let has_port hp = if hp <> "" && hp.[0] = '[' then (match String.index_opt hp ']' with Some e -> e + 1 < String.length hp && hp.[e + 1] = ':' | None -> false) else String.contains hp ':'
 
@@ -214,13 +219,46 @@ let columns table : Json.t list =
         [ ("name", Str (Sql.text r "name")); ("type", Str (match Sql.cell r "type" with Sqlite.Text t -> t | _ -> "")); ("nullable", Bool (Sql.int r "notnull" = 0));
           ("default", match Sql.cell r "dflt_value" with Sqlite.Null -> Null | Text t -> Str t | Int i -> Int i | Float f -> Float f | Blob _ -> Null); ("pk", Bool (Sql.int r "pk" > 0)) ])
 
-let value : Sqlite.sql_val -> Json.t = function Null -> Null | Int i -> Int i | Float f -> Float f | Text s -> Str s | Blob b -> Str (Printf.sprintf "<%d bytes>" (String.length b))
+(** A cell for the page: a whole number past 2^53 as a text (JavaScript would round it), a binary value as a text that
+    says so *)
+let value : Sqlite.sql_val -> Json.t = function
+  | Null -> Null
+  | Int i when Int64.abs i > 9007199254740991L || i = Int64.min_int -> Str (Int64.to_string i)
+  | Int i -> Int i
+  | Float f -> Float f
+  | Text s -> Str s
+  | Blob b -> Str (Printf.sprintf "<%d bytes>" (String.length b))
 let row_json (r : Sql.row) : Json.t = Obj (List.map (fun (k, v) -> (k, value v)) r.cells)
 
-let body_json (r : Http.Request.t) = match Json.parse r.body with Ok (Obj _ as j) -> j | _ -> Obj []
-let arg_string j k = match Json.get j k with Some (Str s) -> String.trim s | Some (Int i) -> Int64.to_string i | _ -> ""
-let arg_bool j k = match Json.get j k with Some (Bool b) -> b | Some (Int i) -> i <> 0L | Some (Str ("1" | "true")) -> true | _ -> false
-let arg_int j k = match Json.get j k with Some (Int i) -> Some (Int64.to_int i) | Some (Float f) -> Some (int_of_float f) | Some (Str s) -> int_of_string_opt (String.trim s) | _ -> None
+(** The body: a JSON object (an empty body is one without fields), else 400 *)
+let body_json (r : Http.Request.t) =
+  if String.trim r.body = "" then Json.Obj []
+  else match Json.parse r.body with Ok (Obj _ as j) -> j | _ -> stop 400 "Send a JSON object"
+
+(** A field: a text (a number is written as one); a list, an object or a flag is 422, naming the field *)
+let arg_string j k =
+  match Json.get j k with
+  | None | Some Null -> ""
+  | Some (Str s) -> String.trim s
+  | Some (Int i) -> Int64.to_string i
+  | Some (Float f) -> Json.to_string (Float f)
+  | Some _ -> stop 422 (k ^ ": has to be a text")
+
+(** A flag: on only for true (or 1) *)
+let arg_bool j k =
+  match Json.get j k with
+  | Some (Bool b) -> b
+  | Some (Int 1L) -> true
+  | None | Some (Null | Int _ | Float _ | Str _) -> false
+  | Some _ -> stop 422 (k ^ ": has to be true or false")
+
+let arg_int j k =
+  match Json.get j k with
+  | None | Some Null -> None
+  | Some (Int i) -> Some (Int64.to_int i)
+  | Some (Float f) when Float.is_integer f -> Some (int_of_float f)
+  | Some (Str s) when String.trim s <> "" && String.for_all (fun c -> c >= '0' && c <= '9') (String.trim s) && String.length (String.trim s) < 10 -> Some (int_of_string (String.trim s))
+  | Some _ -> stop 422 (k ^ ": has to be a whole number")
 let query (r : Http.Request.t) k = String.trim (Option.value ~default:"" (List.assoc_opt k r.query))
 
 let round2 x = Float.round (x *. 100.) /. 100.
@@ -312,10 +350,12 @@ let impersonate_start r =
   let b = body_json r in
   let id = arg_string b "id" and email = String.lowercase_ascii (arg_string b "email") in
   if id = "" && email = "" then stop 400 "Specify an account id or email to impersonate";
-  let accounts = Auth.all_accounts 100 in
+  let accounts = Auth.all_accounts 100_000 in
   let target = List.find_opt (fun (u : Auth.user) -> (id <> "" && u.id = id) || (email <> "" && String.lowercase_ascii u.email = email)) accounts in
-  let id = match target with Some u -> u.id | None -> if id = "" then stop 400 "Specify an account id or email to impersonate" else id in
-  (try ignore (Auth.impersonate id) with Failure m -> stop 400 m);
+  let target = match target with Some u -> Some u | None -> if id <> "" then Auth.find id else None in
+  let id = match target with Some u -> u.id | None -> stop 404 (if id <> "" then Printf.sprintf "No account has the id %s" id else Printf.sprintf "No account has the email %s" email) in
+  (* the account is there, but the app can't sign in as it (no Auth.users): it decides itself who is signed in *)
+  (try ignore (Auth.impersonate id) with Failure m -> stop 409 m);
   json (impersonation_state ~ok:true ())
 
 let impersonate_stop () = Auth.stop_impersonating (); json (impersonation_state ~ok:true ())
@@ -332,7 +372,14 @@ let db_tables () =
     json
       (Obj
          [ ("connected", Bool true); ("driver", Str "sqlite");
-           ("tables", Arr (List.map (fun t -> Json.Obj [ ("name", Str t); ("rows", Json.int (Sql.count ("SELECT count(*) FROM " ^ quote_ident t) [])); ("columns", Arr (columns t)) ]) (tables ()))) ])
+           ("tables",
+             Arr
+               (List.map
+                  (fun t ->
+                    match (Sql.count ("SELECT count(*) FROM " ^ quote_ident t) [], columns t) with
+                    | n, cols -> Json.Obj [ ("name", Str t); ("rows", Json.int n); ("columns", Arr cols) ]
+                    | exception (Failure m | Invalid_argument m) -> Json.Obj [ ("name", Str t); ("rows", Null); ("columns", Arr []); ("error", Str m) ])
+                  (tables ()))) ])
 
 let db_rows (r : Http.Request.t) =
   if not (connected ()) then error 400 "Database is not connected"
@@ -412,17 +459,26 @@ let queue_work r =
     let n = Queue.work_some ~queues most in
     json (Obj [ ("ok", Bool true); ("processed", Json.int n); ("stats", Queue.stats ()) ])
 
+(** A job's id as it was sent, a number or a text, and as the text it is compared by *)
+let job_id b =
+  match Json.get b "id" with
+  | None | Some Null -> None
+  | Some (Int i as j) -> Some (j, Int64.to_string i)
+  | Some (Str s as j) when s <> "" -> Some (j, s)
+  | Some (Str _) -> None
+  | Some _ -> stop 422 "id: has to be a number or a text"
+
 let queue_retry r =
   if not (connected ()) then error 400 "Database is not connected"
   else
     let b = body_json r in
     if arg_bool b "all" then json (Obj [ ("ok", Bool true); ("retried", Json.int (Queue.retry_all ())); ("stats", Queue.stats ()) ])
     else
-      match arg_int b "id" with
-      | Some id when id > 0 ->
-          let ok = Queue.retry id in
-          json (Obj [ ("ok", Bool true); ("retried", Json.int (if ok then 1 else 0)); ("jobId", if ok then Json.int id else Null); ("stats", Queue.stats ()) ])
-      | _ -> error 400 "Specify a failed job id or all=true"
+      match job_id b with
+      | None -> error 400 "Specify a failed job id or all=true"
+      | Some (sent, id) ->
+          if not (Queue.retry_id id) then error 404 (Printf.sprintf "No failed job has the id %s" id)
+          else json (Obj [ ("ok", Bool true); ("retried", Json.int 1); ("jobId", sent); ("stats", Queue.stats ()) ])
 
 let queue_forget r =
   if not (connected ()) then error 400 "Database is not connected"
@@ -430,9 +486,11 @@ let queue_forget r =
     let b = body_json r in
     if arg_bool b "all" then json (Obj [ ("ok", Bool true); ("removed", Json.int (Queue.forget_failed ())); ("stats", Queue.stats ()) ])
     else
-      match arg_int b "id" with
-      | Some id when id > 0 -> let ok = Queue.forget id in json (Obj [ ("ok", Bool ok); ("removed", Json.int (if ok then 1 else 0)); ("stats", Queue.stats ()) ])
-      | _ -> error 400 "Specify a failed job id or all=true"
+      match job_id b with
+      | None -> error 400 "Specify a failed job id or all=true"
+      | Some (_, id) ->
+          if not (Queue.forget_id id) then error 404 (Printf.sprintf "No failed job has the id %s" id)
+          else json (Obj [ ("ok", Bool true); ("removed", Json.int 1); ("stats", Queue.stats ()) ])
 
 (** The keys of the caches, never the values: those may be what one visitor saw *)
 let cache () =

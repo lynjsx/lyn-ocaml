@@ -28,7 +28,9 @@ let kind c = match session c with Some s -> s.kind | None -> "none"
 
 let () = Test.case "with no sign-in set up, signing in says how to set one up" (fun () ->
   Test.same (status (C.api_login (H.Request.make "GET" "/_lyn/admin/api/login"))) 405;
-  Test.same (List.map (fun b -> status (login b)) [ ""; "{}"; "[1]"; "nonsense"; {|{"email":"a"}|}; {|{"password":"b"}|}; {|{"email":" ","password":"b"}|}; {|{"email":"a","password":7}|} ]) [ 422; 422; 422; 422; 422; 422; 422; 422 ];
+  Test.same (List.map (fun b -> status (login b)) [ ""; "{}"; "[1]"; "nonsense"; {|{"email":"a"}|}; {|{"password":"b"}|}; {|{"email":" ","password":"b"}|}; {|{"email":"a","password":7}|}; {|{"email":["a"],"password":"b"}|}; {|{"username":{},"password":"b"}|}; "null"; "\"a\"" ])
+    [ 422; 422; 400; 400; 422; 422; 422; 422; 422; 422; 400; 400 ];
+  Test.same (error (login {|{"email":"a","password":7}|}), error (login "[1]")) ("password: has to be a text", "Send a JSON object");
   let r = login (body "a@b.c" "pw") in
   Test.same (status r) 400;
   Test.check "it names the three ways" (Test.contains (error r) "LYN_ADMIN_PASSWORD" && Test.contains (error r) "users table" && Test.contains (error r) "Admin.authenticate");

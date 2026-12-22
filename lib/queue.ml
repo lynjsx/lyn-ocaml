@@ -87,6 +87,8 @@ let stats () : Json.t =
       ("queues", Obj (Sql.all "SELECT queue, count(*) AS n FROM lyn_jobs WHERE status IN ('waiting', 'running') GROUP BY queue ORDER BY queue" [] (fun r -> (Sql.text r "queue", Json.int (Sql.int r "n"))))) ]
 
 let payload r = match Json.parse (Sql.text r "args") with Ok j -> j | Error _ -> Json.Str (Sql.text r "args")
+(* times are Unix seconds, as numbers; iso for people *)
+let secs f = Json.int (int_of_float f)
 let iso t = let tm = Unix.gmtime t in Printf.sprintf "%04d-%02d-%02d %02d:%02d:%02d" (tm.tm_year + 1900) (tm.tm_mon + 1) tm.tm_mday tm.tm_hour tm.tm_min tm.tm_sec
 let most_tries name = match Hashtbl.find_opt defs name with Some d -> d.tries | None -> 0
 
@@ -98,9 +100,9 @@ let waiting n : Json.t =
          let running = Sql.text r "status" = "running" in
          Json.Obj
            [ ("id", Json.int (Sql.int r "id")); ("queue", Str (Sql.text r "queue")); ("name", Str (Sql.text r "name")); ("payload", payload r); ("attempts", Json.int (Sql.int r "tries"));
-             ("maxAttempts", Json.int (most_tries (Sql.text r "name"))); ("priority", Json.int 0); ("availableAt", Str (iso (Sql.float r "due")));
-             ("reservedAt", if running then Str (iso (Sql.float r "due")) else Null); ("reservedBy", if running then Str (Printf.sprintf "pid %d" (Unix.getpid ())) else Null);
-             ("uniqueKey", Null); ("lastError", match Sql.text r "error" with "" -> Null | e -> Str e); ("createdAt", Str (iso (float_of_int (Sql.int r "created")))) ]))
+             ("maxAttempts", Json.int (most_tries (Sql.text r "name"))); ("priority", Json.int 0); ("availableAt", secs (Sql.float r "due"));
+             ("reservedAt", if running then secs (Sql.float r "due") else Null); ("reservedBy", if running then Str (Printf.sprintf "pid %d" (Unix.getpid ())) else Null);
+             ("uniqueKey", Null); ("lastError", match Sql.text r "error" with "" -> Null | e -> Str e); ("createdAt", Json.int (Sql.int r "created")) ]))
 
 let failed n : Json.t =
   tables ();
@@ -109,7 +111,7 @@ let failed n : Json.t =
          Json.Obj
            [ ("id", Json.int (Sql.int r "id")); ("queue", Str (Sql.text r "queue")); ("name", Str (Sql.text r "name")); ("payload", Str (Sql.text r "args"));
              ("exception_class", Str "Failure"); ("error_message", Str (Sql.text r "error")); ("attempts", Json.int (Sql.int r "tries"));
-             ("failed_at", Str (iso (Sql.float r "due"))) ]))
+             ("trace", Null); ("failed_at", secs (Sql.float r "due")) ]))
 
 let progresses n : Json.t =
   tables ();
@@ -118,7 +120,7 @@ let progresses n : Json.t =
          let status = match Sql.text r "status" with "waiting" -> "pending" | "running" -> "running" | "done" -> "completed" | s -> s in
          Json.Obj
            [ ("jobId", Json.int (Sql.int r "id")); ("queue", Str (Sql.text r "queue")); ("name", Str (Sql.text r "name")); ("status", Str status); ("progress", Json.int (Sql.int r "progress"));
-             ("message", Str (Sql.text r "note")); ("error", match Sql.text r "error" with "" -> Null | e -> Str e); ("updatedAt", Str (iso (Sql.float r "due"))) ]))
+             ("message", Str (Sql.text r "note")); ("error", match Sql.text r "error" with "" -> Null | e -> Str e); ("result", Null); ("updatedAt", secs (Sql.float r "due")) ]))
 
 (** Runs up to most jobs that are due now, from those queues: how many ran *)
 let work_some ?(queues = []) most = let n = ref 0 in while !n < most && work_one ~queues () do incr n done; !n
@@ -131,6 +133,10 @@ let forget id = tables (); Sql.run "DELETE FROM lyn_jobs WHERE id = ? AND status
 let forget_failed () = tables (); Sql.run "DELETE FROM lyn_jobs WHERE status = 'failed'" []
 
 let retry id = tables (); Sql.run "UPDATE lyn_jobs SET status = 'waiting', tries = 0, due = ? WHERE id = ? AND status = 'failed'" [ `Float (Unix.gettimeofday ()); `Int id ] > 0
+
+(** The same by the id as a text, as Studio has it: "7x" or "0x7" isn't 7 *)
+let retry_id id = tables (); Sql.run "UPDATE lyn_jobs SET status = 'waiting', tries = 0, due = ? WHERE CAST(id AS TEXT) = ? AND status = 'failed'" [ `Float (Unix.gettimeofday ()); `Text id ] > 0
+let forget_id id = tables (); Sql.run "DELETE FROM lyn_jobs WHERE CAST(id AS TEXT) = ? AND status = 'failed'" [ `Text id ] > 0
 
 let start () =
   if Hashtbl.length defs > 0 then (
