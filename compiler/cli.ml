@@ -43,7 +43,12 @@ let run argv =
     | [ d ] when d <> "" && d.[0] <> '-' -> if Sys.file_exists (Filename.concat d "lyn.json") then d else stop (d ^ " has no lyn.json, so it isn't an app's folder")
     | a :: _ -> stop (a ^ " isn't understood. See lyno help")
   in
-  let here f = Lyn.Log.quiet := true; try f () with Build.No_tools m | Failure m -> stop m in
+  (* a folder lyno can't write in (a read-only project, or its cache) is said as such, not as an exception *)
+  let unwritable m = stop (m ^ "\n  lyno writes what it builds in lyn.json's \"cache\" folder (.lyn-cache): it has to be a folder lyno may write in") in
+  let here f =
+    Lyn.Log.quiet := true;
+    try f () with Build.No_tools m | Failure m -> stop m | Sys_error m -> unwritable m | Unix.Unix_error (e, f, p) -> unwritable (Printf.sprintf "%s %s: %s" f p (Unix.error_message e))
+  in
   match List.tl (Array.to_list argv) with
   | [] | ("help" | "--help" | "-h") :: _ -> print_string help
   | ("version" | "--version") :: _ -> print_endline version
@@ -53,8 +58,9 @@ let run argv =
       here (fun () ->
           Sys.chdir d;
           if Sys.file_exists ".env" then Lyn.Config.load ".env";
-          (match Lyn.Json.parse (Project.read_file "lyn.json") with Ok j -> Lyn.App.set j | Error e -> stop ("lyn.json: " ^ e));
-          List.iter (fun l -> prerr_endline ("lyno: " ^ l)) (Lyn.App.notices (match Lyn.Json.parse (Project.read_file "lyn.json") with Ok j -> j | Error _ -> Obj []));
+          let j = match Lyn.Json.parse (Project.read_file "lyn.json") with Ok j -> j | Error e -> stop ("lyn.json: " ^ e) in
+          Lyn.App.set j;
+          List.iter (fun l -> prerr_endline ("lyno: " ^ l)) (Lyn.App.notices j);
           Lyn.Sql.on_open := (fun () -> ());
           let names = if back then Lyn.Migrator.rollback () else Lyn.Migrator.migrate () in
           if names = [] then print_endline (if back then "Nothing to undo" else "Nothing to run")
@@ -67,7 +73,7 @@ let run argv =
       let host, rest = flag "--host" rest in
       let port = Option.map (fun p -> match int_of_string_opt p with Some n when n >= 0 && n < 65536 -> n | _ -> stop ("not a port: " ^ p)) port in
       let d = folder rest in
-      (try Serve.main d host port with Failure m | Build.No_tools m -> stop m)
+      (try Serve.main d host port with Failure m | Build.No_tools m -> stop m | Sys_error m -> unwritable m | Unix.Unix_error (e, f, p) -> unwritable (Printf.sprintf "%s %s: %s" f p (Unix.error_message e)))
   | "check" :: rest ->
       let d = folder rest in
       here (fun () -> let m = Build.make ~link:false d in problems m.project; exit (if m.project.problems = [] then 0 else 1))
