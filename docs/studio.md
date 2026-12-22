@@ -19,6 +19,25 @@ the last build) into `.lyn-cache/studio.json` for it.
 
 Look at **Routes & RPC** before you put an app online: `[@public]` stands beside everything that anybody may use.
 
+### A component's live demo
+
+**Run the demo** on a component from GitHub runs that repository's code on your computer: whoever can push to it can
+run code here. For a repository other than Lyn's own, the page asks before it loads the demo. Then:
+
+- the component and its demo come from one commit, and `lyno build` makes a small app of them in a new folder of its own
+  (in `TMPDIR`), which is removed afterwards;
+- the build and the app run as processes of their own, never in your app's: with only what finds OCaml and lyn in their
+  environment (`PATH`, `LANG`, OCaml's and opam's variables, `LYN_HOME`; no `.env`, no keys, no tokens), with that
+  folder as their home, and without your app's open files;
+- the app has 10 seconds to render the page and the build 2 minutes; either is stopped, with everything it started,
+  when it takes longer or writes more than 5 MB, and on Linux when it needs more than 2 GB of memory (4 GB to build);
+- one demo runs once at a time: a second click waits for the first;
+- the page is shown in a sandboxed frame (`sandbox="allow-scripts"`, without Studio's origin), and says the same in its
+  own `Content-Security-Policy: sandbox allow-scripts; ...`, on errors too.
+
+This is a layer, not a container: it can't stop a demo from reading what your account may read. Look at its code first
+(**Source** and **Demo**) when you don't know the repository.
+
 Mail that didn't go out (without `MAIL_COMMAND`) is in the table `lyn_mail`, and schedules in `lyn_schedule`: see them in
 **Database**.
 

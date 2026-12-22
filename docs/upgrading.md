@@ -36,6 +36,10 @@ that isn't a JSON object and `422` to a field of the wrong type; a queue job, an
 `404`; times in the queue and the profiler are Unix seconds (numbers), and whole numbers past 2^53 in the Database tab are
 texts.
 
+A component's live demo is built and rendered in a folder of its own that is removed afterwards (no longer in
+`.lyn-cache/studio-demos`, which you may delete), by processes with time, output and memory limits and without your
+app's environment: see [A component's live demo](studio.md#a-components-live-demo).
+
 lyn.json and the folders are the same in every port now (see [Project structure](project-structure.md)). An app
 made before keeps working and says once what is new:
 

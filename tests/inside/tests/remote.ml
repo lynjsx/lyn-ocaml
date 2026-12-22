@@ -208,6 +208,8 @@ let () = Test.case "a live demo needs lyno serve, and two components" (fun () ->
       Unix.putenv "LYN_LYNO" "";
       Fun.protect ~finally:(fun () -> Unix.putenv "LYN_LYNO" lyno) (fun () ->
           let a = R.demo ~file:"card.lyno" ~demo:"demo.lyno" ~repo:"o/d" ~branch:"main" in
-          Test.same (a.status, Lyn.Http.Response.header a "X-Frame-Options", Lyn.Http.Response.header a "Cache-Control") (501, Some "SAMEORIGIN", Some "no-store");
+          Test.same (a.status, Lyn.Http.Response.header a "X-Frame-Options", Lyn.Http.Response.header a "Cache-Control", Lyn.Http.Response.header a "Referrer-Policy") (500, Some "SAMEORIGIN", Some "no-store", Some "no-referrer");
+          Test.check "a sandbox of its own, errors too" (match Lyn.Http.Response.header a "Content-Security-Policy" with Some p -> String.starts_with ~prefix:"sandbox allow-scripts;" p | None -> false);
+          Test.check "says why" (Test.contains a.body "lyno serve");
           Test.check "the component" (Test.contains (refused (fun () -> R.demo ~file:"none.lyno" ~demo:"demo.lyno" ~repo:"o/d" ~branch:"main")) "none.lyno defines no component");
           Test.check "the demo" (Test.contains (refused (fun () -> R.demo ~file:"card.lyno" ~demo:"none.lyno" ~repo:"o/d" ~branch:"main")) "none.lyno defines no component"))))

@@ -434,3 +434,26 @@ CAMLprim value lyn_sqlite_total_changes(value v_db) {
     if (!db) caml_failwith("SQLite database is closed");
     CAMLreturn(Val_long(sqlite3_total_changes(db)));
 }
+
+/* Limits for a process of its own (Studio's live demos), set in the child between fork and exec: CPU seconds, the
+   size of every file it writes (its output too), and on Linux its address space. 0 leaves one as it is. No core
+   files, and no file of the server's open but 0, 1 and 2 (its sockets, the database). Nothing is allocated: it is
+   safe after fork. */
+#include <sys/resource.h>
+#include <unistd.h>
+CAMLprim value lyn_limit(value v_memory, value v_cpu, value v_file) {
+    struct rlimit r;
+    long most = sysconf(_SC_OPEN_MAX);
+    if (most < 0 || most > 65536) most = 65536;
+    for (long fd = 3; fd < most; fd++) close((int)fd);
+    r.rlim_cur = r.rlim_max = 0;
+    setrlimit(RLIMIT_CORE, &r);
+    if (Long_val(v_cpu) > 0) { r.rlim_cur = r.rlim_max = (rlim_t)Long_val(v_cpu); setrlimit(RLIMIT_CPU, &r); }
+    if (Long_val(v_file) > 0) { r.rlim_cur = r.rlim_max = (rlim_t)Long_val(v_file); setrlimit(RLIMIT_FSIZE, &r); }
+#ifdef __linux__
+    if (Long_val(v_memory) > 0) { r.rlim_cur = r.rlim_max = (rlim_t)Long_val(v_memory); setrlimit(RLIMIT_AS, &r); }
+#else
+    (void)v_memory;
+#endif
+    return Val_unit;
+}

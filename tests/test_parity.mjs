@@ -402,6 +402,15 @@ const raw = {
   'cards/empty.lyno': 'let x = 1\n',
   'cards/broken.lyno': 'let Broken () = <p>{nowhere}</p>\n',
   'cards/broken_demo.lyno': 'let BrokenDemo () = <Broken />\n',
+  // demos that look around, never end, write too much, take too much memory
+  'cards/env.lyno': 'let Env () =\n  let get k = match Stdlib.Sys.getenv_opt k with Some v -> v | None -> "none" in\n  <p>{"key=" ^ get "DEMO_SECRET" ^ " app=" ^ get "APP_KEY" ^ " home=" ^ get "HOME" ^ " cwd=" ^ Stdlib.Sys.getcwd () ^ " end"}</p>\n',
+  'cards/env_demo.lyno': 'let EnvDemo () = <Env />\n',
+  'cards/loop.lyno': 'let Loop () =\n  let rec spin n = if n < 0 then n else spin (n + 1) in\n  <p>{string_of_int (spin 0)}</p>\n',
+  'cards/loop_demo.lyno': 'let LoopDemo () = <Loop />\n',
+  'cards/loud.lyno': 'let Loud () = <p>{String.make 6_000_000 (Char.chr 120)}</p>\n',
+  'cards/loud_demo.lyno': 'let LoudDemo () = <Loud />\n',
+  'cards/hog.lyno': 'let Hog () = <p>{string_of_int (Bytes.length (Bytes.create (3 * 1024 * 1024 * 1024)))}</p>\n',
+  'cards/hog_demo.lyno': 'let HogDemo () = <Hog />\n',
 };
 const tree = {
   tree: [
@@ -436,7 +445,9 @@ const fake = http.createServer((req, res) => {
   send(500, 'no');
 });
 await new Promise(r => fake.listen(8784, '127.0.0.1', r));
-const g = await serve(dir, 8782, { env: { LYN_ENV: '', LYN_GITHUB_BASE: 'http://127.0.0.1:8784' } });
+// the demos' folders are made here (TMPDIR), so that a test can see they are gone
+const demoTmp = fs.mkdtempSync(path.join(TMP, 'demo-tmp-'));
+const g = await serve(dir, 8782, { env: { LYN_ENV: '', LYN_GITHUB_BASE: 'http://127.0.0.1:8784', TMPDIR: demoTmp, DEMO_SECRET: 'do-not-leak', APP_KEY: '7b1fe0c29a5d4e8836f2bb90cc41de57a0137f6e' } });
 try {
   const remote = (repo, more = '&refresh=1') => ask(g, `/_lyn/studio/api/ui/remote?repo=${repo}&branch=main${more}`, { headers: S });
   const limited = await remote('o/limited');
@@ -490,15 +501,51 @@ try {
   check(changed.status === 500 && /doesn't match the sha256/.test(changed.json.error), 'the same commit with other bytes is refused', changed.json);
   same(fs.readFileSync(path.join(dir, 'ui/components/t.lyno'), 'utf8'), 'let T () = <p>as it was</p>\n', 'and nothing was written');
 
+  // the installs changed the project: lyno serve builds it again and starts the new program, which ends the
+  // connections of the old one. The demos are asked for once that is over.
+  for (let i = 0; i < 1200 && !/Built in/.test(g.log); i++) await sleep(50);
+  for (let n = -1; n !== (g.log.match(/Built in/g) || []).length;) { n = (g.log.match(/Built in/g) || []).length; await sleep(1500); }
+  check(/Built in/.test(g.log), 'lyno serve built the project again after the installs', g.log.slice(-500));
+
   // the live demo, built by lyno in a folder of its own
   const demo = (file, demoFile, headers = { 'Sec-Fetch-Site': 'same-origin' }) => ask(g, `/_lyn/studio/api/ui/remote/demo?repo=o/good&branch=main&file=${file}&demo=${demoFile}`, { headers });
   const live = await demo('cards/card.lyno', 'cards/demo.lyno');
-  same([live.status, live.headers['x-frame-options'], live.headers['cache-control']], [200, 'SAMEORIGIN', 'no-store'], 'a live demo', live.text.slice(0, 600));
-  check(live.text.includes('Hello from the demo') && /script-src 'self' 'nonce-[\w+/=-]+'/.test(live.headers['content-security-policy']) && /frame-ancestors 'self'/.test(live.headers['content-security-policy']), 'with the component in it, and its scripts by nonce', live.headers['content-security-policy']);
+  const sandboxed = (r, what) => {
+    const csp = r.headers['content-security-policy'] || '';
+    same([/^sandbox allow-scripts;/.test(csp), /frame-ancestors 'self'/.test(csp), /form-action 'none'/.test(csp), /base-uri 'none'/.test(csp), !/allow-same-origin/.test(csp), r.headers['x-frame-options'], r.headers['referrer-policy'], r.headers['x-content-type-options'], r.headers['cache-control']],
+      [true, true, true, true, true, 'SAMEORIGIN', 'no-referrer', 'nosniff', 'no-store'], `${what}: a sandbox of its own`, csp);
+  };
+  same(live.status, 200, 'a live demo', live.text.slice(0, 600));
+  sandboxed(live, 'a live demo');
+  check(live.text.includes('Hello from the demo') && /script-src 'self' 'nonce-[\w+/=-]+'/.test(live.headers['content-security-policy']), 'with the component in it, and its scripts by nonce', live.headers['content-security-policy']);
   const broken = await demo('cards/broken.lyno', 'cards/broken_demo.lyno');
-  same([broken.status, /doesn't compile/.test(broken.text) && /nowhere/.test(broken.text)], [422, true], 'a demo that doesn\'t compile says why');
-  same([(await demo('cards/card.lyno', '')).status, (await demo('cards/card.lyno', 'cards/demo.lyno', {})).status, (await demo('cards/card.lyno', 'cards/demo.lyno', { 'Sec-Fetch-Site': 'same-origin', Origin: 'http://evil.example' })).status], [400, 403, 403], 'a demo needs both files, and is for Studio\'s own frame');
-  check(/defines no component/.test((await demo('cards/empty.lyno', 'cards/demo.lyno')).text), 'a demo of nothing');
+  same([broken.status, broken.headers['content-type']?.split(';')[0], /doesn't compile/.test(broken.text) && /nowhere/.test(broken.text)], [500, 'text/plain', true], 'a demo that doesn\'t compile says why', broken.text.slice(0, 300));
+  sandboxed(broken, 'a demo that doesn\'t compile');
+  const refusals = [await demo('cards/card.lyno', ''), await demo('', 'cards/demo.lyno'), await demo('cards/card.lyno', 'cards/demo.lyno', {}), await demo('cards/card.lyno', 'cards/demo.lyno', { 'Sec-Fetch-Site': 'same-origin', Origin: 'http://evil.example' })];
+  same(refusals.map(r => r.status), [400, 400, 403, 403], 'a demo needs both files, and is for Studio\'s own frame');
+  refusals.forEach((r, i) => sandboxed(r, `refusal ${i + 1}`));
+  const nothing = await demo('cards/empty.lyno', 'cards/demo.lyno');
+  same([nothing.status, /defines no component/.test(nothing.text)], [500, true], 'a demo of nothing');
+  sandboxed(nothing, 'a demo of nothing');
+  same((await ask(g, '/_lyn/studio/api/ui/remote/demo?repo=o/missing&branch=nope&file=cards/card.lyno&demo=cards/demo.lyno', { headers: { 'Sec-Fetch-Site': 'same-origin' } })).status, 500, 'a branch that isn\'t there');
+  // a process of its own: what it sees, how long it may run, how much it may write
+  const env = await demo('cards/env.lyno', 'cards/env_demo.lyno');
+  const seen = /key=(\S*) app=(\S*) home=(\S*) cwd=(\S*) end/.exec(env.text) || [];
+  same([env.status, seen[1], seen[2], (seen[3] || '').startsWith(demoTmp + '/lyn-demo-'), path.basename(seen[3] || 'x') === path.basename(seen[4] || 'y')], [200, 'none', 'none', true, true], 'a demo sees no secrets or settings of the app, and has a folder of its own', env.text.slice(0, 600));
+  same(fs.readdirSync(demoTmp).filter(n => n.startsWith('lyn-demo-') && !n.endsWith('.out') && !n.endsWith('.err')), [], 'its folder is removed afterwards');
+  const t0 = Date.now();
+  const slow = await demo('cards/loop.lyno', 'cards/loop_demo.lyno');
+  same([slow.status, /stopped after 10 seconds/.test(slow.text), Date.now() - t0 < 60000], [500, true, true], 'a demo that never ends is stopped', slow.text.slice(0, 300));
+  sandboxed(slow, 'a demo that was stopped');
+  const loud = await demo('cards/loud.lyno', 'cards/loud_demo.lyno');
+  same([loud.status, /wrote more than|larger than/.test(loud.text)], [500, true], 'a demo that writes too much is stopped', loud.text.slice(0, 300));
+  if (process.platform === 'linux') {
+    const hog = await demo('cards/hog.lyno', 'cards/hog_demo.lyno');
+    same([hog.status, /didn't render/.test(hog.text)], [500, true], 'a demo that takes too much memory is stopped', hog.text.slice(0, 300));
+  }
+  const twice = await Promise.all([demo('cards/card.lyno', 'cards/demo.lyno'), demo('cards/card.lyno', 'cards/demo.lyno')]);
+  same(twice.map(r => [r.status, r.text.includes('Hello from the demo')]), [[200, true], [200, true]], 'the same demo twice at once: one after the other');
+  same(fs.readdirSync(demoTmp).filter(n => n.startsWith('lyn-demo')), [], 'and nothing is left behind');
 } finally { await g.stop(); }
 // GitHub can't be reached at all
 const away = await serve(dir, 8782, { env: { LYN_ENV: '', LYN_GITHUB_BASE: 'http://127.0.0.1:1' } });

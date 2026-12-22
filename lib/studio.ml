@@ -551,8 +551,10 @@ let ui_remote_preview r =
 
 let ui_remote_demo r =
   let file = query r "file" and demo = query r "demo" in
-  if file = "" || demo = "" then Http.Response.text ~status:400 "Both file and demo parameters are required"
-  else let repo, branch = repo_branch (query r) in Remote.demo ~file ~demo ~repo ~branch
+  if file = "" || demo = "" then Remote.demo_error 400 "Both file and demo parameters are required"
+  else
+    try let repo, branch = repo_branch (query r) in Remote.demo ~file ~demo ~repo ~branch
+    with Failure m | Invalid_argument m | Fail.Refused m -> Remote.demo_error 500 m
 
 let ui_remote_install r =
   let b = body_json r in
@@ -651,7 +653,7 @@ let api action (r : Http.Request.t) =
 (** Whether Studio answers at all: in development, or where the app opened it *)
 let on () = Config.env () = "development" || !in_production
 
-let handle (r : Http.Request.t) =
+let answer (r : Http.Request.t) =
   if unreadable r then error 403 unreadable_error
   else
   match host_error ~env:"LYN_STUDIO_HOSTS" ~guarded:(!guard <> None) ~extra:!hosts ~what:"Lyn Studio" r with
@@ -676,3 +678,8 @@ let handle (r : Http.Request.t) =
             | exception (Failure m | Invalid_argument m | Fail.Refused m) -> error 500 m
             | exception e -> error 500 (Printexc.to_string e)
           else Http.Response.text ~status:404 "Not Found"
+
+let handle (r : Http.Request.t) =
+  let a = answer r in
+  (* a live demo's answers, its refusals too, are for a sandboxed frame of their own *)
+  if r.path = prefix ^ "/api/ui/remote/demo" && Http.Response.header a "Content-Security-Policy" = None then Remote.demo_headers a else a

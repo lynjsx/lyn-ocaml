@@ -249,48 +249,151 @@ let install ~file ~repo ~branch ?commit ~force dir =
   Out_channel.with_open_bin lock_file (fun oc -> output_string oc (Json.to_string (Obj [ ("components", Obj entries) ]) ^ "\n"));
   (path, s "commit", sha)
 
-(* ---- the live demo: the component and its demo, built by lyno into a small app of their own ---- *)
+(* ---- the live demo: code from a repository, built and rendered by processes of their own ---- *)
 
-let demo_page ~status body = Http.Response.html ~status body |> Http.Response.with_header "Cache-Control" "no-store" |> Http.Response.with_header "X-Frame-Options" "SAMEORIGIN"
+(** What every answer of ui/remote/demo says, errors too: a sandboxed frame of Studio's, without its origin *)
+let sandbox = "sandbox allow-scripts; frame-ancestors 'self'; form-action 'none'; base-uri 'none'"
 
-let run_quiet args env =
-  let p = Unix.open_process_args_full args.(0) args env in
-  let out, inp, err = p in
-  close_out_noerr inp;
-  let o = In_channel.input_all out and e = In_channel.input_all err in
-  let st = Unix.close_process_full p in
-  (st = Unix.WEXITED 0, o, e)
+let demo_headers ?(csp = sandbox ^ "; default-src 'none'; style-src 'unsafe-inline'") (a : Http.Response.t) =
+  a
+  |> Http.Response.with_header "Content-Security-Policy" csp
+  |> Http.Response.with_header "X-Frame-Options" "SAMEORIGIN"
+  |> Http.Response.with_header "Referrer-Policy" "no-referrer"
+  |> Http.Response.with_header "X-Content-Type-Options" "nosniff"
+  |> Http.Response.with_header "Cache-Control" "no-store"
 
-(** Builds the component and Demo into .lyn-cache/studio-demos/<hash> with `lyno build`, and renders the demo page
-    once. The page's scripts are this server's runtime, and its components' code is in the page under a nonce. *)
+let demo_error status m = demo_headers (Http.Response.text ~status m)
+
+external limit : int -> int -> int -> unit = "lyn_limit" [@@noalloc]
+
+(** The environment of a demo's processes: what finds OCaml and lyn, never the app's settings, keys or tokens *)
+let allowed_env =
+  [ "PATH"; "LANG"; "LC_ALL"; "LC_CTYPE"; "TZ"; "LD_LIBRARY_PATH"; "OCAMLPATH"; "OCAMLFIND_CONF"; "OCAMLLIB"; "CAML_LD_LIBRARY_PATH"; "OPAM_SWITCH_PREFIX"; "OPAMROOT";
+    "LYN_HOME"; "LYN_LINK"; "BISECT_FILE" ]
+
+let demo_env home extra =
+  Array.of_list
+    (List.filter_map (fun k -> match Sys.getenv_opt k with Some v when v <> "" -> Some (k ^ "=" ^ v) | _ -> None) allowed_env
+    @ [ "HOME=" ^ home; "TMPDIR=" ^ home; "LYN_ENV=development" ] @ extra)
+
+(** A new folder of the demo's own (a random name), readable by this user only *)
+let temp_folder () =
+  let d = Filename.concat (Filename.get_temp_dir_name ()) ("lyn-demo-" ^ Crypto.random_hex 16) in
+  Unix.mkdir d 0o700;
+  d
+
+(** Removes a folder and everything in it; a link is removed, never followed *)
+let rec remove p =
+  match Unix.lstat p with
+  | { st_kind = S_DIR; _ } ->
+      (try Unix.chmod p 0o700 with Unix.Unix_error _ -> ());
+      (try Array.iter (fun n -> remove (Filename.concat p n)) (Sys.readdir p) with Sys_error _ -> ());
+      (try Unix.rmdir p with Unix.Unix_error _ -> ())
+  | _ -> ( try Unix.unlink p with Unix.Unix_error _ -> ())
+  | exception Unix.Unix_error _ -> ()
+
+let file_size p = try (Unix.stat p).st_size with Unix.Unix_error _ -> 0
+
+let read_some p n = try In_channel.with_open_bin p (fun ic -> really_input_string ic (min n (in_channel_length ic))) with Sys_error _ -> ""
+
+type ran = Ran of bool * string * string | Over of string
+
+(** Runs argv in a process group of its own, in cwd, with env: killed, with everything it started, when it runs
+    longer than [seconds] or writes more than [output] bytes. [memory] and [files] are limits the system keeps. *)
+let run_limited ~cwd ~env ~seconds ~memory ~files ~output argv =
+  let temp suffix = Filename.temp_file "lyn-demo" suffix in
+  let out = temp ".out" and err = temp ".err" in
+  let fo = Unix.openfile out [ O_WRONLY; O_TRUNC; O_CLOEXEC ] 0o600 and fe = Unix.openfile err [ O_WRONLY; O_TRUNC; O_CLOEXEC ] 0o600 in
+  let null = Unix.openfile "/dev/null" [ O_RDONLY; O_CLOEXEC ] 0 in
+  let close () = List.iter (fun fd -> try Unix.close fd with Unix.Unix_error _ -> ()) [ fo; fe; null ] in
+  let finish result = List.iter (fun p -> try Sys.remove p with Sys_error _ -> ()) [ out; err ]; result in
+  match Unix.fork () with
+  | exception Unix.Unix_error (e, _, _) -> close (); finish (Over ("it couldn't be started: " ^ Unix.error_message e))
+  | 0 ->
+      (try
+         ignore (Unix.setsid ());
+         Unix.dup2 ~cloexec:false null Unix.stdin;
+         Unix.dup2 ~cloexec:false fo Unix.stdout;
+         Unix.dup2 ~cloexec:false fe Unix.stderr;
+         Unix.chdir cwd;
+         limit memory (int_of_float seconds * 2) files;
+         Unix.execve argv.(0) argv env
+       with _ -> ());
+      Unix._exit 127
+  | pid ->
+      close ();
+      let group () = try Unix.kill (-pid) Sys.sigkill with Unix.Unix_error _ -> () in
+      let t0 = Unix.gettimeofday () in
+      let rec wait () =
+        match Unix.waitpid [ WNOHANG ] pid with
+        | 0, _ ->
+            let why =
+              if Unix.gettimeofday () -. t0 > seconds then Some (Printf.sprintf "it was stopped after %g seconds" seconds)
+              else if file_size out + file_size err > output then Some (Printf.sprintf "it was stopped: it wrote more than %d bytes" output)
+              else None
+            in
+            (match why with Some w -> group (); (try ignore (Unix.waitpid [] pid) with Unix.Unix_error _ -> ()); Over w | None -> Unix.sleepf 0.02; wait ())
+        | _, st ->
+            (* what it left running goes with it *)
+            group ();
+            (match st with
+             | _ when file_size out + file_size err > output -> Over (Printf.sprintf "it was stopped: it wrote more than %d bytes" output)
+             | WEXITED 0 -> Ran (true, read_some out output, read_some err output)
+             | WSIGNALED s when s = Sys.sigxfsz -> Over (Printf.sprintf "it was stopped: it wrote a file larger than %d bytes" files)
+             | WSIGNALED _ | WSTOPPED _ -> Over "it was stopped by a signal (out of memory, too much CPU time, or it crashed)"
+             | WEXITED _ -> Ran (false, read_some out output, read_some err output))
+        | exception Unix.Unix_error (EINTR, _, _) -> wait ()
+      in
+      finish (wait ())
+
+(** One run at a time of each demo: a second waits for the first, up to 10 seconds *)
+let running : (string, unit) Hashtbl.t = Hashtbl.create 8
+let running_lock = Mutex.create ()
+
+let one_at_a_time ?(tries = 200) key f =
+  let take () = Ctx.locked running_lock (fun () -> if Hashtbl.mem running key then false else (Hashtbl.replace running key (); true)) in
+  let rec wait n = take () || (n > 0 && (Unix.sleepf 0.05; wait (n - 1))) in
+  if not (wait tries) then demo_error 500 "This demo is still running from another request: try again in a moment."
+  else Fun.protect ~finally:(fun () -> Ctx.locked running_lock (fun () -> Hashtbl.remove running key)) f
+
+let mb = 1024 * 1024
+
+(** Builds the component and its demo with `lyno build` in a new folder of their own, renders the demo page once
+    with the program that made, and removes the folder. Both run as processes of their own (see run_limited): the
+    code is from a repository, and whoever can push to it can run code here. *)
 let demo ~file ~demo ~repo ~branch =
-  let c = preview ~file ~repo ~branch and d = preview ~file:demo ~repo ~branch in
+  let repo = check_repo repo and branch = check_branch branch in
+  (* the demo is from the commit the component is from *)
+  let commit = match resolve repo branch with Some c -> c | None -> fail "%s has no branch or commit '%s'" repo branch in
+  let c = preview ~file ~repo ~branch:commit and d = preview ~file:demo ~repo ~branch:commit in
   let csrc = Json.get_string c "source" and dsrc = Json.get_string d "source" in
   let comp = match Ui_kit.components_in csrc with x :: _ -> x | [] -> fail "%s defines no component" file in
   let demo_name = match Ui_kit.components_in dsrc with x :: _ -> x | [] -> fail "%s defines no component" demo in
   match Sys.getenv_opt "LYN_LYNO" with
-  | None | Some "" -> demo_page ~status:501 "<!doctype html><p>The live demo is built by <code>lyno serve</code>, and this program wasn't started by it.</p>"
+  | None | Some "" -> demo_error 500 "The live demo is built by `lyno serve`, and this program wasn't started by it."
   | Some lyno ->
-      let hash = String.sub (Crypto.sha256_hex (String.concat "\000" [ repo; branch; file; demo; csrc; dsrc ])) 0 16 in
-      let dir = Filename.concat (Sys.getcwd ()) (Filename.concat (cache_dir ()) ("studio-demos/" ^ hash)) in
-      let put rel text = let p = Filename.concat dir rel in Sql.mkdir (Filename.dirname p); Out_channel.with_open_bin p (fun oc -> output_string oc text) in
-      put "lyn.json" (Json.to_string (Obj [ ("name", Str (comp ^ " demo")) ]));
-      put ("ui/components/" ^ Ui_kit.file_name comp ^ ".lyno") csrc;
-      let page = Printf.sprintf "%s\n\n[@route \"GET\", \"/\"]\nlet DemoPage__ () =\n  Page.title %S;\n  <%s />\n" dsrc (comp ^ " demo") demo_name in
-      put "ui/pages/demo.lyno" page;
-      (* the app's settings are its own; LYN_LINK is how lyno itself links programs *)
-      let env = Array.append [| "LYN_ENV=development"; "LYN_SOCKET=" |] (Array.of_list (List.filter (fun s -> not (String.starts_with ~prefix:"LYN_" s) || String.starts_with ~prefix:"LYN_LINK=" s) (Array.to_list (Unix.environment ())))) in
-      let built, out, err = run_quiet [| lyno; "build"; dir |] env in
-      if not built then
-        demo_page ~status:422 (Printf.sprintf "<!doctype html><meta charset=\"utf-8\"><title>Demo</title><h3>The demo doesn't compile</h3><pre>%s</pre>" (Html.escape (String.trim (out ^ "\n" ^ err))))
-      else
-        let exe = Filename.concat dir "dist/app" in
-        let ok, html, err = run_quiet [| exe |] (Array.append [| "LYN_RENDER=/"; "LYN_ROOT=" ^ dir; "DATABASE=:memory:" |] env) in
-        if not ok then demo_page ~status:500 (Printf.sprintf "<!doctype html><meta charset=\"utf-8\"><h3>The demo didn't render</h3><pre>%s</pre>" (Html.escape err))
-        else
-          let nonce = match Http.find html "nonce=\"" 0 with Some i -> (match String.index_from_opt html (i + 7) '"' with Some j -> String.sub html (i + 7) (j - i - 7) | None -> "") | None -> "" in
-          let html = match Http.find html "<body>" 0 with Some i -> String.sub html 0 i ^ "<body style=\"margin:0;padding:16px;background:#f8fafc;font-family:ui-sans-serif,system-ui,sans-serif\">" ^ String.sub html (i + 6) (String.length html - i - 6) | None -> html in
-          demo_page ~status:200 html
-          |> Http.Response.with_header "Content-Security-Policy"
-               (Printf.sprintf "default-src 'none'; script-src 'self'%s; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; form-action 'none'; base-uri 'none'; frame-ancestors 'self'"
-                  (if nonce = "" then "" else Printf.sprintf " 'nonce-%s'" nonce))
+      one_at_a_time (String.concat "\000" [ repo; commit; file; demo ]) (fun () ->
+          let dir = temp_folder () in
+          Fun.protect ~finally:(fun () -> remove dir) (fun () ->
+              let put rel text = let p = Filename.concat dir rel in Sql.mkdir (Filename.dirname p); Out_channel.with_open_bin p (fun oc -> output_string oc text) in
+              put "lyn.json" (Json.to_string (Obj [ ("name", Str (comp ^ " demo")) ]));
+              put ("ui/components/" ^ Ui_kit.file_name comp ^ ".lyno") csrc;
+              put "ui/pages/demo.lyno" (Printf.sprintf "%s\n\n[@route \"GET\", \"/\"]\nlet DemoPage__ () =\n  Page.title %S;\n  <%s />\n" dsrc (comp ^ " demo") demo_name);
+              let env = demo_env dir [] in
+              let text = function Ran (_, o, e) -> String.trim (o ^ "\n" ^ e) | Over w -> w in
+              match run_limited ~cwd:dir ~env ~seconds:120. ~memory:(4096 * mb) ~files:(512 * mb) ~output:(5 * mb) [| lyno; "build"; dir |] with
+              | (Ran (false, _, _) | Over _) as r -> demo_error 500 ("The demo doesn't compile:\n\n" ^ text r)
+              | Ran (true, _, _) -> (
+                  let exe = Filename.concat dir "dist/app" in
+                  let env = demo_env dir [ "LYN_RENDER=/"; "LYN_ROOT=" ^ dir; "DATABASE=:memory:" ] in
+                  match run_limited ~cwd:dir ~env ~seconds:10. ~memory:(2048 * mb) ~files:(8 * mb) ~output:(5 * mb) [| exe |] with
+                  | (Ran (false, _, _) | Over _) as r -> demo_error 500 ("The demo didn't render:\n\n" ^ text r)
+                  | Ran (true, html, _) ->
+                      let nonce = match Http.find html "nonce=\"" 0 with Some i -> (match String.index_from_opt html (i + 7) '"' with Some j -> String.sub html (i + 7) (j - i - 7) | None -> "") | None -> "" in
+                      let nonce = if String.for_all (fun ch -> match ch with 'A' .. 'Z' | 'a' .. 'z' | '0' .. '9' | '+' | '/' | '=' | '-' | '_' -> true | _ -> false) nonce then nonce else "" in
+                      let html = match Http.find html "<body>" 0 with Some i -> String.sub html 0 i ^ "<body style=\"margin:0;padding:16px;background:#f8fafc;font-family:ui-sans-serif,system-ui,sans-serif\">" ^ String.sub html (i + 6) (String.length html - i - 6) | None -> html in
+                      demo_headers
+                        ~csp:
+                          (Printf.sprintf "%s; default-src 'none'; script-src 'self'%s; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'" sandbox
+                             (if nonce = "" then "" else Printf.sprintf " 'nonce-%s'" nonce))
+                        (Http.Response.html html))))

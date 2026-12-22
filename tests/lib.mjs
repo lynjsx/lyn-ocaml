@@ -70,7 +70,8 @@ export function ask(s, url, { method = 'GET', headers = {}, body } = {}) {
         done({ status: res.statusCode, headers: res.headers, text, json, cookie: (res.headers['set-cookie'] || []).map(c => c.split(';')[0]).join('; ') });
       });
     });
-    r.on('error', fail);
+    // which request, and the end of what the server said: a connection closed without an answer says nothing else
+    r.on('error', e => fail(new Error(`${method} ${url}: ${e.message}${s.log ? '\n--- the server said, at the end:\n' + s.log.slice(-3000) : ''}`)));
     r.on('timeout', () => r.destroy(new Error('no answer within 30 s')));
     r.end(body);
   });
