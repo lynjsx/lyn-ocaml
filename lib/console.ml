@@ -521,7 +521,15 @@ let invoke (r : Http.Request.t) =
                 let t0 = Unix.gettimeofday () in
                 let ms () = Float.round ((Unix.gettimeofday () -. t0) *. 100000.) /. 100. in
                 let fail status m extra = json ~status (Json.Obj ([ ("ok", Json.Bool false); ("status", Json.int status); ("error", Json.Str m) ] @ extra @ [ ("durationMs", Json.Float (ms ())) ])) in
-                match Guard.check p.fn p.guards; p.run { r with params = []; query } with
+                let missing = List.filter (fun (x : Admin.param) -> x.required && not (List.mem_assoc x.pname query)) p.params in
+                match Guard.check p.fn p.guards with
+                | exception Fail.Denied (st, m) -> fail st m []
+                | () ->
+                if missing <> [] then
+                  fail 422 (Printf.sprintf "%s: is required" (humanize (List.hd missing).pname))
+                    [ ("errors", Json.Obj (List.map (fun (x : Admin.param) -> (x.pname, Json.Arr [ Json.Str "is required" ])) missing)) ]
+                else
+                match p.run { r with params = []; query } with
                 | v -> json (Obj [ ("ok", Bool true); ("status", Json.int 200); ("result", Admin.to_json v); ("durationMs", Float (ms ())) ])
                 | exception Fail.Refused m -> fail 422 m [ ("errors", field_errors m) ]
                 | exception Fail.Not_found_page -> fail 422 "A field is missing, or isn't the value it should be" [ ("errors", Obj []) ]

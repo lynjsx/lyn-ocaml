@@ -1,6 +1,6 @@
 # Storing files
 
-Files that visitors send or your app makes are kept in `data/files`, not in `public/`.
+Files that visitors send or your app makes are kept in `storage/`, not in `public/`.
 
 ```ocaml
 (* ui/pages/photos.lyno *)

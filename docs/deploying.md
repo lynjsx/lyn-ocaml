@@ -13,7 +13,8 @@ doesn't run on Linux. The server needs SQLite's library (`libsqlite3-0` on Ubunt
 /srv/shop/app          from dist/
 /srv/shop/public/      from dist/
 /srv/shop/.env         only its user can read it
-/srv/shop/data/        made by the app: the database and the files
+/srv/shop/database/    from dist/: the migrations; the app makes app.sqlite beside them
+/srv/shop/storage/     made by the app: the stored files
 ```
 
 ```bash
@@ -72,4 +73,4 @@ Run one process: live values, caches and rate limits are in its memory. See [Lim
 
 - `/_lyn/health` answers `ok`.
 - The log goes to standard error.
-- Back up `data/`: see [Database](database.md#backup).
+- Back up `database/app.sqlite` and `storage/`: see [Database](database.md#backup).

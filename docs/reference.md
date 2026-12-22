@@ -27,7 +27,7 @@
 | `[@public]`, `[@auth]`, `[@permission "x"]`, `[@role "x"]` | who may |
 | `[@rate_limit 10, 60]` | how often: times, seconds |
 | `[@job queue="mail", tries=5]`, `[@schedule "0 3 * * *"]` | [Jobs and schedules](queue-and-schedule.md) |
-| `[@admin group="Shop", title="Stock", kind="action", order=1]` | [Admin pages](admin.md) |
+| `[@admin group="Shop", title="Stock", kind="action", view="table", order=1]` | [Admin pages](admin.md) |
 
 ## Page
 
@@ -77,6 +77,8 @@
 | | |
 |---|---|
 | `Auth.users f` | how a user is found by id |
+| `Auth.accounts f` | the accounts Studio and the Admin Console list (without it, a `users` table's) |
+| `Auth.permissions_of user` | every permission a user has: their own, their role's, the database's |
 | `Auth.user ~id ~name ?email ~role ?permissions ()` | a user |
 | `Auth.hash password`, `Auth.check password hash_option` | passwords |
 | `Auth.login user`, `Auth.logout ()`, `Auth.logout_everywhere id` | sessions |
@@ -119,7 +121,7 @@
 | `Live.send "channel"` | it changed |
 | `Mail.send ~to_ ?from ~subject ?html text`, `Mail.is_address s` | |
 | `Mail.sent ()` | what development kept |
-| `Cache.make ~seconds ?most ()`, `Cache.get c k f`, `Cache.find c k`, `Cache.put c k v`, `Cache.forget c k`, `Cache.clear c` | [Cache](cache.md) |
+| `Cache.make ~seconds ?most ?name ()`, `Cache.get c k f`, `Cache.find c k`, `Cache.put c k v`, `Cache.forget c k`, `Cache.clear c` | [Cache](cache.md) |
 | `Storage.save ?folder upload`, `Storage.put key bytes`, `Storage.get key`, `Storage.delete key`, `Storage.url ?minutes key` | [Storing files](storage.md) |
 
 ## Admin
@@ -127,7 +129,19 @@
 | | |
 |---|---|
 | `Admin.stats [ (name, value) ]`, `Admin.table columns rows`, `Admin.chart [ (name, float) ]`, `Admin.text s` | what a panel shows |
+| `Admin.detail [ (name, value) ]`, `Admin.json j` | one record; any JSON |
 | `Admin.done_ s` | what an action did |
+| `Admin.csv text` | the rows of a CSV text, as `(column, value)` lists |
+| `Admin.group name ?icon ?order ?description ()` | how a tab of the console looks |
+| `Admin.register id ~group ~title ?view ?description ?icon ?confirm ?columns ?order ?permission ?role ?params run` | a panel made in code |
+| `Admin.protect f`, `Admin.authenticate f`, `Admin.allow_hosts names` | [who gets in](admin.md#who-gets-in) |
+
+## Middleware, Mesh
+
+| | |
+|---|---|
+| `Middleware.use ?name f` | runs around every request: `f next r` |
+| `Mesh.register name url ?prefixes ?timeout ?retries ()` | [server functions of another app](studio.md#services) |
 
 ## Config, Log, Crypto
 

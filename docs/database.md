@@ -1,6 +1,6 @@
 # Database
 
-SQLite, in `data/app.db`. `DATABASE` in the [environment](configuration.md) names another file.
+SQLite, in `database/app.sqlite` (lyn.json's `database`). `DATABASE` in the [environment](configuration.md) names another file.
 
 ```ocaml
 (* db.ml *)
@@ -18,6 +18,22 @@ let () =
 
 - Each change to the tables has a name and runs one time, in order. Add new ones at the end; don't edit old ones.
 - `Sql.seed` runs one time for a database.
+
+## Migration files
+
+Changes can be files too: `database/migrations/*.sql` (lyn.json's `migrations`), run in the order of their names when
+the database opens, each one time and in a transaction. What stands below a line `-- down` undoes it:
+
+```sql
+-- database/migrations/003_notes.sql
+CREATE TABLE notes (id INTEGER PRIMARY KEY, text TEXT NOT NULL);
+
+-- down
+DROP TABLE notes;
+```
+
+`lyno migrate` runs those not run yet, `lyno migrate --rollback` undoes the last ones it ran together, and Studio's
+Database tab does both. `lyno build` copies the folder into `dist/`.
 
 ## Reading and writing
 
@@ -86,7 +102,7 @@ Ask for what the page shows, not for whole tables: state made of rows travels to
 ## Backup
 
 ```bash
-sqlite3 data/app.db ".backup 'backup.db'"
+sqlite3 database/app.sqlite ".backup 'backup.db'"
 ```
 
-Copying the file while the app runs isn't enough: what was written last may stand in `app.db-wal`.
+Copying the file while the app runs isn't enough: what was written last may stand in `app.sqlite-wal`.

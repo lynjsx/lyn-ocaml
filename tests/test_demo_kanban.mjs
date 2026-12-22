@@ -27,7 +27,7 @@ const denied = async (cookie, who, list) => { for (const f of list) same((await 
 await denied(leo, 'a viewer', ['Tasks.create_task', 'Tasks.move_task', 'Tasks.save_task', 'Tasks.delete_task', 'Tasks.add_check', 'Tasks.tick_check', 'Tasks.add_comment', 'Tasks.save_column', 'Sprints.create_sprint', 'Sprints.set_status', 'Sprints.schedule_task', 'Work.start_balance', 'Work.start_export', 'Work.run_clock', 'Team.send_digest']);
 await denied(aria, 'a developer', ['Tasks.delete_task', 'Tasks.save_column', 'Sprints.create_sprint', 'Sprints.set_status', 'Work.start_balance', 'Work.start_export', 'Team.send_digest']);
 for (const [c, who, st] of [[leo, 'a viewer', 403], [aria, 'a developer', 403], [devon, 'a lead', 200]]) same((await ask(s, '/insights', { headers: { ...html.headers, Cookie: c } })).status, st, `the insights for ${who}`);
-for (const [c, who, st] of [[devon, 'a lead', 404], [maya, 'an admin', 200]]) same((await ask(s, '/_lyn/admin', { headers: { ...html.headers, Cookie: c } })).status, st, `the admin page for ${who}`);
+for (const [c, who, st] of [[devon, 'a lead', 403], [maya, 'an admin', 200]]) same((await ask(s, '/_lyn/admin', { headers: { ...html.headers, Cookie: c } })).status, st, `the admin page for ${who}`);
 for (const [args, what] of [[['', 1, 0, ''], 'no title'], [[1, 6, 0, 'x'], "another project's column"], [[1, 1, 4, 'x'], "another project's sprint"]]) check((await rpc(s, A + 'Tasks.create_task', args, maya)).status >= 400, `create_task refuses ${what}`);
 
 const c = await chrome(8762);

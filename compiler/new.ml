@@ -21,12 +21,11 @@ let files name = [
 |} (Lyn.Json.to_string (Str (title_of name))));
   (".env", Printf.sprintf {|# Settings that stay on this computer: never commit this file.
 # lyno serve runs in development; the program lyno build makes runs in production (LYN_ENV=production).
-APP_NAME=%s
 # Signs cookies and links: in production give one of your own (lyno key makes one)
 APP_KEY=%s
 # The database, when not lyn.json's "database"
 # DATABASE=database/app.sqlite
-|} (title_of name) (Lyn.Crypto.random_hex 32));
+|} (Lyn.Crypto.random_hex 32));
   (".gitignore", ".env\n.lyn-cache/\n/dist/\ndatabase/*.sqlite\ndatabase/*.sqlite-*\nstorage/\n");
   ("database/migrations/001_notes.sql", {|-- The notes the first page keeps. Migrations run in file-name order when the database opens.
 CREATE TABLE notes (id INTEGER PRIMARY KEY, text TEXT NOT NULL);

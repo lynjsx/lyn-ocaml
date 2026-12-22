@@ -89,6 +89,9 @@ let run argv =
               Sys.rename (app ^ ".new") app;
               let pub = Lyn.Json.get_string ~default:"public" m.project.config.json "public" in
               if Sys.file_exists (Filename.concat d pub) then copy (Filename.concat d pub) (Filename.concat dist pub);
+              (* the migrations run where the program runs *)
+              let migrations = Lyn.Json.get_string ~default:"database/migrations" m.project.config.json "migrations" in
+              if Filename.is_relative migrations && Sys.file_exists (Filename.concat d migrations) then copy (Filename.concat d migrations) (Filename.concat dist migrations);
               Printf.printf "%s\n" app)
   | "test" :: rest ->
       let d = folder rest in

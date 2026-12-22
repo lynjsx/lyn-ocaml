@@ -6,6 +6,7 @@ Every piece of OCaml in these guides is compiled and run by the tests.
 - [Getting started](getting-started.md)
 - [Commands](cli.md)
 - [Settings](configuration.md)
+- [Project structure and lyn.json](project-structure.md)
 - [Editors](editors.md)
 - [Four whole apps](examples.md)
 

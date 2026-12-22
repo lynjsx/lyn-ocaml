@@ -86,10 +86,29 @@ let load ?(buffers = []) root : t =
     | s -> ( match Lyn.Json.parse s with Ok (Obj _ as j) -> j | Ok _ -> bad 1 "It has to be an object: { ... }"; Obj [] | Error e -> bad 1 ("This isn't JSON: " ^ e); Obj [])
     | exception Sys_error _ -> bad 1 "There is no lyn.json here: run this in an app's folder, or make one with `lyno new my-app`"; Obj []
   in
-  let known =
-    [ "name"; "sources"; "pages"; "components"; "public"; "cache"; "navigation"; "bootstrap"; "database"; "migrations"; "port";
+  let known = [ "name"; "sources"; "pages"; "components"; "public"; "cache"; "navigation"; "bootstrap"; "database"; "migrations"; "port";
       "version"; "lang"; "title"; "styles"; "scripts"; "icon"; "roles"; "login"; "head"; "host" ] in
   (match json with Obj l -> List.iter (fun (k, _) -> if not (List.mem k known) then bad 1 (Printf.sprintf "`%s` isn't a setting. There are %s" k (String.concat ", " known))) l | _ -> ());
+  (* each setting of the type it has *)
+  (match json with
+   | Obj l ->
+       List.iter
+         (fun (k, (v : Lyn.Json.t)) ->
+           match (k, v) with
+           | ("name" | "pages" | "components" | "public" | "cache" | "bootstrap" | "database" | "migrations" | "version" | "lang" | "title" | "icon" | "login" | "head" | "host"), Str _ -> ()
+           | ("name" | "pages" | "components" | "public" | "cache" | "bootstrap" | "database" | "migrations" | "version" | "lang" | "title" | "icon" | "login" | "head" | "host"), _ ->
+               bad 1 (Printf.sprintf "`%s` is a text in quotes" k)
+           | "port", Int p when p >= 0L && p < 65536L -> ()
+           | "port", _ -> bad 1 "`port` is a number from 0 to 65535: \"port\": 8080"
+           | "navigation", Str ("spa" | "mpa" | "ssr" | "full") -> ()
+           | "navigation", _ -> bad 1 "`navigation` is \"spa\" or \"mpa\""
+           | ("styles" | "scripts"), Arr l when List.for_all (function Lyn.Json.Str _ -> true | _ -> false) l -> ()
+           | ("styles" | "scripts"), _ -> bad 1 (Printf.sprintf "`%s` is a list of addresses: [\"/app.css\"]" k)
+           | "sources", (Arr _ | Obj _) -> ()
+           | "sources", _ -> bad 1 "`sources` is a list of folders, or an object"
+           | _ -> ())
+         l
+   | _ -> ());
   let roles =
     match Lyn.Json.get json "roles" with
     | Some (Obj l) ->

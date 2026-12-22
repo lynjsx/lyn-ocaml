@@ -1,22 +1,47 @@
 # Studio
 
-http://127.0.0.1:8000/_lyn/studio, while `lyno serve` runs:
+http://127.0.0.1:8080/_lyn/studio, while `lyno serve` runs. It is the same page in every Lyn port:
 
 | | |
 |---|---|
-| Addresses | pages and endpoints, and who may open them |
+| Overview | the app in numbers, the last build, `.env` (secrets masked; a click shows one), the cache's keys, and the services it calls |
+| Routes & RPC | pages and endpoints with their guards, server functions with their parameters and who calls them; run one from here |
 | Components | the component graph: props, what renders what, layouts, and who reads or writes each context |
-| Server functions | what the browser can call, and who may |
-| Schedules | with a button that runs one now |
-| Tables | the first 100 rows of each |
-| Jobs | status and error; failed ones can be tried again |
-| Mail | what would have gone out |
+| Auth & Middleware | the guards and middleware of each address, and signing in as any account of the app to see what it sees |
+| Database | every table and its rows, a SQL box (only reading, unless you allow writing), the migrations, the queue's jobs |
+| UI & Generator | components to add from Lyn's kit or from a GitHub repository, with a preview; a page with a table from a model (CRUD) |
+| Profiler | the last 80 requests: time, SQL and its time, the answer; passwords and cookies are masked |
+| Diagnostics | what `lyno check` says |
 
 It has no password. That is why it is only there in development, only for a browser on the same computer, and not through a
-proxy. The built program has no Studio.
+proxy. The built program has no Studio. `lyno serve` writes what the compiler knows (pages, server functions, permissions,
+the last build) into `.lyn-cache/studio.json` for it.
 
-Look at **Addresses** and **Server functions** before you put an app online: `public` stands beside everything that
-anybody may use.
+Look at **Routes & RPC** before you put an app online: `[@public]` stands beside everything that anybody may use.
+
+Mail that didn't go out (without `MAIL_COMMAND`) is in the table `lyn_mail`, and schedules in `lyn_schedule`: see them in
+**Database**.
+
+### Middleware
+
+What runs around every request:
+
+```ocaml
+(* timing.ml *)
+let () =
+  Middleware.use ~name:"timing" (fun next r ->
+      let t = Unix.gettimeofday () in
+      let a = next r in
+      Response.with_header "Server-Timing" (Printf.sprintf "app;dur=%.1f" ((Unix.gettimeofday () -. t) *. 1000.)) a)
+```
+
+The first one added is the outermost. Studio lists them by name.
+
+### Services
+
+`Mesh.register "billing" "http://127.0.0.1:9100" ~prefixes:[ "Billing." ] ()` sends the calls of server functions
+whose name starts with `Billing.` to another Lyn app, signed with `LYN_SERVICE_SECRET` (the same in both, 16 characters
+or more). `LYN_SERVICE_NAME` names this one. Studio's Overview lists them.
 
 ## Components: the component graph
 
@@ -53,4 +78,4 @@ it out:
 
 `kind` is `page`, `layout` or `component`. A context's `kind` is `client` and its `id` is `client:key`: Lyn OCaml has
 one kind of context, the state that the components of a page share. A file that can't be read is in `problems`, and the
-rest is still drawn. Every Lyn port answers in this shape and draws it with the same view, `lib/studio-graph.js`.
+rest is still drawn. Every Lyn port answers in this shape and draws it with the same view, `lib/ui/studio-graph.js`.

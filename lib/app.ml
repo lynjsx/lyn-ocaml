@@ -17,7 +17,8 @@ let default_database () = if (not (Sys.file_exists "database/app.sqlite")) && Sy
 (** The old names of lyn.json and the old folders, and what they are now: one line each *)
 let notices (j : Json.t) =
   let has k = Json.get j k <> None in
-  (if has "title" then [ "lyn.json: \"title\" is now \"name\"" ] else [])
+  (if has "title" && has "name" then [ "lyn.json: \"title\" is now \"name\": both are there, and the app is called by its \"title\" until you remove it" ]
+   else if has "title" then [ "lyn.json: \"title\" is now \"name\"" ] else [])
   @ (match Json.get j "navigation" with Some (Str "full") -> [ "lyn.json: \"navigation\": \"full\" is now \"mpa\"" ] | _ -> [])
   @ (if (not (has "database")) && Config.get "DATABASE" = None && default_database () = "data/app.db" then [ "data/app.db: the database is now database/app.sqlite (or name it in lyn.json's \"database\")" ] else [])
   @ if Config.get "STORAGE" = None && Sys.file_exists "data/files" && not (Sys.file_exists "storage") then [ "data/files: stored files are now in storage/ (or set STORAGE)" ] else []
@@ -26,7 +27,8 @@ let set (j : Json.t) =
   let s ?default k = Json.get_string ?default j k in
   let list k = List.filter_map Json.as_string (Json.get_array j k) in
   (* "title" was the app's name before lyn.json had the same keys in every port *)
-  it.name <- (match Json.get j "title" with Some (Str t) when t <> "" -> t | _ -> s ~default:"app" "name");
+  (* before, "name" was an id and "title" what the app is called: an app that has both keeps its title *)
+  it.name <- (match (Json.get j "title", Json.get j "name") with Some (Str t), _ when t <> "" -> t | _, Some (Str n) when n <> "" -> n | _ -> "app");
   it.version <- s ~default:"0" "version"; it.lang <- s ~default:"en" "lang";
   it.title <- it.name; it.styles <- list "styles"; it.scripts <- list "scripts"; it.icon <- s "icon"; it.login <- s "login";
   it.spa <- (match s ~default:"spa" "navigation" with "full" | "mpa" | "ssr" -> false | _ -> true); it.public <- s ~default:"public" "public"; it.head <- s "head";

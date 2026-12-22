@@ -17,7 +17,7 @@ lyno serve examples/coop
 | `examples/coop` | a savings cooperative: thirteen pages, four roles, books that balance, endpoints |
 
 The last three have accounts to sign in with on their first page. The tables are filled at the first start; delete
-`data/` in the app to start again.
+`database/app.sqlite` in the app to start again.
 
 Each has tests: `lyno test examples/coop`. `tests/test_demo_coop.mjs` in the folder of Lyn clicks through it in a browser.
 

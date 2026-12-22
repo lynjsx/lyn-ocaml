@@ -172,17 +172,25 @@ same([(await post('/api/change', { Cookie: ann3 })).status, (await post('/api/ch
 same((await post('/api/hook', { Origin: 'https://pay.example' })).status, 200, 'an endpoint that says cross_site=true takes it');
 
 // ---- admin ----
-same([(await get('/_lyn/admin')).status, (await get('/_lyn/admin', { Cookie: await login('bob') })).status], [303, 200], 'admin is for who may see a panel');
+const guestConsole = await get('/_lyn/admin');
+check(guestConsole.status === 200 && guestConsole.text.includes('<title>Sign In'), 'the console asks a guest who is there', guestConsole.text.slice(0, 300));
+same((await get('/_lyn/admin', { Cookie: await login('bob') })).status, 200, 'and lets in who may use a panel');
 const bob3 = await login('bob');
-const panel = await get('/_lyn/admin/Ui.Index.panel', { Cookie: bob3 });
-check(panel.status === 200 && !/<img|<script|<b>Shop|<i>N/.test(panel.text) && /&lt;img src=x/.test(panel.text), 'titles, groups and cells are text', panel.text.slice(-900));
-check(/default-src 'none'/.test(panel.headers['content-security-policy']), 'and no script runs there');
-check(!(await get('/_lyn/admin', { Cookie: bob3 })).text.includes('Wipe'), 'a panel that isn\'t yours isn\'t in the menu');
-same([(await get('/_lyn/admin/Ui.Index.wipe', { Cookie: bob3 })).status, (await post('/_lyn/admin/Ui.Index.wipe', { Cookie: bob3, 'Content-Type': 'application/x-www-form-urlencoded' }, 'sure=yes')).status], [404, 404], 'nor can it be opened or sent');
-const FORM = { Cookie: ann3, 'Content-Type': 'application/x-www-form-urlencoded', Accept: 'text/html' };
-check(!(await get('/_lyn/admin/Ui.Index.wipe?sure=yes', { Cookie: ann3 })).text.includes('wiped'), 'an address alone doesn\'t run an action');
-same((await post('/_lyn/admin/Ui.Index.wipe', { ...FORM, Origin: 'https://evil.example' }, 'sure=yes')).status, 403, 'nor does another site');
-check((await post('/_lyn/admin/Ui.Index.wipe', FORM, 'sure=yes')).text.includes('wiped yes'), 'the form does');
+const AH = { 'X-Lyn-Admin': '1', 'Content-Type': 'application/json' };
+const adminApi = (url, cookie, { method = 'GET', body, headers = {} } = {}) => ask(s, '/_lyn/admin/api/' + url, { method, body, headers: { ...H, ...AH, Cookie: cookie, ...headers } });
+const invoke = (fn, args, cookie, headers) => adminApi('invoke', cookie, { method: 'POST', body: JSON.stringify({ id: `admin_rpc:Ui.Index.${fn}`, args }), headers });
+const schema = (await adminApi('schema', bob3)).json;
+same(schema.items.map(i => [i.title, i.group]), [['<img src=x onerror=alert(1)>', '<b>Shop</b>']], 'titles and groups are data, and a panel that isn\'t yours isn\'t there');
+const cells = await invoke('panel', {}, bob3);
+same([cells.headers['content-type'].split(';')[0], cells.headers['x-content-type-options'], cells.json.result], ['application/json', 'nosniff', [{ '<i>N</i>': '<script>alert(1)</script>' }]], 'cells are JSON, never markup');
+same((await invoke('wipe', { sure: 'yes' }, bob3)).status, 403, 'nor can it be run');
+same((await invoke('wipe', { sure: 'yes' }, ann3, { 'X-Lyn-Admin': '' })).status, 403, 'an action needs the console\'s header');
+same((await invoke('wipe', { sure: 'yes' }, ann3, { Origin: 'https://evil.example' })).status, 403, 'another site can\'t run it');
+same((await invoke('wipe', { sure: 'yes' }, ann3, { 'Sec-Fetch-Site': 'cross-site' })).status, 403, 'nor a page of another site that hides its origin');
+same((await adminApi('invoke', ann3)).status, 405, 'an address alone doesn\'t run an action');
+same((await invoke('wipe', { sure: 'yes' }, ann3)).json.result, { message: 'wiped yes' }, 'the console does');
+same((await adminApi('schema', '')).status, 401, 'the API asks who is there');
+for (const k of ['cache-control', 'x-frame-options', 'cross-origin-resource-policy', 'referrer-policy']) check(guestConsole.headers[k], `the console's answers have ${k}`);
 
 // ---- what goes into a page ----
 const bad = `"><script>alert(1)</script><!--</script>`;
@@ -283,17 +291,17 @@ await s.stop();
 const d = await serve(dir, 8758, { env: { HOSTS: '' } });
 const dev = (url, headers) => ask(d, url, { headers: { Accept: 'text/html', ...headers } });
 same((await dev('/_lyn/studio', { Host: 'localhost:8758' })).status, 200, 'Studio is there in development');
-for (const u of ['/', '/_lyn/studio', '/_lyn/studio/tables?name=users', '/_lyn/admin', '/_lyn/hmr']) same((await dev(u, { Host: 'evil.example:8758' })).status, 403, `${u} under a name that another site made point here`);
-for (const h of ['X-Forwarded-For', 'X-Real-IP', 'Forwarded', 'Via']) same((await dev('/_lyn/studio', { Host: 'localhost', [h]: '1.2.3.4' })).status, 404, `no Studio through a proxy (${h})`);
-same((await ask(d, '/_lyn/studio/jobs', { method: 'POST', headers: { Host: 'localhost', Origin: 'https://evil.example' } })).status, 404, 'nor for a form on another site');
+for (const u of ['/', '/_lyn/studio', '/_lyn/studio/api/db/rows?table=users', '/_lyn/admin', '/_lyn/hmr']) same((await dev(u, { Host: 'evil.example:8758' })).status, 403, `${u} under a name that another site made point here`);
+for (const h of ['X-Forwarded-For', 'X-Real-IP', 'Forwarded', 'Via']) same((await dev('/_lyn/studio', { Host: 'localhost', [h]: '1.2.3.4' })).status, 403, `no Studio through a proxy (${h})`);
+same((await ask(d, '/_lyn/studio/api/cache/flush', { method: 'POST', headers: { Host: 'localhost', Origin: 'https://evil.example', 'X-Lyn-Studio': '1' } })).status, 403, 'nor for a form on another site');
 await d.stop();
 const lan = Object.values(os.networkInterfaces()).flat().find(i => i.family === 'IPv4' && !i.internal)?.address;
 if (lan) {
   const w = await serve(dir, 8758, { args: ['serve', dir, '--port', '8758', '--host', '0.0.0.0'], env: { HOSTS: '' } });
   const from = (url) => new Promise(r => { const c = net.connect(8758, lan); let o = ''; c.on('connect', () => c.write(`GET ${url} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n`)); c.on('data', x => o += x); c.on('error', () => r('error')); c.on('close', () => r(o)); });
   const st = await from('/_lyn/studio');
-  check(/^HTTP\/1.1 404/.test(st), 'with --host 0.0.0.0, Studio is still only for this computer', st.slice(0, 100));
-  check(/^HTTP\/1.1 (401|303)/.test(await from('/_lyn/admin')), 'and admin asks who is there');
+  check(/^HTTP\/1.1 403/.test(st), 'with --host 0.0.0.0, Studio is still only for this computer', st.slice(0, 100));
+  check(/<title>Sign In/.test(await from('/_lyn/admin')), 'and admin asks who is there');
   await w.stop();
 } else console.log('  left out: this computer has no other address, so --host 0.0.0.0 wasn\'t tested');
 done('security');

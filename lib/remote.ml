@@ -42,10 +42,37 @@ let fetcher : (string -> int * string) ref =
           let why = In_channel.input_all err in
           ignore (Unix.close_process_full p);
           match String.rindex_opt text '\n' with
-          | Some i -> (Option.value ~default:0 (int_of_string_opt (String.trim (String.sub text (i + 1) (String.length text - i - 1)))), String.sub text 0 i)
-          | None -> fail "GitHub can't be reached: %s" (String.trim why))
+          | Some i when String.trim (String.sub text (i + 1) (String.length text - i - 1)) <> "000" ->
+              (Option.value ~default:0 (int_of_string_opt (String.trim (String.sub text (i + 1) (String.length text - i - 1)))), String.sub text 0 i)
+          | _ -> fail "GitHub can't be reached: %s" (String.trim why))
 
-let fetch url = !fetcher url
+(** LYN_GITHUB_BASE=http://127.0.0.1:port: GitHub's two hosts answered by a server on this computer instead (api/... and
+    raw/...), for tests of what happens when GitHub is away or answers nonsense. Only outside production, only to
+    this computer. *)
+let local_base () =
+  match Config.get "LYN_GITHUB_BASE" with
+  | Some b when (not (Config.production ())) && (String.starts_with ~prefix:"http://127.0.0.1:" b || String.starts_with ~prefix:"http://localhost:" b) -> Some b
+  | _ -> None
+
+let local_fetch base url =
+  let swap prefix into = if String.starts_with ~prefix url then Some (base ^ into ^ String.sub url (String.length prefix) (String.length url - String.length prefix)) else None in
+  match (match swap "https://api.github.com" "/api" with Some u -> Some u | None -> swap "https://raw.githubusercontent.com" "/raw") with
+  | None -> fail "Only GitHub: %s" url
+  | Some u -> (
+      let args = [| "curl"; "-sS"; "--proto"; "=http"; "--max-time"; "20"; "--max-filesize"; string_of_int max_bytes; "-w"; "\n%{http_code}"; "--"; u |] in
+      match Unix.open_process_args_full "curl" args (Unix.environment ()) with
+      | exception Unix.Unix_error (e, _, _) -> fail "curl can't be run (%s): the Online Explorer needs curl" (Unix.error_message e)
+      | (out, inp, err) as p ->
+          close_out_noerr inp;
+          let text = In_channel.input_all out in
+          let why = In_channel.input_all err in
+          ignore (Unix.close_process_full p);
+          match String.rindex_opt text '\n' with
+          | Some i when i + 1 < String.length text && String.trim (String.sub text (i + 1) (String.length text - i - 1)) <> "000" ->
+              (Option.value ~default:0 (int_of_string_opt (String.trim (String.sub text (i + 1) (String.length text - i - 1)))), String.sub text 0 i)
+          | _ -> fail "GitHub can't be reached: %s" (String.trim why))
+
+let fetch url = match local_base () with Some b -> local_fetch b url | None -> !fetcher url
 
 let commits : (string, string * float) Hashtbl.t = Hashtbl.create 8
 
@@ -59,6 +86,7 @@ let resolve repo branch =
     | Some (sha, t) when Unix.gettimeofday () -. t < 60. -> Some sha
     | _ -> (
         let status, body = fetch (Printf.sprintf "https://api.github.com/repos/%s/commits/%s" repo branch) in
+        if status = 403 || status = 429 then fail "GitHub refuses for now (HTTP %d, its rate limit): try again in a while" status;
         if List.mem status [ 404; 409; 422 ] then None
         else
           match (status, Json.parse body) with
