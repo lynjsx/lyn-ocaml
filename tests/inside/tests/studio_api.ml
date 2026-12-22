@@ -1,0 +1,134 @@
+(* Studio's API from inside (Studio.handle): who it answers, and each action where its edges are *)
+
+module S = Lyn.Studio
+module H = Lyn.Http
+
+let ask ?(meth = "GET") ?(peer = "127.0.0.1") ?(headers = [ ("Host", "localhost"); ("X-Lyn-Studio", "1") ]) ?(body = "") path =
+  let a = S.handle (H.Request.make ~peer ~body ~headers meth ("/_lyn/studio" ^ path)) in
+  (a.status, match Json.parse a.body with Ok j -> j | Error _ -> Json.Str a.body)
+
+let api ?meth ?body path = ask ?meth ?body ("/api/" ^ path)
+let post path body = api ~meth:"POST" ~body path
+let status (s, _) = s
+let err (_, j) = Json.get_string j "error"
+let says part r = Test.contains (err r) part
+
+let () = Test.case "who Studio answers" (fun () ->
+  Test.same (status (ask ~peer:"10.0.0.1" "/api/overview")) 403;
+  Test.check "only this computer" (says "restricted to localhost" (ask ~peer:"10.0.0.1" "/api/overview"));
+  Test.same (status (ask ~headers:[ ("Host", "localhost"); ("Via", "1.1 proxy") ] "/api/overview")) 403;
+  Test.check "a host name that isn't this computer's" (says "doesn't answer to the host name" (ask ~headers:[ ("Host", "evil.example") ] "/api/overview"));
+  Test.check "another site" (says "other sites" (ask ~headers:[ ("Host", "localhost"); ("Sec-Fetch-Site", "cross-site") ] "/api/overview"));
+  Test.check "another origin" (says "Cross-origin" (ask ~headers:[ ("Host", "localhost"); ("Origin", "http://evil.example") ] "/api/overview"));
+  Test.same (List.map (fun (meth, p) -> status (ask ~meth p)) [ ("GET", ""); ("HEAD", "/"); ("POST", ""); ("GET", "/nothing"); ("GET", "/api/nothing") ]) [ 200; 200; 405; 404; 404 ];
+  (* a guard of the app's: exactly true lets in, from anywhere; false, or an exception, doesn't *)
+  Test.same (S.on ()) false;
+  S.enable ~guard:(fun r -> match H.Request.header r "x-key" with Some "k" -> true | Some "boom" -> failwith "boom" | _ -> false) ~allowed_hosts:[ "studio.example" ] ~production:true ();
+  Fun.protect ~finally:(fun () -> S.guard := None; S.hosts := []; S.in_production := false) (fun () ->
+      Test.same (S.on ()) true;
+      let from_afar key = status (ask ~peer:"10.0.0.1" ~headers:[ ("Host", "studio.example"); ("X-Lyn-Studio", "1"); ("X-Key", key) ] "/api/routes") in
+      Test.same (List.map from_afar [ "k"; "no"; "boom" ]) [ 200; 403; 403 ];
+      Test.check "with names allowed, only those" (says "host name" (ask "/api/routes"));
+      Test.check "and the guard decides, on this computer too" (says "Forbidden" (ask ~headers:[ ("Host", "studio.example"); ("X-Lyn-Studio", "1") ] "/api/routes"));
+      Test.check "nor another name" (says "host name" (ask ~peer:"10.0.0.1" ~headers:[ ("Host", "localhost"); ("X-Key", "k") ] "/api/routes"));
+      S.enable ();
+      Test.same (!S.guard <> None, !S.hosts, !S.in_production) (true, [], false)))
+
+let () = Test.case "the parts, and what the compiler didn't write" (fun () ->
+  let o = snd (api "overview") in
+  Test.same (List.mem (Json.get_string o "navigation") [ "spa"; "mpa" ], Json.get_int o "filesCount", Json.get o "lastCompile") (true, 0, Some Json.Null);
+  Test.check "the framework and its text" (Json.get o "framework" <> None && Json.get o "text" <> None);
+  let r = snd (api "routes") in
+  Test.check "the index page, with no layouts from lyno serve" (List.exists (fun p -> Json.get_string p "path" = "/" && Json.get p "layouts" = Some (Json.Arr [])) (Json.get_array r "pages"));
+  Test.same (status (api "middlewares"), status (api "services"), status (api "diagnostics"), status (api "ui/catalog")) (200, 200, 200, 200))
+
+let () = Test.case "the database: not there, and SQL that only reads" (fun () ->
+  let opened = !Sql.opened in
+  Sql.opened := None;
+  Fun.protect ~finally:(fun () -> Sql.opened := opened) (fun () ->
+      Test.same (Json.get (snd (api "db/tables")) "connected") (Some (Json.Bool false));
+      Test.same (Json.get (snd (api "migrations")) "connected") (Some (Json.Bool false));
+      Test.same (Json.get (snd (api "queue")) "connected") (Some (Json.Bool false));
+      Test.same (List.map (fun p -> status (post p "{}")) [ "db/query"; "migrations/run"; "migrations/rollback"; "queue/work"; "queue/retry"; "queue/forget" ]) [ 400; 400; 400; 400; 400; 400 ];
+      Test.same (status (api "db/rows?table=x")) 400);
+  ignore (Sql.count "SELECT 1" []);
+  Sql.batch "CREATE TABLE IF NOT EXISTS inside_t (id INTEGER PRIMARY KEY, name TEXT DEFAULT 'n', n REAL DEFAULT 1.5, k INTEGER DEFAULT 3, b BLOB, x DEFAULT (1+1))";
+  ignore (Sql.run "INSERT INTO inside_t (name, b) VALUES ('a', x'00ff')" []);
+  let cols = Json.get_array (List.find (fun t -> Json.get_string t "name" = "inside_t") (Json.get_array (snd (api "db/tables")) "tables")) "columns" in
+  Test.same (List.map (fun c -> Json.get c "default") cols) [ Some Json.Null; Some (Json.Str "'n'"); Some (Json.Str "1.5"); Some (Json.Str "3"); Some Json.Null; Some (Json.Str "1+1") ];
+  Test.same (List.map (fun c -> Json.get_string c "type") cols) [ "INTEGER"; "TEXT"; "REAL"; "INTEGER"; "BLOB"; "" ];
+  let q ?(allow = false) sql = post "db/query" (Json.to_string (Obj [ ("sql", Str sql); ("allowWrite", Bool allow) ])) in
+  Test.same (status (q "")) 400;
+  Test.check "not SQL" (status (q "SELEC nothing") = 400);
+  Test.check "nothing" (says "no statement" (q "-- just a comment"));
+  Test.check "two" (says "more than one statement" (q "SELECT 1; SELECT 2"));
+  Test.check "a write" (says "changes the database" (q "DELETE FROM inside_t"));
+  Test.same (Json.get_int (snd (q ~allow:true "UPDATE inside_t SET name = 'b'")) "affected") 1;
+  Test.check "a write that fails" (status (q ~allow:true "INSERT INTO nowhere VALUES (1)") = 400);
+  Test.same (List.map (fun r -> Json.get r "b") (Json.get_array (snd (q "SELECT b FROM inside_t")) "rows")) [ Some (Json.Str "<2 bytes>") ];
+  Test.check "a read that fails as it runs" (status (q "SELECT abs(-9223372036854775808)") = 400);
+  Test.same (status (api "db/rows?table=nope"), status (api "db/rows")) (404, 404);
+  let rows = snd (api "db/rows?table=inside_t&page=0&perPage=1000") in
+  Test.same (Json.get_int rows "page", Json.get_int rows "perPage", Json.get rows "hasMore") (1, 100, Some (Json.Bool false));
+  Sql.batch "DROP TABLE inside_t")
+
+let () = Test.case "migrations written in the code, and the queue with nothing in it" (fun () ->
+  Sql.migrate [ ("inside_001", "CREATE TABLE IF NOT EXISTS inside_m (id INTEGER PRIMARY KEY)") ];
+  let m = Json.get_array (snd (api "migrations")) "migrations" in
+  Test.check "Sql.migrate's, as ran" (List.exists (fun j -> Json.get_string j "migration" = "inside_001 (Sql.migrate)" && Json.get_string j "status" = "ran") m);
+  Test.same (Json.get_array (snd (post "migrations/rollback" "{}")) "rolledBack") [];
+  let q = snd (api "queue") in
+  Test.same (Json.get q "initialized", Json.get_int (Option.get (Json.get q "stats")) "pending") (Some (Json.Bool false), 0);
+  Test.check "retry needs an id" (says "failed job id" (post "queue/retry" {|{"id":0}|}));
+  Test.check "forget needs an id" (says "failed job id" (post "queue/forget" {|{"id":"x"}|}));
+  Test.same (Json.get_int (snd (post "queue/work" {|{"queue":" a, ,b ","maxJobs":1000}|})) "processed") 0;
+  Test.same (Json.get_int (snd (post "queue/retry" {|{"id":12345}|})) "retried", Json.get (snd (post "queue/retry" {|{"id":12345}|})) "jobId") (0, Some Json.Null);
+  Test.same (Json.get (snd (post "queue/forget" {|{"id":12345}|})) "ok") (Some (Json.Bool false));
+  Test.same (Json.get_int (snd (post "queue/retry" {|{"all":true}|})) "retried", Json.get_int (snd (post "queue/forget" {|{"all":"1"}|})) "removed") (0, 0))
+
+let () = Test.case "caches, impersonation and secrets" (fun () ->
+  let module C = Lyn.Cache in
+  let c : (string, string) C.t = C.make ~seconds:60 ~name:"inside" () in
+  C.put c "k" "the value";
+  let n : (int, string) C.t = C.make ~seconds:60 ~name:"numbers" () in
+  C.put n 5 "five";
+  let f : (float, string) C.t = C.make ~seconds:60 () in
+  C.put f 1.5 "x";
+  let t : (int * string, string) C.t = C.make ~seconds:60 ~name:"tuples" () in
+  C.put t (1, "a") "x";
+  let ch : (in_channel, string) C.t = C.make ~seconds:60 ~name:"channels" () in
+  C.put ch stdin "x";
+  let gone : (string, string) C.t = C.make ~seconds:0 ~name:"gone" () in
+  C.put gone "old" "x";
+  let keys = List.map (fun j -> Json.get_string j "key") (Json.get_array (snd (api "cache")) "entries") in
+  Test.check "the keys, not the values" (List.mem "inside: k" keys && List.mem "numbers: 5" keys && List.exists (fun k -> Test.contains k ": 1.5") keys && not (Test.contains (String.concat " " keys) "the value"));
+  Test.check "a key of another shape, by its shape" (List.exists (fun k -> String.starts_with ~prefix:"tuples: #" k && k <> "tuples: #?") keys && List.mem "channels: #?" keys);
+  Test.check "not one that ran out" (not (List.mem "gone: old" keys));
+  Test.same (status (post "cache/forget" "{}")) 422;
+  Test.same (Json.get (snd (post "cache/forget" {|{"key":"numbers: 5"}|})) "ok", Json.get (snd (post "cache/forget" {|{"key":"numbers: 6"}|})) "ok") (Some (Json.Bool true), Some (Json.Bool false));
+  Test.same (C.find n 5) None;
+  Test.same (status (post "cache/flush" "{}")) 200;
+  Test.same (C.find c "k") None;
+  (* impersonation: who, by id or email, and refusals *)
+  Test.check "an id or an email" (says "account id or email" (post "impersonation/start" "{}"));
+  Test.check "an email nobody has" (says "account id or email" (post "impersonation/start" {|{"email":"nobody@example.com"}|}));
+  Test.same (status (post "impersonation/start" {|{"id":"42"}|})) 400;
+  Test.same (Json.get (snd (post "impersonation/stop" "{}")) "isImpersonating") (Some (Json.Bool false));
+  Test.same (Json.get (snd (api "impersonation")) "impersonatorId") (Some Json.Null);
+  (* a secret's value only by POST, and only a key that is there *)
+  Hashtbl.replace Lyn.Config.file "INSIDE_SECRET" "abcdefghijklmnopq";
+  Test.same (status (post "env/reveal" {|{"key":"nope"}|}), status (post "env/reveal" "{}"), status (api "env/reveal")) (404, 404, 405);
+  Test.same (Json.get_string (snd (post "env/reveal" {|{"key":"INSIDE_SECRET"}|})) "value") "abcdefghijklmnopq";
+  Hashtbl.remove Lyn.Config.file "INSIDE_SECRET")
+
+let () = Test.case "the UI kit's calls: what they need" (fun () ->
+  Test.same (List.map (fun (p, b) -> status (post p b)) [ ("ui/add", "{}"); ("ui/crud", "{}"); ("ui/export", "{}"); ("ui/export", {|{"file":"../x.lyno"}|}); ("ui/export", {|{"file":"/etc/x.lyno"}|}); ("ui/install", "{}"); ("ui/remote/install", "{}") ])
+    [ 400; 400; 400; 400; 400; 400; 400 ];
+  Test.same (status (post "ui/export" {|{"file":"ui/pages/index.lyno"}|})) 404;
+  Test.same (status (api "ui/remote/preview")) 400;
+  Test.same (status (ask ~headers:[ ("Host", "localhost"); ("Sec-Fetch-Site", "same-origin") ] "/api/ui/remote/demo?file=a.lyno")) 400;
+  Test.same (S.repo_branch (function "repo" -> "" | _ -> "")) (Lyn.Port_info.components_repo, "main");
+  Test.same (S.repo_branch (function "repo" -> "o/r" | _ -> "dev")) ("o/r", "dev");
+  Test.same (S.rel (Filename.concat (Sys.getcwd ()) "a/b.lyno"), S.rel "/elsewhere/c.lyno") ("a/b.lyno", "/elsewhere/c.lyno");
+  Test.same (S.inside_root "/nonexistent/for/lyn.lyno") false;
+  Test.check "a model that isn't a name" (says "isn't a name for a table" (post "ui/crud" {|{"model":"9lives"}|})))

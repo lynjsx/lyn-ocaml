@@ -17,7 +17,7 @@ let show_key (k : Obj.t) =
   else if Obj.tag k = Obj.double_tag then Printf.sprintf "%g" (Obj.obj k : float)
   else try "#" ^ String.sub (Digest.to_hex (Digest.string (Marshal.to_string k [ Marshal.No_sharing; Marshal.Closures ]))) 0 12 with _ -> "#?"
 
-let size (v : Obj.t) = try Obj.reachable_words v * (Sys.word_size / 8) with _ -> 0
+let size (v : Obj.t) = Obj.reachable_words v * (Sys.word_size / 8)
 
 let make ~seconds ?(most = 1000) ?name () =
   let c = { seconds = float_of_int seconds; most; lock = Mutex.create (); table = Hashtbl.create 16 } in

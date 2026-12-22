@@ -75,7 +75,7 @@ let studio_url () = if Studio.on () then Json.Str Studio.prefix else Json.Null
 let loopback (r : Http.Request.t) = Studio.loopback r && not (Studio.proxied r)
 let env_str k = match Config.get k with Some v when String.trim v <> "" -> Some (String.trim v) | _ -> None
 let env_credentials () = env_str "LYN_ADMIN_PASSWORD" <> None || env_str "LYN_ADMIN_PASSWORD_HASH" <> None
-let users_table () = try Auth.has_table "users" with _ -> false
+let users_table () = Auth.has_table "users"
 
 (** The columns of the users table that hold a password's hash *)
 let password_column () = let cols = Auth.columns "users" in List.find_opt (fun c -> List.mem c cols) [ "password_hash"; "password"; "hash" ]
@@ -244,11 +244,11 @@ let api_login (r : Http.Request.t) =
                 | None when env_credentials () ->
                     let name = Option.value ~default:"admin" (match env_str "LYN_ADMIN_EMAIL" with Some u -> Some u | None -> env_str "LYN_ADMIN_USER") in
                     let user_ok = Crypto.constant_time_eq (String.lowercase_ascii name) (String.lowercase_ascii identity) in
+                    (* the hash when there is one, else the password (env_credentials says one of them is there) *)
                     let pass_ok =
-                      match (env_str "LYN_ADMIN_PASSWORD_HASH", env_str "LYN_ADMIN_PASSWORD") with
-                      | Some h, _ -> (try Crypto.verify_password password h with _ -> false)
-                      | None, Some p -> Crypto.constant_time_eq (Crypto.sha256_hex p) (Crypto.sha256_hex password)
-                      | None, None -> false
+                      match env_str "LYN_ADMIN_PASSWORD_HASH" with
+                      | Some h -> Crypto.verify_password password h
+                      | None -> Crypto.constant_time_eq (Crypto.sha256_hex (Option.value ~default:"" (env_str "LYN_ADMIN_PASSWORD"))) (Crypto.sha256_hex password)
                     in
                     if user_ok && pass_ok then Some (env_user (), "env", env_mark (Crypto.random_hex 8), None) else None
                 | None when users_table () && password_column () <> None ->
