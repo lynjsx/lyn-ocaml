@@ -26,25 +26,28 @@ let image_file f = safe_path f && List.exists (Filename.check_suffix (String.low
 
 let raw_url repo commit file = Printf.sprintf "https://raw.githubusercontent.com/%s/%s/%s" repo commit (String.concat "/" (List.map Http.url_encode (String.split_on_char '/' file)))
 
+(** curl's answer: the status (by -w "\n%{http_code}") and the body *)
+let curl args =
+  match Unix.open_process_args_full "curl" (Array.append [| "curl" |] args) (Unix.environment ()) with
+  | exception Unix.Unix_error (e, _, _) -> fail "curl can't be run (%s): the Online Explorer needs curl" (Unix.error_message e)
+  | (out, inp, err) as p -> (
+      close_out_noerr inp;
+      let text = In_channel.input_all out in
+      let why = In_channel.input_all err in
+      ignore (Unix.close_process_full p);
+      (* what -w wrote, after the last newline *)
+      let code = List.nth (List.rev (String.split_on_char '\n' text)) 0 in
+      match int_of_string_opt (String.trim code) with
+      | Some n when n > 0 -> (n, String.sub text 0 (max 0 (String.length text - String.length code - 1)))
+      | _ -> fail "GitHub can't be reached: %s" (String.trim why))
+
 (** GET url: its status and body. Only https, at most 5 MB, 20 s. *)
 let fetcher : (string -> int * string) ref =
   ref (fun url ->
       if not (String.starts_with ~prefix:"https://" url) then fail "Only https addresses: %s" url;
-      let args =
-        [| "curl"; "-sS"; "-L"; "--proto"; "=https"; "--proto-redir"; "=https"; "--max-redirs"; "3"; "--max-time"; "20"; "--max-filesize"; string_of_int max_bytes; "-H"; "User-Agent: lyn-ocaml-studio";
-           "-H"; "Accept: application/vnd.github+json"; "-w"; "\n%{http_code}"; "--"; url |]
-      in
-      match Unix.open_process_args_full "curl" args (Unix.environment ()) with
-      | exception Unix.Unix_error (e, _, _) -> fail "curl can't be run (%s): the Online Explorer needs curl" (Unix.error_message e)
-      | (out, inp, err) as p ->
-          close_out_noerr inp;
-          let text = In_channel.input_all out in
-          let why = In_channel.input_all err in
-          ignore (Unix.close_process_full p);
-          match String.rindex_opt text '\n' with
-          | Some i when String.trim (String.sub text (i + 1) (String.length text - i - 1)) <> "000" ->
-              (Option.value ~default:0 (int_of_string_opt (String.trim (String.sub text (i + 1) (String.length text - i - 1)))), String.sub text 0 i)
-          | _ -> fail "GitHub can't be reached: %s" (String.trim why))
+      curl
+        [| "-sS"; "-L"; "--proto"; "=https"; "--proto-redir"; "=https"; "--max-redirs"; "3"; "--max-time"; "20"; "--max-filesize"; string_of_int max_bytes; "-H"; "User-Agent: lyn-ocaml-studio";
+           "-H"; "Accept: application/vnd.github+json"; "-w"; "\n%{http_code}"; "--"; url |])
 
 (** LYN_GITHUB_BASE=http://127.0.0.1:port: GitHub's two hosts answered by a server on this computer instead (api/... and
     raw/...), for tests of what happens when GitHub is away or answers nonsense. Only outside production, only to
@@ -58,19 +61,7 @@ let local_fetch base url =
   let swap prefix into = if String.starts_with ~prefix url then Some (base ^ into ^ String.sub url (String.length prefix) (String.length url - String.length prefix)) else None in
   match (match swap "https://api.github.com" "/api" with Some u -> Some u | None -> swap "https://raw.githubusercontent.com" "/raw") with
   | None -> fail "Only GitHub: %s" url
-  | Some u -> (
-      let args = [| "curl"; "-sS"; "--proto"; "=http"; "--max-time"; "20"; "--max-filesize"; string_of_int max_bytes; "-w"; "\n%{http_code}"; "--"; u |] in
-      match Unix.open_process_args_full "curl" args (Unix.environment ()) with
-      | exception Unix.Unix_error (e, _, _) -> fail "curl can't be run (%s): the Online Explorer needs curl" (Unix.error_message e)
-      | (out, inp, err) as p ->
-          close_out_noerr inp;
-          let text = In_channel.input_all out in
-          let why = In_channel.input_all err in
-          ignore (Unix.close_process_full p);
-          match String.rindex_opt text '\n' with
-          | Some i when i + 1 < String.length text && String.trim (String.sub text (i + 1) (String.length text - i - 1)) <> "000" ->
-              (Option.value ~default:0 (int_of_string_opt (String.trim (String.sub text (i + 1) (String.length text - i - 1)))), String.sub text 0 i)
-          | _ -> fail "GitHub can't be reached: %s" (String.trim why))
+  | Some u -> curl [| "-sS"; "--proto"; "=http"; "--max-time"; "20"; "--max-filesize"; string_of_int max_bytes; "-w"; "\n%{http_code}"; "--"; u |]
 
 let fetch url = match local_base () with Some b -> local_fetch b url | None -> !fetcher url
 
@@ -204,7 +195,8 @@ let list ~repo ~branch ~refresh : Json.t =
                       finish repo branch "github-tree" (from_tree repo commit paths) (Some commit)
                   | Error _ -> fail "GitHub's answer about %s isn't JSON" repo))
       in
-      (try Sql.mkdir (Filename.dirname cache); Out_channel.with_open_bin cache (fun oc -> output_string oc (Json.to_string result)) with Sys_error _ -> ());
+      (* a folder it can't write in (a read-only project) only means no cache *)
+      (try Sql.mkdir (Filename.dirname cache); Out_channel.with_open_bin cache (fun oc -> output_string oc (Json.to_string result)) with Sys_error _ | Unix.Unix_error _ -> ());
       result
 
 (** A remote file as text, at one commit: { file, kind, source, bundle, repo, branch, commit, url, sha256 } *)
