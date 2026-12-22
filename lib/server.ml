@@ -38,9 +38,8 @@ let dispatch (r : Http.Request.t) : Http.Response.t =
   else if r.path = "/_lyn/hmr" && Page.development () then
     Http.Response.json (Obj [ ("code", Str (Lazy.force build_id)); ("css", Str (Crypto.sha256_hex (stamp App.it.public))) ]) |> Http.Response.with_header "Cache-Control" "no-store"
   else if prefixed "/_lyn/files/" r.path && r.meth <> "POST" then Storage.answer r (Http.url_decode ~plus:false (after "/_lyn/files/" r.path))
-  else if r.path = "/_lyn/admin" || prefixed "/_lyn/admin/" r.path then Page.guarded r "admin" (fun () -> Admin.answer r)
-  else if (r.path = "/_lyn/studio" || prefixed "/_lyn/studio/" r.path) && Page.development () && local_peer r && (not (Http.Request.behind_proxy r)) && (not (forwarded r)) && not (Request.cross_site r && r.meth <> "GET") then
-    Page.guarded r "studio" (fun () -> Studio.answer r)
+  else if r.path = "/_lyn/admin" || prefixed "/_lyn/admin/" r.path then Console.handle r
+  else if (r.path = "/_lyn/studio" || prefixed "/_lyn/studio/" r.path) && Studio.on () then Studio.handle r
   else if prefixed "/_lyn/" r.path then (
     match List.assoc_opt (after "/_lyn/" r.path) Runtime_assets.files with
     | Some s when r.meth = "GET" || r.meth = "HEAD" ->
@@ -52,7 +51,13 @@ let handle (r : Http.Request.t) : Http.Response.t =
   Ctx.run (fun c ->
       Request.Slot.set r;
       let t = Unix.gettimeofday () in
-      let a = Page.guarded r (r.meth ^ " " ^ r.path) (fun () -> dispatch r) in
+      let route () : Json.t =
+        match List.find_opt (fun (x : Page.route) -> (x.meth = r.meth || (x.meth = "GET" && r.meth = "HEAD")) && Page.matches x (Page.segs r.path) <> None) !Page.routes with
+        | Some x -> Obj [ ("path", Str x.path); ("component", Str x.name) ]
+        | None -> Null
+      in
+      let user () : Json.t = match Auth.current () with Some u -> Auth.user_json u | None -> Null in
+      let a = Profiler.around r ~user ~route (fun () -> Middleware.wrap (fun r -> Page.guarded r (r.meth ^ " " ^ r.path) (fun () -> dispatch r)) r) in
       let a = List.fold_left (fun a (k, v) -> Http.Response.add_header k v a) a (List.rev c.headers) in
       let default k v a = if Http.Response.header a k = None then Http.Response.with_header k v a else a in
       let a = a |> default "X-Content-Type-Options" "nosniff" |> default "Referrer-Policy" "strict-origin-when-cross-origin" |> default "X-Frame-Options" "SAMEORIGIN" in
@@ -82,6 +87,8 @@ let start () =
   let stop _ = exit 0 in
   Sys.set_signal Sys.sigterm (Signal_handle stop);
   Sys.set_signal Sys.sigint (Signal_handle stop);
+  if Page.development () then Profiler.start ();
+  Profiler.rpc_names := (fun n -> match Hashtbl.find_opt Rpc.all n with Some f -> f.names | None -> []);
   Queue.start ();
   Schedule.start ()
 
@@ -93,6 +100,15 @@ let main () =
     | [] -> ()
     | a :: _ -> failwith (Printf.sprintf "%s isn't understood. There are --port 8000 and --host 127.0.0.1" a)
   in
+  match Sys.getenv_opt "LYN_RENDER" with
+  | Some path when path <> "" ->
+      (* renders one page and prints it: Studio's component demos are made this way *)
+      ignore (Config.env ());
+      let r = Http.Request.make ~headers:[ ("host", "localhost"); ("accept", "text/html") ] "GET" path in
+      let a = handle r in
+      print_string a.body;
+      exit (if a.status < 400 then 0 else 1)
+  | _ ->
   match
     (* `lyno serve` listens already, and gives the socket along *)
     let given = Sys.getenv_opt "LYN_SOCKET" = Some "1" in

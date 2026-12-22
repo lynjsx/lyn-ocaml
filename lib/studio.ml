@@ -1,83 +1,604 @@
-(** /_lyn/studio: what the app consists of, its tables, jobs and mail. Only in development, and only for a browser on
-    this computer. *)
+(** Lyn Studio at /_lyn/studio: the page every Lyn port shows (lib/ui/studio.html) and the API it calls
+    (docs/studio-api.md). Only in development, and only for a browser on this computer, unless the app opens it with
+    Studio.enable. Mutations need POST, the X-Lyn-Studio header and the same origin. *)
 
-let menu = [ ("App", [ ("Addresses", "/_lyn/studio"); ("Components", "/_lyn/studio/components"); ("Server functions", "/_lyn/studio/functions"); ("Schedules", "/_lyn/studio/schedules") ]); ("Data", [ ("Tables", "/_lyn/studio/tables"); ("Jobs", "/_lyn/studio/jobs"); ("Mail", "/_lyn/studio/mail") ]) ]
+let prefix = "/_lyn/studio"
+let header = "x-lyn-studio"
 
-let guards l = String.concat ", " (List.map (function Guard.Auth -> "auth" | Permission p -> "permission " ^ p | Role r -> "role " ^ r | Rate (n, s) -> Printf.sprintf "%d in %d s" n s | Public -> "public") l)
+(* ---- what the app can say ---- *)
 
-let cell = function Sqlite.Null -> "NULL" | Int i -> Int64.to_string i | Float f -> Ui.float_text f | Text s -> if String.length s > 200 then String.sub s 0 200 ^ "..." else s | Blob s -> Printf.sprintf "%d bytes" (String.length s)
+let guard : (Http.Request.t -> bool) option ref = ref None
+let hosts : string list ref = ref []
+let in_production = ref false
 
-(** The Components page: fetches the graph and draws it with studio-graph.js (Studio_graph), the view every Lyn port
-    has *)
-let components_js =
-  {|// Lyn Studio, Components: the component graph, drawn by studio-graph.js
-(function () {
-  'use strict';
-  const box = document.getElementById('lyn-graph');
-  const fail = why => {
-    const p = document.createElement('p');
-    p.className = 'note bad';
-    p.textContent = 'The component graph can\'t be shown: ' + why;
-    box.replaceChildren(p);
-  };
-  fetch('/_lyn/studio/api/graph', { headers: { Accept: 'application/json' }, cache: 'no-store' })
-    .then(r => r.json().catch(() => ({ error: 'HTTP ' + r.status })).then(d => {
-      if (!r.ok || !d || d.error) fail((d && d.error) || 'HTTP ' + r.status);
-      else window.LynGraph.mount(box, d);
-    }))
-    .catch(e => fail(String(e)));
-})();
-|}
+(** Opens Studio to whom guard lets in (exactly true), also in production when production is true, and at the host
+    names given *)
+let enable ?guard:g ?(allowed_hosts = []) ?(production = false) () =
+  (match g with Some f -> guard := Some f | None -> ());
+  hosts := allowed_hosts;
+  in_production := production
 
-let script s = Http.Response.make ~kind:"text/javascript; charset=utf-8" s |> Http.Response.with_header "Cache-Control" "no-store"
+(* ---- answers ---- *)
 
-(** What `lyno serve` wrote into .lyn-cache/graph.json for this build: the graph, or {"error": ...} *)
-let graph () =
-  let no why = Http.Response.make ~status:500 ~kind:"application/json; charset=utf-8" (Json.to_string (Obj [ ("error", Str why) ])) in
-  match Sys.getenv_opt "LYN_GRAPH" with
-  | None | Some "" -> no "the component graph is made by `lyno serve`, and this program wasn't started by it"
-  | Some p -> (
-      match In_channel.with_open_bin p In_channel.input_all with
-      | s -> Http.Response.make ~status:(if String.starts_with ~prefix:"{\"error\"" s then 500 else 200) ~kind:"application/json; charset=utf-8" s
-      | exception Sys_error _ -> no "lyno serve hasn't made the component graph yet")
+let json ?(status = 200) (j : Json.t) = Http.Response.json ~status j |> Http.Response.with_header "Cache-Control" "no-store"
+let error status m = json ~status (Obj [ ("error", Str m) ])
+
+exception Answer of Http.Response.t
+
+let stop status m = raise (Answer (error status m))
+
+(* ---- guards ---- *)
+
+let host_name raw =
+  let h = String.lowercase_ascii (String.trim raw) in
+  if h = "" then None
+  else if h.[0] = '[' then (match String.index_opt h ']' with Some e when e > 1 -> Some (String.sub h 1 (e - 1)) | _ -> None)
+  else if List.length (String.split_on_char ':' h) > 2 then Some h
+  else match String.rindex_opt h ':' with Some i -> (match String.sub h 0 i with "" -> None | n -> Some n) | None -> Some h
+
+let is_ipv4 h =
+  match String.split_on_char '.' h with
+  | [ _; _; _; _ ] as l -> List.for_all (fun p -> p <> "" && String.length p <= 3 && String.for_all (fun c -> c >= '0' && c <= '9') p && int_of_string p <= 255) l
+  | _ -> false
+
+let is_ipv6 h = String.contains h ':' && String.for_all (fun c -> match c with '0' .. '9' | 'a' .. 'f' | ':' | '.' -> true | _ -> false) h
+let is_ip h = is_ipv4 h || is_ipv6 h
+
+(** The host names the developer allowed: in .env or the environment (comma-separated), and in the app's code *)
+let names_allowed env extra =
+  let from_env = List.concat_map (fun v -> String.split_on_char ',' v) (List.filter_map Fun.id [ Hashtbl.find_opt Config.file env; Sys.getenv_opt env ]) in
+  List.sort_uniq compare (List.filter_map (fun h -> if String.trim h = "" then None else host_name h) (extra @ from_env))
+
+(** DNS rebinding: a page on another site that points its own name at 127.0.0.1 gives itself away by Host *)
+let host_error ~env ~guarded ~extra ~what (r : Http.Request.t) =
+  let allowed = names_allowed env extra in
+  if guarded && allowed = [] then None
+  else
+    match Http.Request.header r "host" with
+    | None -> None
+    | Some raw when String.trim raw = "" -> None
+    | Some raw -> (
+        let name = host_name raw in
+        match name with
+        | Some n when List.mem n allowed -> None
+        | Some n when (not guarded) && (n = "localhost" || String.ends_with ~suffix:".localhost" n || is_ip n) -> None
+        | _ ->
+            let shown = Option.value ~default:(String.trim raw) name in
+            Some
+              (Printf.sprintf
+                 "%s doesn't answer to the host name '%s': only to localhost, *.localhost, IP addresses and the names you allow, so that a page on another site can't reach it through DNS rebinding. To open it at this name, add %s=%s to .env"
+                 what shown env shown))
+
+let has_port hp = if hp <> "" && hp.[0] = '[' then (match String.index_opt hp ']' with Some e -> e + 1 < String.length hp && hp.[e + 1] = ':' | None -> false) else String.contains hp ':'
+
+(** An origin's host:port, with the scheme's port when it names none *)
+let origin_host o =
+  match Http.find o "://" 0 with
+  | None -> None
+  | Some i ->
+      let scheme = String.lowercase_ascii (String.sub o 0 i) in
+      let rest = String.sub o (i + 3) (String.length o - i - 3) in
+      let hp = String.lowercase_ascii (match String.index_opt rest '/' with Some j -> String.sub rest 0 j | None -> rest) in
+      if hp = "" then None else Some (if has_port hp then hp else hp ^ ":" ^ if scheme = "https" then "443" else "80")
+
+let with_port host origin = if has_port host then host else host ^ ":" ^ if String.starts_with ~prefix:"https:" (String.lowercase_ascii origin) then "443" else "80"
+
+(** An Origin (other than "null") that isn't this host *)
+let cross_origin (r : Http.Request.t) =
+  match Http.Request.header r "origin" with
+  | None | Some "null" -> false
+  | Some o -> (
+      let host = String.lowercase_ascii (String.trim (Option.value ~default:"" (Http.Request.header r "host"))) in
+      match origin_host o with Some oh -> host = "" || oh <> with_port host o | None -> true)
+
+let fetch_site r = Option.map (fun s -> String.lowercase_ascii (String.trim s)) (Http.Request.header r "sec-fetch-site")
+
+(** A call from Studio's own page: X-Lyn-Studio: 1, not from another site *)
+let studio_call r f =
+  if Http.Request.header r header <> Some "1" then error 403 "Missing X-Lyn-Studio header"
+  else if (match fetch_site r with Some s -> s <> "same-origin" && s <> "none" | None -> false) then error 403 "Cross-site requests to Lyn Studio are not allowed"
+  else if cross_origin r then error 403 "Cross-origin requests to Lyn Studio are not allowed"
+  else f ()
+
+let mutation (r : Http.Request.t) f =
+  if r.meth <> "POST" then error 405 "Method Not Allowed" |> Http.Response.with_header "Allow" "POST" else studio_call r f
+
+(** A page in Studio's own iframe, which can't carry a header: the browser must say it is from the same origin *)
+let frame (r : Http.Request.t) f =
+  if fetch_site r <> Some "same-origin" then Http.Response.text ~status:403 "Lyn Studio only shows this page inside Studio itself (it needs a browser that sends Sec-Fetch-Site: same-origin)."
+  else if cross_origin r then error 403 "Cross-origin requests to Lyn Studio are not allowed"
+  else f ()
+
+let loopback (r : Http.Request.t) = r.peer = "::1" || String.starts_with ~prefix:"127." r.peer
+
+(** A proxy on this computer makes every visitor look local: what it adds gives it away *)
+let proxied (r : Http.Request.t) =
+  Http.Request.behind_proxy r || List.exists (fun h -> Http.Request.header r h <> None) [ "x-forwarded-for"; "x-forwarded-host"; "x-forwarded-proto"; "x-real-ip"; "forwarded"; "via" ]
+
+(* ---- the page ---- *)
+
+(** studio.html with the graph view in its one placeholder *)
+let page_html () =
+  let p = "__STUDIO_GRAPH_JS__" in
+  let s = Shared_ui.studio in
+  match Http.find s p 0 with
+  | Some i -> String.sub s 0 i ^ Shared_ui.studio_graph ^ String.sub s (i + String.length p) (String.length s - i - String.length p)
+  | None -> s
+
+(** What the page needs, and nothing else: its own inline code and styles, this server, its own iframes (the
+    component demos), and the preview pictures of the Online Explorer, which are on GitHub *)
+let csp =
+  "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src 'self' data: https://raw.githubusercontent.com; connect-src 'self'; frame-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'"
+
+let page () =
+  Http.Response.html (page_html ())
   |> Http.Response.with_header "Cache-Control" "no-store"
+  |> Http.Response.with_header "X-Content-Type-Options" "nosniff"
+  |> Http.Response.with_header "X-Frame-Options" "DENY"
+  |> Http.Response.with_header "Referrer-Policy" "no-referrer"
+  |> Http.Response.with_header "Content-Security-Policy" csp
 
-let answer (r : Http.Request.t) =
-  let page = Look.page ~name:"Lyn Studio" ~menu ~here:r.path in
-  let button what id = Printf.sprintf "<form method=\"post\"><input type=\"hidden\" name=\"id\" value=\"%s\"><button>%s</button></form>" (Html.escape id) what in
-  let with_buttons columns rows = "<table><thead><tr>" ^ String.concat "" (List.map (fun c -> "<th>" ^ Html.escape c ^ "</th>") columns) ^ "<th></th></tr></thead><tbody>"
-    ^ String.concat "" (List.map (fun (r, b) -> "<tr>" ^ String.concat "" (List.map (fun c -> "<td>" ^ Html.escape c ^ "</td>") r) ^ "<td>" ^ b ^ "</td></tr>") rows) ^ "</tbody></table>" in
-  let sent = if r.meth = "POST" then List.assoc_opt "id" (fst (Http.Request.form r)) else None in
-  match Page.segs r.path with
-  | [ _; _ ] ->
-      page "Addresses"
-        (Look.table [ "Method"; "Address"; "What"; "Who" ] (List.map (fun (x : Page.route) -> [ x.meth; x.path; x.name; guards x.guards ]) !Page.routes))
-  | [ _; _; "components" ] ->
-      page ~scripts:[ "/_lyn/studio/graph.js"; "/_lyn/studio/components.js" ] "Components"
-        "<p>Each component with its props, what it renders, the layouts around the pages, and who reads or writes each context. Click a box for more; scroll to zoom, drag to move.</p><div id=\"lyn-graph\"><p>Reading the project...</p></div>"
-  | [ _; _; "graph.js" ] -> script Shared_ui.studio_graph
-  | [ _; _; "components.js" ] -> script components_js
-  | [ _; _; "api"; "graph" ] -> graph ()
-  | [ _; _; "functions" ] ->
-      page "Server functions the browser may call"
-        (Look.table [ "Name"; "Who" ] (List.sort compare (Hashtbl.fold (fun n (f : Rpc.fn) l -> [ n; guards f.guards ] :: l) Rpc.all [])))
-  | [ _; _; "schedules" ] ->
-      (match sent with Some n -> List.iter (fun (t : Schedule.task) -> if t.name = n then Schedule.run t) !Schedule.tasks | None -> ());
-      page "Schedules" (with_buttons [ "When"; "What" ] (List.map (fun (t : Schedule.task) -> ([ t.cron; t.name ], button "Run now" t.name)) !Schedule.tasks))
-  | [ _; _; "jobs" ] ->
-      (match Option.bind sent int_of_string_opt with Some id -> ignore (Queue.retry id) | None -> ());
-      page "Jobs" (with_buttons [ "Id"; "Job"; "Status"; "Tries"; "Error" ]
-        (List.map (fun (j : Queue.entry) -> ([ string_of_int j.id; j.job; j.status; string_of_int j.tried; j.error ], if j.status = "failed" then button "Try again" (string_of_int j.id) else "")) (Queue.recent 100)))
-  | [ _; _; "mail" ] ->
-      page "Mail that would have gone out"
-        (String.concat "" (List.map (fun (m : Mail.message) -> Printf.sprintf "<h2>%s</h2><p>To %s</p><pre>%s</pre>" (Html.escape m.subject) (Html.escape m.to_) (Html.escape m.text)) (Mail.sent ())) |> function "" -> "<p>No mail yet.</p>" | s -> s)
-  | [ _; _; "tables" ] -> (
-      let names = Sql.tables () in
-      let links = "<p>" ^ String.concat " &middot; " (List.map (fun t -> Printf.sprintf "<a href=\"?name=%s\">%s</a>" (Html.escape (Http.url_encode t)) (Html.escape t)) names) ^ "</p>" in
-      match List.assoc_opt "name" r.query with
-      | Some t when List.mem t names ->
-          let rows = Sqlite.query (Sql.db ()) (Printf.sprintf "SELECT * FROM \"%s\" LIMIT 100" (String.concat "\"\"" (String.split_on_char '"' t))) [] in
-          let columns = match rows with r :: _ -> List.map fst r | [] -> [] in
-          page ("Table " ^ t) (links ^ Look.table columns (List.map (fun r -> List.map (fun (_, v) -> cell v) r) rows))
-      | _ -> page "Tables" links)
-  | _ -> raise Fail.Not_found_page
+(* ---- what the compiler wrote ---- *)
+
+let read_file p = In_channel.with_open_bin p In_channel.input_all
+
+(** .lyn-cache/studio.json, which `lyno serve` writes after each build *)
+let data () : Json.t =
+  match Sys.getenv_opt "LYN_STUDIO_DATA" with
+  | None | Some "" -> Obj []
+  | Some p -> ( match read_file p with s -> ( match Json.parse s with Ok j -> j | Error _ -> Obj []) | exception Sys_error _ -> Obj [])
+
+let list d k = Json.get_array d k
+let field (j : Json.t) k = Option.value ~default:Json.Null (Json.get j k)
+let find_by d k key value = List.find_opt (fun j -> Json.get j key = Some (Json.Str value)) (list d k)
+
+(** What `lyno serve` made of the component graph *)
+let graph () =
+  match Sys.getenv_opt "LYN_GRAPH" with
+  | None | Some "" -> error 500 "the component graph is made by `lyno serve`, and this program wasn't started by it"
+  | Some p -> (
+      match read_file p with
+      | s -> Http.Response.make ~status:(if String.starts_with ~prefix:"{\"error\"" s then 500 else 200) ~kind:"application/json; charset=utf-8" s |> Http.Response.with_header "Cache-Control" "no-store"
+      | exception Sys_error _ -> error 500 "lyno serve hasn't made the component graph yet")
+
+(* ---- the parts ---- *)
+
+let str s = Json.Str s
+let strs l = Json.Arr (List.map str l)
+
+let attributes guards =
+  List.map
+    (function
+      | Guard.Auth -> "[@auth]" | Permission p -> Printf.sprintf "[@permission %S]" p | Role r -> Printf.sprintf "[@role %S]" r | Rate (n, s) -> Printf.sprintf "[@rate_limit %d, %d]" n s
+      | Public -> "[@public]")
+    guards
+
+let protected guards = List.exists (function Guard.Auth | Permission _ | Role _ -> true | _ -> false) guards
+
+let secret_key k =
+  let k = String.uppercase_ascii k in
+  List.exists (fun p -> Http.find k p 0 <> None) [ "SECRET"; "KEY"; "PASSWORD"; "PASS"; "TOKEN"; "AUTH"; "PRIVATE"; "CREDENTIAL"; "DSN"; "WEBHOOK" ]
+
+(** The ends of a value, by character, and its middle hidden; a short value hidden whole *)
+let mask_middle v =
+  let n = String.length v in
+  let rec chars i acc =
+    if i >= n then List.rev acc
+    else
+      let c = Char.code v.[i] in
+      let len = min (n - i) (if c < 0x80 then 1 else if c < 0xE0 then 2 else if c < 0xF0 then 3 else 4) in
+      chars (i + len) (String.sub v i len :: acc)
+  in
+  let cs = chars 0 [] in
+  let len = List.length cs in
+  if len < 8 then "••••••••"
+  else
+    let keep = if len >= 16 then 4 else 2 in
+    String.concat "" (List.filteri (fun i _ -> i < keep) cs) ^ "••••••••" ^ String.concat "" (List.filteri (fun i _ -> i >= len - keep) cs)
+
+let env_json () : Json.t =
+  let l = Hashtbl.fold (fun k v l -> (k, v) :: l) Config.file [] |> List.sort compare in
+  Arr (List.map (fun (k, v) -> let s = secret_key k && v <> "" in Json.Obj [ ("key", Str k); ("value", Str (if s then mask_middle v else v)); ("masked", Bool s) ]) l)
+
+(** Whether the app has a database: its file is there, or it is open *)
+let connected () = !Sql.opened <> None || (match Sql.path () with ":memory:" -> false | p -> Sys.file_exists p)
+
+let tables () = if connected () then Sql.tables () else []
+
+let quote_ident s = "\"" ^ String.concat "\"\"" (String.split_on_char '"' s) ^ "\""
+
+let columns table : Json.t list =
+  Sql.all "SELECT * FROM pragma_table_info(?)" [ `Text table ] (fun r ->
+      Json.Obj
+        [ ("name", Str (Sql.text r "name")); ("type", Str (match Sql.cell r "type" with Sqlite.Text t -> t | _ -> "")); ("nullable", Bool (Sql.int r "notnull" = 0));
+          ("default", match Sql.cell r "dflt_value" with Sqlite.Null -> Null | Text t -> Str t | Int i -> Int i | Float f -> Float f | Blob _ -> Null); ("pk", Bool (Sql.int r "pk" > 0)) ])
+
+let value : Sqlite.sql_val -> Json.t = function Null -> Null | Int i -> Int i | Float f -> Float f | Text s -> Str s | Blob b -> Str (Printf.sprintf "<%d bytes>" (String.length b))
+let row_json (r : Sql.row) : Json.t = Obj (List.map (fun (k, v) -> (k, value v)) r.cells)
+
+let body_json (r : Http.Request.t) = match Json.parse r.body with Ok (Obj _ as j) -> j | _ -> Obj []
+let arg_string j k = match Json.get j k with Some (Str s) -> String.trim s | Some (Int i) -> Int64.to_string i | _ -> ""
+let arg_bool j k = match Json.get j k with Some (Bool b) -> b | Some (Int i) -> i <> 0L | Some (Str ("1" | "true")) -> true | _ -> false
+let arg_int j k = match Json.get j k with Some (Int i) -> Some (Int64.to_int i) | Some (Float f) -> Some (int_of_float f) | Some (Str s) -> int_of_string_opt (String.trim s) | _ -> None
+let query (r : Http.Request.t) k = String.trim (Option.value ~default:"" (List.assoc_opt k r.query))
+
+let round2 x = Float.round (x *. 100.) /. 100.
+let is_page (x : Page.route) = match x.answer with Page _ -> true | _ -> false
+
+(* ---- actions ---- *)
+
+let overview () =
+  let t0 = Unix.gettimeofday () in
+  let d = data () in
+  let refresh = (Unix.gettimeofday () -. t0) *. 1000. in
+  let comps = list d "components" in
+  let interactive = List.length (List.filter (fun c -> Json.get c "interactive" = Some (Bool true)) comps) in
+  let entries = Profiler.all () in
+  let errors = List.length (List.filter (fun e -> Json.get_int e "status" >= 500 || (match Json.get e "error" with Some (Str _) -> true | _ -> false)) entries) in
+  let pages = List.filter is_page !Page.routes in
+  let db = connected () in
+  json
+    (Obj
+       [ ("root", Str (Sys.getcwd ())); ("navigation", Str (if App.it.spa then "spa" else "mpa")); ("filesCount", Json.int (List.length (list d "files")));
+         ("componentsCount", Json.int (List.length comps)); ("interactiveComponentsCount", Json.int interactive); ("staticComponentsCount", Json.int (List.length comps - interactive));
+         ("pagesCount", Json.int (List.length pages)); ("endpointsCount", Json.int (List.length !Page.routes - List.length pages)); ("serverFunctionsCount", Json.int (Hashtbl.length Rpc.all));
+         ("dbConnected", Bool db); ("dbDriver", if db then Str "sqlite" else Null); ("tablesCount", Json.int (List.length (tables ()))); ("recentRequests", Json.int (List.length entries));
+         ("recentErrors", Json.int errors); ("lastCompile", field d "lastCompile"); ("refreshMs", Float (round2 refresh)); ("env", env_json ()); ("framework", Port_info.framework ());
+         ("features", strs Port_info.studio_features); ("text", Port_info.studio_text ()) ])
+
+let routes () =
+  let d = data () in
+  let pages, endpoints = List.partition is_page !Page.routes in
+  let page (x : Page.route) =
+    let m = find_by d "pages" "component" x.name in
+    Json.Obj [ ("method", Str "GET"); ("path", Str x.path); ("component", Str x.name); ("layouts", match m with Some m -> field m "layouts" | None -> Arr []); ("attributes", strs (attributes x.guards)) ]
+  in
+  let endpoint (x : Page.route) =
+    let m = find_by d "endpoints" "function" x.name in
+    Json.Obj [ ("method", Str x.meth); ("path", Str x.path); ("function", Str x.name); ("params", match m with Some m -> field m "params" | None -> Arr []); ("attributes", strs (attributes x.guards)) ]
+  in
+  let fns = List.sort compare (Hashtbl.fold (fun n (f : Rpc.fn) l -> (n, f) :: l) Rpc.all []) in
+  let fn (n, (f : Rpc.fn)) =
+    let m = find_by d "serverFunctions" "function" n in
+    let g k dflt = match m with Some m -> field m k | None -> dflt in
+    Json.Obj
+      [ ("function", Str n); ("path", g "path" (Str "")); ("line", g "line" (Json.int 0)); ("callers", g "callers" (Arr []));
+        ("params", g "params" (Arr (List.map (fun p -> Json.Obj [ ("name", Str p); ("type", Str "Json.t"); ("optional", Bool false) ]) f.names)));
+        ("signature", g "signature" (Str n)); ("attributes", strs (attributes f.guards)) ]
+  in
+  json (Obj [ ("pages", Arr (List.map page pages)); ("endpoints", Arr (List.map endpoint endpoints)); ("serverFunctions", Arr (List.map fn fns)) ])
+
+let builtin : Json.t =
+  Arr
+    (List.map
+       (fun (n, u, d) -> Json.Obj [ ("name", Str n); ("usage", Str u); ("description", Str d) ])
+       [ ("[@auth]", "[@auth] let save ~title () = ...", "Only for who is signed in: a page sends a guest to lyn.json's \"login\", a server function or endpoint answers 401");
+         ("[@permission]", "[@permission \"tasks.edit\"]", "Needs the permission (lyn.json's \"roles\", or the Admin Console's Access Control): 403 otherwise");
+         ("[@role]", "[@role \"admin\"]", "Only for users whose role is one of those named: 403 otherwise");
+         ("[@rate_limit]", "[@rate_limit 5, 60]", "At most 5 calls in 60 seconds from one address: 429 otherwise");
+         ("[@public]", "[@server] [@public] let search q = ...", "For everybody, on purpose: a server function or endpoint without a guard is a mistake");
+         ("Security headers", "(always on)", "Content-Security-Policy with a nonce per page, X-Content-Type-Options, X-Frame-Options, Referrer-Policy, and HSTS over HTTPS");
+         ("Middleware.use", "Middleware.use ~name:\"timing\" (fun next r -> next r)", "Runs your function around every request") ])
+
+let middlewares () =
+  let row kind meth target symbol guards =
+    Json.Obj [ ("kind", Str kind); ("method", Str meth); ("target", Str target); ("symbol", Str symbol); ("middlewares", strs (attributes guards)); ("protected", Bool (protected guards)) ]
+  in
+  let pages, endpoints = List.partition is_page !Page.routes in
+  let rpcs = List.sort compare (Hashtbl.fold (fun n (f : Rpc.fn) l -> (n, f) :: l) Rpc.all []) in
+  json
+    (Obj
+       [ ("global", strs (Middleware.names ())); ("builtin", builtin);
+         ( "routes",
+           Arr
+             (List.map (fun (x : Page.route) -> row "page" "GET" x.path x.name x.guards) pages
+             @ List.map (fun (x : Page.route) -> row "endpoint" x.meth x.path x.name x.guards) endpoints
+             @ List.map (fun (n, (f : Rpc.fn)) -> row "rpc" "RPC" (n ^ "()") n f.guards) rpcs) ) ])
+
+let current_user () : Json.t = match Auth.current () with Some u -> Auth.user_json u | None -> Null
+
+let impersonation_state ?(ok = false) () =
+  let by = Auth.impersonator () in
+  Json.Obj
+    ((if ok then [ ("ok", Json.Bool true) ] else [])
+    @ [ ("currentUser", current_user ()); ("isImpersonating", Bool (by <> None)); ("impersonatorId", match by with Some "" | None -> Null | Some b -> Str b) ])
+
+let impersonation () =
+  let accounts = if connected () || !Auth.lister <> None then Auth.all_accounts 50 else [] in
+  match impersonation_state () with Obj l -> json (Obj (l @ [ ("accounts", Arr (List.map Auth.user_json accounts)) ])) | j -> json j
+
+let impersonate_start r =
+  let b = body_json r in
+  let id = arg_string b "id" and email = String.lowercase_ascii (arg_string b "email") in
+  if id = "" && email = "" then stop 400 "Specify an account id or email to impersonate";
+  let accounts = Auth.all_accounts 100 in
+  let target = List.find_opt (fun (u : Auth.user) -> (id <> "" && u.id = id) || (email <> "" && String.lowercase_ascii u.email = email)) accounts in
+  let id = match target with Some u -> u.id | None -> if id = "" then stop 400 "Specify an account id or email to impersonate" else id in
+  (try ignore (Auth.impersonate id) with Failure m -> stop 400 m);
+  json (impersonation_state ~ok:true ())
+
+let impersonate_stop () = Auth.stop_impersonating (); json (impersonation_state ~ok:true ())
+
+let env_reveal r =
+  let k = arg_string (body_json r) "key" in
+  match if k = "" then None else Hashtbl.find_opt Config.file k with
+  | None -> error 404 "Unknown .env variable"
+  | Some v -> json (Obj [ ("key", Str k); ("value", Str v) ])
+
+let db_tables () =
+  if not (connected ()) then json (Obj [ ("connected", Bool false); ("tables", Arr []) ])
+  else
+    json
+      (Obj
+         [ ("connected", Bool true); ("driver", Str "sqlite");
+           ("tables", Arr (List.map (fun t -> Json.Obj [ ("name", Str t); ("rows", Json.int (Sql.count ("SELECT count(*) FROM " ^ quote_ident t) [])); ("columns", Arr (columns t)) ]) (tables ()))) ])
+
+let db_rows (r : Http.Request.t) =
+  if not (connected ()) then error 400 "Database is not connected"
+  else
+    let t = query r "table" in
+    if t = "" || not (List.mem t (tables ())) then error 404 "Unknown table"
+    else
+      let page = max 1 (Option.value ~default:1 (int_of_string_opt (query r "page"))) in
+      let per = max 1 (min 100 (Option.value ~default:25 (int_of_string_opt (query r "perPage")))) in
+      let total = Sql.count ("SELECT count(*) FROM " ^ quote_ident t) [] in
+      let items = Sql.all (Printf.sprintf "SELECT * FROM %s LIMIT ? OFFSET ?" (quote_ident t)) [ `Int per; `Int ((page - 1) * per) ] row_json in
+      let last = max 1 ((total + per - 1) / per) in
+      json
+        (Obj
+           [ ("items", Arr items); ("total", Json.int total); ("page", Json.int page); ("perPage", Json.int per); ("lastPage", Json.int last); ("hasMore", Bool (page < last));
+             ("columns", Arr (columns t)) ])
+
+(** SQL Runner: one statement that only reads runs at once; anything else only with "Allow write queries" *)
+let db_query r =
+  if not (connected ()) then error 400 "Database is not connected"
+  else
+    let b = body_json r in
+    let sql = arg_string b "sql" and allow = arg_bool b "allowWrite" in
+    if sql = "" then error 400 "SQL query is required"
+    else
+      let db = Sql.db () in
+      let count, readonly = try Sqlite.inspect db sql with Failure m -> stop 400 m in
+      let problem = if count = 0 then Some "it has no statement" else if count > 1 then Some "it is more than one statement" else if not readonly then Some "it changes the database" else None in
+      let ms t0 = Json.Float (round2 ((Unix.gettimeofday () -. t0) *. 1000.)) in
+      match problem with
+      | Some p when not allow -> error 403 (Printf.sprintf "Not run, because %s. To run it anyway, enable \"Allow write queries\"" p)
+      | Some _ ->
+          let t0 = Unix.gettimeofday () in
+          let before = Sqlite.total_changes db in
+          (try Sql.batch sql with Failure m -> stop 400 m);
+          json (Obj [ ("type", Str "statement"); ("affected", Json.int (Sqlite.total_changes db - before)); ("durationMs", ms t0) ])
+      | None ->
+          let t0 = Unix.gettimeofday () in
+          let rows = try Sql.all sql [] row_json with Failure m -> stop 400 m in
+          json (Obj [ ("type", Str "select"); ("rows", Arr (List.filteri (fun i _ -> i < 200) rows)); ("count", Json.int (List.length rows)); ("durationMs", ms t0) ])
+
+(** The migrations of database/migrations, after those of Sql.migrate in the app's code *)
+let migration_list () : Json.t =
+  let files = match Migrator.status () with Arr l -> l | _ -> [] in
+  let coded =
+    if List.mem "lyn_migrations" (Sql.tables ()) then
+      Sql.all "SELECT name, at FROM lyn_migrations ORDER BY rowid" [] (fun r ->
+          Json.Obj [ ("migration", Str (Sql.text r "name" ^ " (Sql.migrate)")); ("status", Str "ran"); ("batch", Json.int 0); ("ran_at", Str (Queue.iso (float_of_int (Sql.int r "at")))) ])
+    else []
+  in
+  Arr (coded @ files)
+
+let migrations () =
+  if not (connected ()) then json (Obj [ ("connected", Bool false); ("migrations", Arr []) ])
+  else json (Obj [ ("connected", Bool true); ("directory", Str !Migrator.dir); ("migrations", migration_list ()) ])
+
+let migrations_run () =
+  if not (connected ()) then error 400 "Database is not connected"
+  else let applied = Migrator.migrate () in json (Obj [ ("ok", Bool true); ("applied", strs applied); ("migrations", migration_list ()) ])
+
+let migrations_rollback () =
+  if not (connected ()) then error 400 "Database is not connected"
+  else let back = Migrator.rollback () in json (Obj [ ("ok", Bool true); ("rolledBack", strs back); ("migrations", migration_list ()) ])
+
+let queue () =
+  let empty = Json.Obj [ ("pending", Json.int 0); ("delayed", Json.int 0); ("reserved", Json.int 0); ("failed", Json.int 0); ("queues", Obj []) ] in
+  if not (connected ()) then json (Obj [ ("connected", Bool false); ("initialized", Bool false); ("stats", Null); ("jobs", Arr []); ("failed", Arr []); ("progress", Arr []) ])
+  else if not (List.mem "lyn_jobs" (Sql.tables ())) then json (Obj [ ("connected", Bool true); ("initialized", Bool false); ("stats", empty); ("jobs", Arr []); ("failed", Arr []); ("progress", Arr []) ])
+  else json (Obj [ ("connected", Bool true); ("initialized", Bool true); ("stats", Queue.stats ()); ("jobs", Queue.waiting 50); ("failed", Queue.failed 50); ("progress", Queue.progresses 25) ])
+
+let queue_work r =
+  if not (connected ()) then error 400 "Database is not connected"
+  else
+    let b = body_json r in
+    let queues = List.filter (( <> ) "") (List.map String.trim (String.split_on_char ',' (arg_string b "queue"))) in
+    let most = max 1 (min 100 (Option.value ~default:25 (arg_int b "maxJobs"))) in
+    let n = Queue.work_some ~queues most in
+    json (Obj [ ("ok", Bool true); ("processed", Json.int n); ("stats", Queue.stats ()) ])
+
+let queue_retry r =
+  if not (connected ()) then error 400 "Database is not connected"
+  else
+    let b = body_json r in
+    if arg_bool b "all" then json (Obj [ ("ok", Bool true); ("retried", Json.int (Queue.retry_all ())); ("stats", Queue.stats ()) ])
+    else
+      match arg_int b "id" with
+      | Some id when id > 0 ->
+          let ok = Queue.retry id in
+          json (Obj [ ("ok", Bool true); ("retried", Json.int (if ok then 1 else 0)); ("jobId", if ok then Json.int id else Null); ("stats", Queue.stats ()) ])
+      | _ -> error 400 "Specify a failed job id or all=true"
+
+let queue_forget r =
+  if not (connected ()) then error 400 "Database is not connected"
+  else
+    let b = body_json r in
+    if arg_bool b "all" then json (Obj [ ("ok", Bool true); ("removed", Json.int (Queue.forget_failed ())); ("stats", Queue.stats ()) ])
+    else
+      match arg_int b "id" with
+      | Some id when id > 0 -> let ok = Queue.forget id in json (Obj [ ("ok", Bool ok); ("removed", Json.int (if ok then 1 else 0)); ("stats", Queue.stats ()) ])
+      | _ -> error 400 "Specify a failed job id or all=true"
+
+(** The keys of the caches, never the values: those may be what one visitor saw *)
+let cache () =
+  let entries, err = match Cache.entries () with l -> (l, Json.Null) | exception e -> ([], Json.Str (Printexc.to_string e)) in
+  json
+    (Obj
+       [ ("store", Str "memory"); ("listed", Bool true);
+         ("entries", Arr (List.map (fun (k, until, n) -> Json.Obj [ ("key", Str k); ("bytes", Json.int n); ("expiresAt", Json.int (int_of_float until)) ]) entries));
+         ("now", Json.int (int_of_float (Unix.time ()))); ("error", err) ])
+
+let cache_forget r = match arg_string (body_json r) "key" with "" -> error 422 "Missing key" | k -> json (Obj [ ("ok", Bool (Cache.forget_entry k)) ])
+
+let diagnostics () =
+  let d = data () in
+  json (Obj [ ("files", Json.int (List.length (list d "files"))); ("problems", Arr (list d "problems")) ])
+
+let services () = json (Obj [ ("self", Str (Mesh.self_name ())); ("services", Mesh.json ()) ])
+
+(* ---- the UI kit and the generators ---- *)
+
+let rel p = let cwd = Sys.getcwd () ^ "/" in if String.starts_with ~prefix:cwd p then String.sub p (String.length cwd) (String.length p - String.length cwd) else p
+let components_ns () = Ui_kit.module_path App.it.components
+let project_files () = List.filter_map (function Json.Str s -> Some s | _ -> None) (list (data ()) "files")
+
+let ui_catalog () =
+  json
+    (Obj
+       [ ( "catalog",
+           Arr
+             (List.map
+                (fun (k : Ui_kit.kit) ->
+                  Json.Obj
+                    [ ("name", Str k.name); ("version", Str k.version); ("category", Str k.category); ("description", Str k.description); ("tags", strs k.tags);
+                      ("installed", Bool (Sys.file_exists (Ui_kit.target App.it.components k.name))) ])
+                Ui_kit.catalog) );
+         ("componentsDir", Str App.it.components); ("componentsNamespace", Str (components_ns ()));
+         ("tables", strs (List.filter (fun t -> not (String.starts_with ~prefix:"lyn_" t)) (tables ()))); ("files", strs (List.sort compare (project_files ()))) ])
+
+let repo_branch get = ((match get "repo" with "" -> Port_info.components_repo | r -> r), match get "branch" with "" -> "main" | b -> b)
+
+let ui_remote (r : Http.Request.t) =
+  let repo, branch = repo_branch (query r) in
+  let d = Remote.list ~repo ~branch ~refresh:(query r "refresh" = "1") in
+  let installed (it : Json.t) = match it with Obj l -> Json.Obj (l @ [ ("installed", Bool (Sys.file_exists (Ui_kit.target App.it.components (Json.get_string it "name")))) ]) | j -> j in
+  match d with
+  | Obj l ->
+      json (Obj (List.map (fun (k, v) -> if k = "items" then (k, Json.Arr (List.map installed (Json.get_array d "items"))) else (k, v)) l @ [ ("componentsDir", Str App.it.components); ("componentsNamespace", Str (components_ns ())) ]))
+  | j -> json j
+
+let ui_remote_preview r =
+  let file = query r "file" in
+  if file = "" then error 400 "File parameter is required" else let repo, branch = repo_branch (query r) in json (Remote.preview ~file ~repo ~branch)
+
+let ui_remote_demo r =
+  let file = query r "file" and demo = query r "demo" in
+  if file = "" || demo = "" then Http.Response.text ~status:400 "Both file and demo parameters are required"
+  else let repo, branch = repo_branch (query r) in Remote.demo ~file ~demo ~repo ~branch
+
+let ui_remote_install r =
+  let b = body_json r in
+  let file = arg_string b "file" in
+  if file = "" then error 400 "Component file is required"
+  else
+    let repo, branch = repo_branch (arg_string b) in
+    let commit = match arg_string b "commit" with c when Remote.is_sha c -> Some c | _ -> None in
+    let path, commit, sha = Remote.install ~file ~repo ~branch ?commit ~force:(arg_bool b "force") App.it.components in
+    json (Obj [ ("ok", Bool true); ("path", Str (rel path)); ("namespace", Str (components_ns ())); ("commit", Str commit); ("sha256", Str sha) ])
+
+let ui_add r =
+  let b = body_json r in
+  match arg_string b "name" with
+  | "" -> error 400 "Component name is required"
+  | name -> let path = Ui_kit.add ~force:(arg_bool b "force") App.it.components name in json (Obj [ ("ok", Bool true); ("path", Str (rel path)); ("namespace", Str (components_ns ())) ])
+
+let ui_crud r =
+  let b = body_json r in
+  match arg_string b "model" with
+  | "" -> error 400 "Model or table name is required"
+  | model ->
+      let fields = arg_string b "fields" in
+      let table = Crud.table_name model in
+      let fields = if fields <> "" then Some (Crud.parse_fields fields) else if connected () && List.mem table (tables ()) then Some (Crud.of_columns (columns table)) else None in
+      let virtual_ = arg_bool b "virtual" in
+      let g = Crud.generate ~pages:App.it.pages ~model ?fields ~virtual_ ~auth:(arg_bool b "auth") ~force:(arg_bool b "force") () in
+      json
+        (Obj
+           [ ("ok", Bool true); ("path", Str (rel g.path)); ("component", Str g.component); ("table", Str g.table); ("route", Str g.route);
+             ("mode", Str (if virtual_ then "VirtualList" else "Paginated DataTable")) ])
+
+let ui_export r =
+  let b = body_json r in
+  let file = arg_string b "file" in
+  if file = "" || Http.find file ".." 0 <> None || file.[0] = '/' then error 400 "Valid project .lyno file is required"
+  else if not (List.mem file (project_files ()) && Filename.extension file = ".lyno" && Sys.file_exists file) then error 404 "Only .lyno files inside the project can be exported"
+  else
+    let opt k = match arg_string b k with "" -> None | v -> Some v in
+    json (Obj [ ("ok", Bool true); ("bundle", Ui_kit.export ~file ?name:(opt "name") ?version:(opt "version") ?author:(opt "author") ?description:(opt "description") ()) ])
+
+let ui_install r =
+  let b = body_json r in
+  match arg_string b "bundle" with
+  | "" -> error 400 "Paste a .lyn-ui.json bundle to install"
+  | text -> let path = Ui_kit.install ~force:(arg_bool b "force") App.it.components text in json (Obj [ ("ok", Bool true); ("path", Str (rel path)); ("namespace", Str (components_ns ())) ])
+
+(* ---- the API ---- *)
+
+let api action (r : Http.Request.t) =
+  match action with
+  | "overview" -> overview ()
+  | "routes" -> routes ()
+  | "graph" -> graph ()
+  | "services" -> services ()
+  | "middlewares" -> middlewares ()
+  | "impersonation" -> impersonation ()
+  | "impersonation/start" -> mutation r (fun () -> impersonate_start r)
+  | "impersonation/stop" -> mutation r impersonate_stop
+  (* a secret's whole value: a POST from Studio's own page only, so no other site can read it *)
+  | "env/reveal" -> mutation r (fun () -> env_reveal r)
+  | "db/tables" -> db_tables ()
+  | "db/rows" -> db_rows r
+  | "db/query" -> mutation r (fun () -> db_query r)
+  | "migrations" -> migrations ()
+  | "migrations/run" -> mutation r migrations_run
+  | "migrations/rollback" -> mutation r migrations_rollback
+  | "queue" -> queue ()
+  | "queue/work" -> mutation r (fun () -> queue_work r)
+  | "queue/retry" -> mutation r (fun () -> queue_retry r)
+  | "queue/forget" -> mutation r (fun () -> queue_forget r)
+  | "cache" -> cache ()
+  | "cache/forget" -> mutation r (fun () -> cache_forget r)
+  | "cache/flush" -> mutation r (fun () -> Cache.flush_all (); json (Obj [ ("ok", Bool true) ]))
+  | "profiler" -> json (Obj [ ("entries", Arr (Profiler.all ())) ])
+  | "profiler/clear" -> mutation r (fun () -> Profiler.clear (); json (Obj [ ("ok", Bool true) ]))
+  | "ui/catalog" -> ui_catalog ()
+  (* these fetch code from GitHub (and the demo runs it): a GET from another site must not reach them *)
+  | "ui/remote" -> studio_call r (fun () -> ui_remote r)
+  | "ui/remote/preview" -> studio_call r (fun () -> ui_remote_preview r)
+  | "ui/remote/demo" -> frame r (fun () -> ui_remote_demo r)
+  | "ui/remote/install" -> mutation r (fun () -> ui_remote_install r)
+  | "ui/add" -> mutation r (fun () -> ui_add r)
+  | "ui/crud" -> mutation r (fun () -> ui_crud r)
+  | "ui/export" -> mutation r (fun () -> ui_export r)
+  | "ui/install" -> mutation r (fun () -> ui_install r)
+  | "diagnostics" -> diagnostics ()
+  | _ -> error 404 "Unknown studio endpoint"
+
+(** Whether Studio answers at all: in development, or where the app opened it *)
+let on () = Config.env () = "development" || !in_production
+
+let handle (r : Http.Request.t) =
+  match host_error ~env:"LYN_STUDIO_HOSTS" ~guarded:(!guard <> None) ~extra:!hosts ~what:"Lyn Studio" r with
+  | Some m -> error 403 m
+  | None ->
+      if fetch_site r = Some "cross-site" then error 403 "Lyn dev tools do not answer requests from other sites. Open the URL directly."
+      else if cross_origin r then error 403 "Cross-origin requests to Lyn Studio are not allowed"
+      else
+        (* only exactly true lets in: Studio runs SQL and signs in as anyone *)
+        let who = match !guard with Some g -> (try g r with _ -> false) | None -> loopback r && not (proxied r) in
+        if not who then error 403 (if !guard <> None then "Forbidden" else "Lyn Studio is restricted to localhost unless an explicit guard is configured")
+        else
+          let sub = String.sub r.path (String.length prefix) (String.length r.path - String.length prefix) in
+          if sub = "" || sub = "/" then if r.meth = "GET" || r.meth = "HEAD" then page () else error 405 "Method Not Allowed" |> Http.Response.with_header "Allow" "GET, HEAD"
+          else if String.starts_with ~prefix:"/api/" sub then
+            match api (String.sub sub 5 (String.length sub - 5)) r with
+            | a -> a
+            | exception Answer a -> a
+            | exception Fail.Denied (s, m) -> error s m
+            | exception (Failure m | Invalid_argument m | Fail.Refused m) -> error 500 m
+            | exception e -> error 500 (Printexc.to_string e)
+          else Http.Response.text ~status:404 "Not Found"

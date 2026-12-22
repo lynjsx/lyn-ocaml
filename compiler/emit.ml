@@ -249,8 +249,8 @@ let second t (m : made) : string option =
                   | Opt n -> sprintf "?%s:(match %s with Lyn.Json.Null -> None | x -> Lyn.Codec.d_option %s x)" n x d)
                 xs args
             in
-            sprintf "let () = Lyn.Rpc.register %S ~guards:%s ~params:%d (function [%s] -> (fun () -> %s (%s %s)) | _ -> raise (Lyn.Codec.Wrong \"another number of values\"));;\n" g.gname
-              (guards_text a.guards) (List.length args) (String.concat "; " xs)
+            sprintf "let () = Lyn.Rpc.register %S ~guards:%s ~params:%d ~names:[%s] (function [%s] -> (fun () -> %s (%s %s)) | _ -> raise (Lyn.Codec.Wrong \"another number of values\"));;\n" g.gname
+              (guards_text a.guards) (List.length args) (String.concat "; " (List.mapi (fun k (l, _) -> match l with Plain -> sprintf "%S" (sprintf "arg%d" (k + 1)) | Lab n | Opt n -> sprintf "%S" n) args)) (String.concat "; " xs)
               (fst (Types.codec codecs ~dec:false v.mangled r))
               (if v == u then f else g.gml) (String.concat " " ds)
           with
@@ -310,7 +310,7 @@ let second t (m : made) : string option =
               let ds = List.map2 (fun x (_, ty) -> sprintf "(%s %s)" (names_at i.start (fun () -> snd (Types.codec codecs ~dec:true own ty))) x) xs args in
               Printf.bprintf b "let () = Lyn.Queue.register %S ~queue:%S ~tries:%d (function [%s] -> ignore (%s %s) | _ -> failwith \"another number of values\");;\n" full queue tries (String.concat "; " xs) f (String.concat " " ds)
           | Schedule cron -> unit_function "schedule"; Printf.bprintf b "let () = Lyn.Schedule.add %S %S (fun () -> ignore (%s ()));;\n" full cron f
-          | Admin { group; kind; title; order } ->
+          | Admin { group; kind; title; order; view; description; icon; confirm; columns } ->
               if not (List.exists (function Permission _ | Role _ -> true | _ -> false) a.guards) then
                 bad i.start (sprintf "Nothing says who may open the admin panel `%s`: add [@permission \"...\"] or [@role \"...\"]" f);
               let args, r = match List.assoc_opt f sg.vals with Some ty -> arrows ty | None -> ([], Types.Var "a") in
@@ -319,7 +319,19 @@ let second t (m : made) : string option =
               (match r with
                | Con (c, []) when List.mem (Types.base c) [ [ "Admin"; "view" ]; [ "Lyn__Admin"; "view" ]; [ "Prelude"; "Admin"; "view" ] ] -> ()
                | r -> bad i.start (sprintf "An admin panel gives an Admin.view, not %s" (Types.show r)));
-              Printf.bprintf b "let () = Lyn.Admin.add %S ~group:%S ~kind:%S ~title:%S ~order:%d ~guards:%s ~params:[%s] (fun __q -> %s %s);;\n" full group kind title order guards (String.concat "; " params) f (query i.start f ())
+              (* the view a panel gives, when [@admin] doesn't say: what its body makes *)
+              let view =
+                if view <> "" then view
+                else if kind = "action" then "action"
+                else
+                  let body = String.sub u.src i.start (i.stop - i.start) in
+                  let has w = Lyn.Http.find body w 0 <> None in
+                  if has "Admin.table" then "table" else if has "Admin.stats" then "stats" else if has "Admin.chart" then "chart" else if has "Admin.detail" then "detail"
+                  else if has "Admin.text" then "log" else "custom"
+              in
+              let line = 1 + List.length (List.filter (fun c -> c = '\n') (List.init (min i.start (String.length u.src)) (String.get u.src))) in
+              Printf.bprintf b "let () = Lyn.Admin.add %S ~group:%S ~kind:%S ~title:%S ~order:%d ~guards:%s ~params:[%s] ~view:%S ~description:%S ~icon:%S ~confirm:%S ~columns:[%s] ~source:%S (fun __q -> %s %s);;\n"
+                full group kind title order guards (String.concat "; " params) view description icon confirm (String.concat "; " (List.map (Printf.sprintf "%S") columns)) (Printf.sprintf "%s:%d" u.path line) f (query i.start f ())
           | Server_ | Plain_ -> ()))
     u.items;
   if last u.segs = "NotFound" || last u.segs = "Not_found" then

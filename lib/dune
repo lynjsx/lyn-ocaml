@@ -42,3 +42,22 @@
     (echo "(* Made by lib/dune from lib/admin-docs.json: change that, not this *)\nlet text = {lyndocs|")
     (cat admin-docs.json)
     (echo "|lyndocs}\n")))))
+
+;; The UI kit that Studio adds to an app (ui/components): lib/kit/*.lyno
+(rule
+ (targets kit_files.ml)
+ (deps kit/data_table.lyno kit/pagination.lyno kit/virtual_list.lyno kit/crud_panel.lyno)
+ (action
+  (with-stdout-to
+   %{targets}
+   (progn
+    (echo "(* Made by lib/dune from lib/kit/*.lyno: change those, not this *)\n")
+    (echo "let data_table = {lynkit|")
+    (cat kit/data_table.lyno)
+    (echo "|lynkit}\nlet pagination = {lynkit|")
+    (cat kit/pagination.lyno)
+    (echo "|lynkit}\nlet virtual_list = {lynkit|")
+    (cat kit/virtual_list.lyno)
+    (echo "|lynkit}\nlet crud_panel = {lynkit|")
+    (cat kit/crud_panel.lyno)
+    (echo "|lynkit}\n")))))

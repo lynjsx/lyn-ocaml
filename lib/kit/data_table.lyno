@@ -1,0 +1,133 @@
+(* DataTable: a table with live search, sorting by any column (click its heading; again for the other way), row
+   selection with checkboxes, a per-page choice (10, 15, 25, 50) and Prev/Next pages. All of it happens in the
+   browser, on the rows it was given.
+
+   Copy this file into ui/components/ of an app. It needs no other file.
+
+   Props:
+     ~rows                a list of rows; a row is a list of (column key, text). A row's "id" names it for the
+                          selection; without one, its place in the list does
+     ~columns             the columns to show: (key, label)
+     ?per_page            rows on a page at first (default 15)
+     ?title               a heading (default none)
+     ?search_placeholder  (default "Search...")
+     ?onSelect            called with the ids of the selected rows when the selection changes
+
+   Numbers sort as numbers, other texts without regard to case.
+
+   Usage:
+
+     [@route "GET", "/people"]
+     let PeoplePage () =
+       let rows = Sql.all "SELECT id, name, city, age FROM people" [] (fun r ->
+         [ ("id", string_of_int (Sql.int r "id")); ("name", Sql.text r "name"); ("city", Sql.text r "city");
+           ("age", string_of_int (Sql.int r "age")) ]) in
+       <DataTable title="People" rows={rows} columns={[ ("name", "Name"); ("city", "City"); ("age", "Age") ]} per_page={10} />
+*)
+
+let dt_cell (row : (string * string) list) key = Option.value ~default:"" (List.assoc_opt key row)
+
+let dt_id (i : int) (row : (string * string) list) =
+  match List.assoc_opt "id" row with Some id -> id | None -> "#" ^ string_of_int i
+
+let dt_filter (rows : (string * string) list list) (columns : (string * string) list) (search : string) =
+  let needle = String.lowercase_ascii (String.trim search) in
+  if needle = "" then rows
+  else List.filter (fun row -> List.exists (fun (key, _) -> contains (String.lowercase_ascii (dt_cell row key)) needle) columns) rows
+
+let dt_compare a b =
+  match (float_of_string_opt (String.trim a), float_of_string_opt (String.trim b)) with
+  | Some x, Some y -> compare x y
+  | _ -> compare (String.lowercase_ascii a) (String.lowercase_ascii b)
+
+let dt_sort (rows : ((string * string) list * string) list) (sort_by : string) (sort_dir : string) =
+  if sort_by = "" then rows
+  else
+    let sign = if sort_dir = "DESC" then -1 else 1 in
+    List.stable_sort (fun (a, _) (b, _) -> sign * dt_compare (dt_cell a sort_by) (dt_cell b sort_by)) rows
+
+let dt_button = "padding:5px 10px;border:1px solid #cbd5e1;border-radius:6px;background:#fff;cursor:pointer"
+
+let DataTable ~(rows : (string * string) list list) ~(columns : (string * string) list) ?(per_page = 15) ?(title = "")
+    ?(search_placeholder = "Search...") ?(onSelect = fun (_ : string list) -> ()) () =
+  let search = state "" in
+  let sort_by = state (match columns with (key, _) :: _ -> key | [] -> "id") in
+  let sort_dir = state "ASC" in
+  let page = state 1 in
+  let page_size = state (max 1 per_page) in
+  let selected = state ([] : string list) in
+  let numbered = List.mapi (fun i row -> (row, dt_id i row)) (dt_filter rows columns !search) in
+  let sorted = dt_sort numbered !sort_by !sort_dir in
+  let total = List.length sorted in
+  let size = max 1 !page_size in
+  let last_page = max 1 ((total + size - 1) / size) in
+  let cur_page = max 1 (min last_page !page) in
+  let offset = (cur_page - 1) * size in
+  let visible = List.filteri (fun i _ -> i >= offset && i < offset + size) sorted in
+  let from = if total = 0 then 0 else offset + 1 in
+  let upto = min total (offset + size) in
+  let toggle id =
+    let next = if List.mem id !selected then List.filter (fun x -> x <> id) !selected else !selected @ [ id ] in
+    selected := next;
+    onSelect next
+  in
+  let sort_on key =
+    if !sort_by = key then sort_dir := (if !sort_dir = "ASC" then "DESC" else "ASC")
+    else (sort_by := key; sort_dir := "ASC");
+    page := 1
+  in
+  <section class="lyn-data-table" style="font:14px/1.5 ui-sans-serif,system-ui,sans-serif;border:1px solid #e2e8f0;border-radius:10px;overflow:hidden;background:#fff;color:#0f172a">
+    <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;padding:12px 16px;border-bottom:1px solid #e2e8f0;background:#f8fafc">
+      <div style="display:flex;align-items:center;gap:10px">
+        {if title <> "" then <strong style="font-size:15px">{title}</strong>}
+        {if !selected <> [] then
+          <span style="font-size:12px;padding:2px 8px;border-radius:999px;background:#d1fae5;color:#065f46;font-weight:600">{List.length !selected} selected</span>}
+      </div>
+      <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+        <input type="search" value={search} placeholder={search_placeholder} aria-label="Search"
+          onInput={fun e -> search := Event.value e; page := 1}
+          style="padding:6px 10px;border:1px solid #cbd5e1;border-radius:6px;font:13px inherit;min-width:200px" />
+        <select value={string_of_int !page_size} aria-label="Rows per page"
+          onChange={fun e -> page_size := max 1 (Option.value ~default:15 (int_of_string_opt (Event.value e))); page := 1}
+          style="padding:6px 8px;border:1px solid #cbd5e1;border-radius:6px;font:13px inherit;background:#fff">
+          <option value="10">10 / page</option>
+          <option value="15">15 / page</option>
+          <option value="25">25 / page</option>
+          <option value="50">50 / page</option>
+        </select>
+      </div>
+    </div>
+    <div style="overflow-x:auto">
+      <table style="width:100%;border-collapse:collapse;font-size:13px">
+        <thead>
+          <tr style="background:#f8fafc;border-bottom:1px solid #e2e8f0">
+            <th style="width:36px;padding:10px 12px;text-align:left"></th>
+            {List.map (fun (key, label) ->
+              <th key={key} onClick={fun _ -> sort_on key}
+                aria-sort={if !sort_by = key then (if !sort_dir = "ASC" then "ascending" else "descending") else "none"}
+                style="padding:10px 14px;text-align:left;cursor:pointer;user-select:none;color:#475569;font-weight:600">
+                {label}{if !sort_by = key then (if !sort_dir = "ASC" then " ▲" else " ▼") else ""}
+              </th>) columns}
+          </tr>
+        </thead>
+        <tbody>
+          {if visible = [] then
+            <tr><td colspan={string_of_int (List.length columns + 1)} style="padding:24px;text-align:center;color:#64748b">No matching records.</td></tr>
+          else
+            <>{List.map (fun (row, id) ->
+              <tr key={id} style={if List.mem id !selected then "border-bottom:1px solid #f1f5f9;background:#ecfdf5" else "border-bottom:1px solid #f1f5f9"}>
+                <td style="padding:10px 12px"><input type="checkbox" aria-label="Select" checked={List.mem id !selected} onChange={fun _ -> toggle id} /></td>
+                {List.map (fun (key, _) -> <td key={key} style="padding:10px 14px">{dt_cell row key}</td>) columns}
+              </tr>) visible}</>}
+        </tbody>
+      </table>
+    </div>
+    <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;padding:10px 16px;border-top:1px solid #e2e8f0;background:#f8fafc;font-size:13px">
+      <span style="color:#64748b">Showing <strong>{from}</strong>–<strong>{upto}</strong> of <strong>{total}</strong></span>
+      <div style="display:flex;align-items:center;gap:8px">
+        <button type="button" disabled={cur_page <= 1} onClick={fun _ -> page := max 1 (cur_page - 1)} style={dt_button}>Prev</button>
+        <span>Page <strong>{cur_page}</strong> / {last_page}</span>
+        <button type="button" disabled={cur_page >= last_page} onClick={fun _ -> page := min last_page (cur_page + 1)} style={dt_button}>Next</button>
+      </div>
+    </div>
+  </section>

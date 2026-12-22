@@ -16,6 +16,8 @@ external c_exec_batch : raw_db -> string -> unit = "lyn_sqlite_exec_batch"
 external c_execute : raw_db -> string -> sql_val array -> int = "lyn_sqlite_execute"
 external c_last_insert_rowid : raw_db -> int64 = "lyn_sqlite_last_insert_rowid"
 external c_query : raw_db -> string -> sql_val array -> string array * sql_val array list = "lyn_sqlite_query"
+external c_inspect : raw_db -> string -> int * bool = "lyn_sqlite_inspect"
+external c_total_changes : raw_db -> int = "lyn_sqlite_total_changes"
 
 type row = (string * sql_val) list
 
@@ -171,3 +173,8 @@ let row_to_json (row : row) : Json.t =
 let tables conn =
   query conn "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name" []
   |> List.map (fun r -> row_str r "name")
+
+(** How many statements sql holds, and whether all of them only read. Nothing runs. *)
+let inspect conn sql = with_lock conn (fun () -> c_inspect conn.db sql)
+
+let total_changes conn = with_lock conn (fun () -> c_total_changes conn.db)

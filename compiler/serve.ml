@@ -9,8 +9,8 @@ let keep n l = List.filteri (fun i _ -> i < n) l
 
 let start exe socket build : app =
   let r, w = Unix.pipe ~cloexec:true () in
-  let env = Array.append (Array.of_list (List.filter (fun s -> not (String.starts_with ~prefix:"LYN_SOCKET=" s || String.starts_with ~prefix:"LYN_BUILD=" s || String.starts_with ~prefix:"LYN_GRAPH=" s)) (Array.to_list (Unix.environment ()))))
-    [| "LYN_SOCKET=1"; "LYN_BUILD=" ^ build; "LYN_GRAPH=" ^ Filename.concat (Sys.getcwd ()) Graph.file |] in
+  let env = Array.append (Array.of_list (List.filter (fun s -> not (String.starts_with ~prefix:"LYN_SOCKET=" s || String.starts_with ~prefix:"LYN_BUILD=" s || String.starts_with ~prefix:"LYN_GRAPH=" s || String.starts_with ~prefix:"LYN_STUDIO_DATA=" s || String.starts_with ~prefix:"LYN_LYNO=" s)) (Array.to_list (Unix.environment ()))))
+    [| "LYN_SOCKET=1"; "LYN_BUILD=" ^ build; "LYN_GRAPH=" ^ Filename.concat (Sys.getcwd ()) Graph.file; "LYN_STUDIO_DATA=" ^ Filename.concat (Sys.getcwd ()) Studio_data.file; "LYN_LYNO=" ^ Sys.executable_name |] in
   let pid = Unix.create_process_env exe [| exe |] env socket Unix.stdout w in
   Unix.close w;
   let said = ref [] in
@@ -79,9 +79,10 @@ let main root host port =
   if Lyn.Config.production () then failwith "serve is for development: `lyno build` makes the program for LYN_ENV=production";
   Sys.set_signal Sys.sigpipe Signal_ignore;
   let settings = Project.load "." in
+  List.iter (fun l -> prerr_endline ("lyno: " ^ l)) (Lyn.App.notices settings.config.json);
   let int k d = Lyn.Json.get_int ~default:d settings.config.json k in
   let host = match host with Some h -> h | None -> Lyn.Config.string ~default:(Lyn.Json.get_string ~default:"127.0.0.1" settings.config.json "host") "HOST" in
-  let port = match port with Some p -> p | None -> Lyn.Config.int ~default:(int "port" 8000) "PORT" in
+  let port = match port with Some p -> p | None -> Lyn.Config.int ~default:(int "port" 8080) "PORT" in
   let socket = Lyn.Server.listen host port in
   let port = match Unix.getsockname socket with ADDR_INET (_, p) -> p | _ -> port in
   let app = ref None and errors = ref None in
@@ -95,11 +96,29 @@ let main root host port =
   let wrong text = halt (); let over = ref false in errors := Some (over, Thread.create (fun () -> explain socket text over) ()) in
   let first = ref true in
   let current = ref "" in
+  let before = ref "" in
   let build () =
     let t0 = Unix.gettimeofday () in
     (* for Studio's component graph *)
     (try Graph.write "." with Sys_error m -> prerr_endline ("lyno: the component graph can't be written: " ^ m));
     match make "." with
+    | exception No_tools m -> if !first then (prerr_endline ("lyno: " ^ m); exit 1) else wrong m
+    | made ->
+    (* for Studio: where everything is, and how this build went *)
+    (let now = snapshot "." in
+     let lines s = List.filter (( <> ) "") (String.split_on_char '\n' s) in
+     let old = lines !before in
+     let changed = List.length (List.filter (fun l -> not (List.mem l old)) (lines now)) in
+     before := now;
+     let t1 = Unix.gettimeofday () in
+     let tm = Unix.localtime t1 in
+     let compile : Lyn.Json.t =
+       Obj
+         [ ("durationMs", Float (Float.round ((t1 -. t0) *. 100000.) /. 100.)); ("compiledFiles", Lyn.Json.int changed); ("totalFiles", Lyn.Json.int (List.length made.project.units));
+           ("time", Str (Printf.sprintf "%02d:%02d:%02d" tm.tm_hour tm.tm_min tm.tm_sec)); ("timestamp", Float t1) ]
+     in
+     try Studio_data.write ~compile "." made.project with Sys_error m -> prerr_endline ("lyno: Studio's data can't be written: " ^ m));
+    match made with
     | { program = Some exe; _ } ->
         let id = String.sub (read_key exe) 0 12 in
         if id <> !current || !app = None then (
@@ -116,7 +135,6 @@ let main root host port =
         if !first then Printf.printf "Listening on %s\n%!" (Lyn.Server.show host port);
         first := false; current := "";
         wrong text
-    | exception No_tools m -> if !first then (prerr_endline ("lyno: " ^ m); exit 1) else wrong m
   in
   let seen = ref (snapshot ".") in
   build ();

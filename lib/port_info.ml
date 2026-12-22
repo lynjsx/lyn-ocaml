@@ -29,7 +29,7 @@ let studio_text () : Json.t =
       ("cacheEmpty", Str "Nothing is cached. Keep a slow result with <code>Cache.get c key (fun () -&gt; ...)</code>, where <code>let c = Cache.make ~seconds:60 ()</code>.");
       ("servicesEmpty", Str "No remote services. Call <code>Mesh.register \"billing\" \"http://billing:8080\" ~prefixes:[ \"Billing.\" ]</code> in a module of the app.");
       ("rpcPlaceholder", Str "Server function name (e.g. Ui.Pages.Index.add_note)");
-      ("middlewareEmpty", Str "No global middleware: add one with <code>Server.use (fun next r -&gt; ...)</code>.");
+      ("middlewareEmpty", Str "No global middleware: add one with <code>Middleware.use (fun next r -&gt; ...)</code>.");
       ("accountsEmpty", Str "No accounts found. Give the app a <code>users</code> table, or tell Lyn how to list them: <code>Auth.accounts (fun () -&gt; ...)</code>.");
       ("dbNotConnected", Str "No database yet: it opens on the first query, at lyn.json's <code>\"database\"</code> (database/app.sqlite).");
       ("queueEmpty", Str "No waiting or delayed jobs. Mark a function <code>[@job]</code> and push it: <code>Queue.push (welcome_job user_id)</code>.");
@@ -46,25 +46,25 @@ let admin_text () : Json.t =
       ( "emptyCode",
         Str
           "(* ui/admin/users.lyno *)\n\
-           [@admin group=\"Users\", type=\"table\", title=\"All users\"] [@permission \"users.see\"]\n\
+           [@admin group=\"Users\", view=\"table\", title=\"All users\"] [@permission \"users.see\"]\n\
            let all_users ?(search = \"\") () =\n\
           \  Admin.table [ \"name\"; \"email\" ]\n\
           \    (Sql.all \"SELECT name, email FROM users WHERE name LIKE ?\" [ `Text (\"%\" ^ search ^ \"%\") ]\n\
           \       (fun r -> [ Sql.text r \"name\"; Sql.text r \"email\" ]))\n\n\
-           [@admin group=\"Users\", type=\"import\", title=\"Import users\", columns=\"name,email\"] [@permission \"users.edit\"]\n\
+           [@admin group=\"Users\", view=\"import\", title=\"Import users\", columns=\"name,email\"] [@permission \"users.edit\"]\n\
            let import_users ~csv () =\n\
           \  let rows = Admin.csv csv in\n\
           \  List.iter (fun r -> ignore (Sql.insert \"INSERT INTO users (name, email) VALUES (?, ?)\"\n\
           \    [ `Text (List.assoc \"name\" r); `Text (List.assoc \"email\" r) ])) rows;\n\
           \  Admin.stats [ (\"imported\", string_of_int (List.length rows)) ]\n" );
       ("discoveryAttribute", Str "[@admin]");
-      ("discoveryRegistered", Str "Admin.add");
+      ("discoveryRegistered", Str "Admin.register");
       ( "groupSnippet",
         Str
           "(* any module of the app: the tab \"{name}\" *)\n\
-           let () = Admin.group {nameJson} ~icon:{iconJson} ~order:{order} ~description:{descriptionJson}\n\n\
+           let () = Admin.group {nameJson} ~icon:{iconJson} ~order:{order} ~description:{descriptionJson} ()\n\n\
            (* another panel in this tab *)\n\
-           [@admin group={nameJson}, type=\"table\", title=\"New panel\", order={nextOrder}] [@permission \"{slug}.see\"]\n\
+           [@admin group={nameJson}, view=\"table\", title=\"New panel\", order={nextOrder}] [@permission \"{slug}.see\"]\n\
            let example_{slugIdent} () = Admin.table [ \"id\" ] []\n" );
       ("permissionAttr", Str "[@permission]");
       ( "rbacDbWarn",

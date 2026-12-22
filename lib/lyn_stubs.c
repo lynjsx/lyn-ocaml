@@ -393,3 +393,44 @@ CAMLprim value lyn_pbkdf2(value v_pass, value v_salt, value v_rounds, value v_le
     memcpy(Bytes_val(res), r, len);
     CAMLreturn(res);
 }
+
+/* Studio's SQL Runner: how many statements a text holds, and whether every one only reads.
+   Returns (count, readonly). Nothing is run. */
+CAMLprim value lyn_sqlite_inspect(value v_db, value v_sql) {
+    CAMLparam2(v_db, v_sql);
+    CAMLlocal1(res);
+    sqlite3 *db = Db_val(v_db);
+    if (!db) caml_failwith("SQLite database is closed");
+    const char *sql = String_val(v_sql);
+    const char *end = sql + caml_string_length(v_sql);
+    int count = 0, readonly = 1;
+    while (sql < end) {
+        sqlite3_stmt *stmt = NULL;
+        const char *tail = NULL;
+        int rc = sqlite3_prepare_v2(db, sql, (int)(end - sql), &stmt, &tail);
+        if (rc != SQLITE_OK) {
+            char buf[512];
+            snprintf(buf, sizeof(buf), "%s", sqlite3_errmsg(db));
+            if (stmt) sqlite3_finalize(stmt);
+            caml_failwith(buf);
+        }
+        if (stmt) {
+            count++;
+            if (!sqlite3_stmt_readonly(stmt)) readonly = 0;
+            sqlite3_finalize(stmt);
+        }
+        if (!tail || tail <= sql) break;
+        sql = tail;
+    }
+    res = caml_alloc_tuple(2);
+    Store_field(res, 0, Val_int(count));
+    Store_field(res, 1, Val_bool(readonly));
+    CAMLreturn(res);
+}
+
+CAMLprim value lyn_sqlite_total_changes(value v_db) {
+    CAMLparam1(v_db);
+    sqlite3 *db = Db_val(v_db);
+    if (!db) caml_failwith("SQLite database is closed");
+    CAMLreturn(Val_long(sqlite3_total_changes(db)));
+}

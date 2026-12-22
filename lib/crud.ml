@@ -1,0 +1,420 @@
+(** The CRUD generator: writes a page (ui/pages/<table>.lyno) that lists the rows of a table with search, sorting
+    and pages, and creates, edits and deletes them through server functions. Only OCaml's standard library. *)
+
+let types = [ "string"; "text"; "int"; "float"; "bool"; "date"; "email" ]
+
+let is_name s =
+  s <> ""
+  && (match s.[0] with 'a' .. 'z' | '_' -> true | _ -> false)
+  && String.for_all (fun c -> match c with 'a' .. 'z' | '0' .. '9' | '_' -> true | _ -> false) s
+
+(** "title:string, done:bool, price" is [ ("title", "string"); ("done", "bool"); ("price", "string") ]. A field "id" is
+    left out: every table has it. *)
+let parse_fields spec =
+  let parts = List.filter (fun p -> p <> "") (List.map String.trim (String.split_on_char ',' spec)) in
+  let field part =
+    let name, kind =
+      match String.index_opt part ':' with
+      | Some i -> (String.trim (String.sub part 0 i), String.lowercase_ascii (String.trim (String.sub part (i + 1) (String.length part - i - 1))))
+      | None -> (part, "string")
+    in
+    if not (is_name name) then
+      failwith (Printf.sprintf "%S isn't a field name: use small letters, digits and _, starting with a letter or _" name);
+    if name = "_" then failwith "\"_\" isn't a field name";
+    if not (List.mem kind types) then
+      failwith (Printf.sprintf "%s: %S isn't a type. The types are %s" name kind (String.concat ", " types));
+    (name, kind)
+  in
+  let fields = List.filter (fun (n, _) -> n <> "id") (List.map field parts) in
+  List.iteri
+    (fun i (n, _) -> if List.exists (fun (m, _) -> m = n) (List.filteri (fun j _ -> j < i) fields) then failwith (n ^ " is there twice"))
+    fields;
+  fields
+
+(* ---- names *)
+
+let ends_with ~suffix s =
+  let n = String.length s and k = String.length suffix in
+  n >= k && String.sub s (n - k) k = suffix
+
+let is_vowel c = String.contains "aeiou" c
+
+(** "BlogPost" is "blog_post", "blog-post" "blog_post" *)
+let snake name =
+  let b = Buffer.create (String.length name + 4) in
+  String.iteri
+    (fun i c ->
+      match c with
+      | 'A' .. 'Z' ->
+          let prev = if i > 0 then name.[i - 1] else '_' in
+          if i > 0 && prev <> '_' && prev <> '-' && prev <> ' ' then Buffer.add_char b '_';
+          Buffer.add_char b (Char.lowercase_ascii c)
+      | '-' | ' ' -> Buffer.add_char b '_'
+      | c -> Buffer.add_char b c)
+    (String.trim name);
+  Buffer.contents b
+
+let plural word =
+  let n = String.length word in
+  if n >= 2 && word.[n - 1] = 'y' && not (is_vowel word.[n - 2]) then String.sub word 0 (n - 1) ^ "ies"
+  else if ends_with ~suffix:"s" word then word
+  else word ^ "s"
+
+let singular word =
+  let n = String.length word in
+  let drop k = String.sub word 0 (n - k) in
+  if ends_with ~suffix:"ies" word && n > 3 then drop 3 ^ "y"
+  else if List.exists (fun s -> ends_with ~suffix:s word) [ "sses"; "xes"; "ches"; "shes"; "zzes" ] then drop 2
+  else if List.exists (fun s -> ends_with ~suffix:s word) [ "ss"; "us"; "is" ] then word
+  else if ends_with ~suffix:"s" word && n > 1 then drop 1
+  else word
+
+(** "BlogPost", "blog_post" and "blog_posts" are "blog_posts" *)
+let table_name model =
+  let s = snake model in
+  if not (is_name s) || s = "_" then
+    failwith (Printf.sprintf "%S isn't a name for a table: use letters, digits and _, starting with a letter" model);
+  match List.rev (String.split_on_char '_' s) with
+  | last :: rest when last <> "" -> String.concat "_" (List.rev (plural last :: rest))
+  | _ -> s
+
+let camel s = String.concat "" (List.map String.capitalize_ascii (List.filter (fun w -> w <> "") (String.split_on_char '_' s)))
+
+(** "BlogPost" and "blog_posts" are "BlogPostsPage" *)
+let component_name model = camel (table_name model) ^ "Page"
+
+(* ---- what the page is made of *)
+
+let keywords =
+  [ "and"; "as"; "assert"; "asr"; "begin"; "class"; "constraint"; "do"; "done"; "downto"; "effect"; "else"; "end"; "exception";
+    "external"; "false"; "for"; "fun"; "function"; "functor"; "if"; "in"; "include"; "inherit"; "initializer"; "land"; "lazy";
+    "let"; "lor"; "lsl"; "lsr"; "lxor"; "match"; "method"; "mod"; "module"; "mutable"; "new"; "nonrec"; "object"; "of"; "open";
+    "or"; "private"; "rec"; "sig"; "struct"; "then"; "to"; "true"; "try"; "type"; "val"; "virtual"; "when"; "while"; "with";
+    (* Lyn's own words *)
+    "state"; "context"; "live"; "call"; "refuse"; "allowed"; "has_role"; "classes"; "contains"; "url_encode"; "key"; "children" ]
+
+(** The field of the OCaml record for a column *)
+let ml name = if List.mem name keywords then name ^ "_" else name
+
+let label name =
+  String.concat " " (List.map String.capitalize_ascii (List.filter (fun w -> w <> "") (String.split_on_char '_' name)))
+
+let quoted name = "\\\"" ^ name ^ "\\\""
+
+let sql_type = function
+  | "int" | "bool" -> "INTEGER NOT NULL DEFAULT 0"
+  | "float" -> "REAL NOT NULL DEFAULT 0"
+  | _ -> "TEXT NOT NULL DEFAULT ''"
+
+let ml_type = function "int" -> "int" | "float" -> "float" | "bool" -> "bool" | _ -> "string"
+
+let read = function "int" -> "Sql.int" | "float" -> "Sql.float" | "bool" -> "Sql.bool" | _ -> "Sql.text"
+
+(* How a row shows the value, in OCaml that runs in the browser too *)
+let shown kind v =
+  match kind with
+  | "int" -> "string_of_int " ^ v
+  | "float" -> "Printf.sprintf \"%.12g\" " ^ v
+  | "bool" -> "(if " ^ v ^ " then \"Yes\" else \"No\")"
+  | _ -> v
+
+(* The value for SQL, from the text of the form *)
+let sql_value (name, kind) =
+  let f = Printf.sprintf "(field %S)" name in
+  match kind with
+  | "int" -> "`Int (whole " ^ f ^ ")"
+  | "float" -> "`Float (number " ^ f ^ ")"
+  | "bool" -> "`Bool (" ^ f ^ " = \"1\")"
+  | _ -> "`Text " ^ f
+
+let rules (name, kind) =
+  let l = label name and f = Printf.sprintf "(field %S)" name in
+  match kind with
+  | "string" -> [ Printf.sprintf "(%S, Validate.required %s); (%S, Validate.at_most 255 %s)" l f l f ]
+  | "text" -> [ Printf.sprintf "(%S, Validate.at_most 20000 %s)" l f ]
+  | "email" -> [ Printf.sprintf "(%S, Validate.email %s); (%S, Validate.at_most 255 %s)" l f l f ]
+  | "date" -> [ Printf.sprintf "(%S, Validate.date %s)" l f ]
+  | "int" -> [ Printf.sprintf "(%S, is_whole %s)" l f ]
+  | "float" -> [ Printf.sprintf "(%S, is_number %s)" l f ]
+  | _ -> []
+
+let input_style = "padding:6px 8px;border:1px solid #cbd5e1;border-radius:6px;font:13px inherit;background:#fff"
+
+(* The field of the form: it shows the draft and changes it *)
+let input (name, kind) =
+  let common = Printf.sprintf "name=%S aria-label=%S" name (label name) in
+  let text_input typ extra =
+    Printf.sprintf "<input type=%S %s%s value={value %S} onInput={fun e -> set %S (Event.value e)} style=%S />" typ common extra name name
+      input_style
+  in
+  let field =
+    match kind with
+    | "text" ->
+        Printf.sprintf "<textarea %s rows=\"3\" value={value %S} onInput={fun e -> set %S (Event.value e)} style=%S></textarea>" common name
+          name input_style
+    | "bool" ->
+        Printf.sprintf "<input type=\"checkbox\" %s checked={value %S = \"1\"} onChange={fun e -> set %S (if Event.checked e then \"1\" else \"\")} />"
+          common name name
+    | "int" -> text_input "number" " step=\"1\""
+    | "float" -> text_input "number" " step=\"any\""
+    | "email" -> text_input "email" ""
+    | "date" -> text_input "date" ""
+    | _ -> text_input "text" ""
+  in
+  Printf.sprintf
+    "          <label style=\"display:flex;flex-direction:column;gap:4px;font-size:12px;color:#334155%s\">\n            <span>%s</span>\n            %s\n          </label>"
+    (if kind = "text" then ";grid-column:1/-1" else "")
+    (label name) field
+
+let source ~table ~component ~fields ~virtual_ ~auth =
+  if not (is_name table) then failwith (Printf.sprintf "%S isn't a name for a table" table);
+  let fields = List.filter (fun (n, _) -> n <> "id") fields in
+  List.iter
+    (fun (n, k) ->
+      if not (is_name n) || n = "_" then failwith (Printf.sprintf "%S isn't a field name" n);
+      if not (List.mem k types) then failwith (Printf.sprintf "%s: %S isn't a type" n k))
+    fields;
+  let one = singular table in
+  let row_type = one in
+  let found_type = table ^ "_found" in
+  let list_fn = "list_" ^ table and save_fn = "save_" ^ one and delete_fn = "delete_" ^ one in
+  let title = label table and one_label = String.capitalize_ascii (String.concat " " (String.split_on_char '_' one)) in
+  let guard = if auth then "[@auth]" else "[@public]" in
+  let write_guard limit = if auth then "[@auth]" else Printf.sprintf "[@public] [@rate_limit %d, 60]" limit in
+  let per_page = if virtual_ then 1000 else 15 in
+  let b = Buffer.create 16384 in
+  let p fmt = Printf.bprintf b fmt in
+  let each f = List.iter f fields in
+  let sep = String.concat in
+  (* the head *)
+  p "(* ui/pages/%s.lyno: made by Lyn's CRUD generator. The rows of the table %s at /%s: %s, a form to create and edit\n" table table table
+    (if virtual_ then "a list that puts only the rows in view into the page, with search and sorting" else "search, sorting and pages");
+  p "   them, and delete. Search, sorting and %s are done by SQL. It is yours to change. *)\n\n" (if virtual_ then "the first 1000 rows" else "pages");
+  if auth then p "(* [@auth]: whoever is signed in may see and change every row. Put the owner into the WHERE if rows are someone's. *)\n\n";
+  p "let () =\n  Sql.migrate\n    [ ( \"crud_%s_001\",\n        \"CREATE TABLE IF NOT EXISTS %s (id INTEGER PRIMARY KEY%s)\" ) ]\n\n" table table
+    (sep "" (List.map (fun (n, k) -> ", " ^ quoted n ^ " " ^ sql_type k) fields));
+  p "type %s = { id : int%s }\n\n" row_type (sep "" (List.map (fun (n, k) -> Printf.sprintf "; %s : %s" (ml n) (ml_type k)) fields));
+  p "type %s = { %s_rows : %s list; %s_total : int; %s_page : int; %s_last : int }\n\n" found_type table row_type table table table;
+  p "let %s_of r = { id = Sql.int r \"id\"%s }\n\n" row_type (sep "" (List.map (fun (n, k) -> Printf.sprintf "; %s = %s r %S" (ml n) (read k) n) fields));
+  p "(* The columns: (key, heading) *)\nlet columns = [ %s ]\n\n" (sep "; " (List.map (fun (n, _) -> Printf.sprintf "(%S, %S)" n (label n)) fields));
+  p "(* The form of a row: (key, text) *)\nlet draft_of (row : %s) = [ %s ]\n\n" row_type
+    (sep "; "
+       (List.map
+          (fun (n, k) ->
+            let v = "row." ^ ml n in
+            Printf.sprintf "(%S, %s)" n
+              (match k with
+              | "int" -> "string_of_int " ^ v
+              | "float" -> "Printf.sprintf \"%.12g\" " ^ v
+              | "bool" -> "if " ^ v ^ " then \"1\" else \"\""
+              | _ -> v))
+          fields));
+  p "let sort_column key =\n  match key with\n";
+  each (fun (n, _) -> p "  | %S -> \"%s\"\n" n (quoted n));
+  p "  | _ -> \"id\"\n\n";
+  p "(* The text of a search, for LIKE ... ESCAPE '!' *)\nlet like_text s =\n  let b = Buffer.create (String.length s + 2) in\n  Buffer.add_char b '%%';\n";
+  p "  String.iter (fun c -> if c = '%%' || c = '_' || c = '!' then Buffer.add_char b '!'; Buffer.add_char b c) s;\n  Buffer.add_char b '%%';\n  Buffer.contents b\n\n";
+  p "let is_whole s = match int_of_string_opt (String.trim s) with Some _ -> None | None -> Some \"A whole number\"\n";
+  p "let is_number s = match float_of_string_opt (String.trim s) with Some f when Float.is_finite f -> None | _ -> Some \"A number\"\n";
+  p "let whole s = Option.value ~default:0 (int_of_string_opt (String.trim s))\n";
+  p "let number s = Option.value ~default:0. (float_of_string_opt (String.trim s))\n\n";
+  (* list *)
+  p "[@server] %s\n" guard;
+  p "let %s (search : string) (sort_by : string) (sort_dir : string) (page : int) (per_page : int) : %s =\n" list_fn found_type;
+  p "  let per_page = max 1 (min %d per_page) in\n" (if virtual_ then 1000 else 100);
+  p "  let dir = if sort_dir = \"ASC\" then \"ASC\" else \"DESC\" in\n";
+  p "  let search = String.trim search in\n";
+  p "  let where, values =\n    if search = \"\" then (\"\", [])\n    else\n";
+  p "      let searched = [ %s ] in\n" (sep "; " (List.map (fun (n, _) -> Printf.sprintf "\"%s\"" (quoted n)) fields @ [ "\"id\"" ]));
+  p "      ( \" WHERE \" ^ String.concat \" OR \" (List.map (fun c -> \"CAST(\" ^ c ^ \" AS TEXT) LIKE ? ESCAPE '!'\") searched),\n";
+  p "        List.map (fun _ -> `Text (like_text search)) searched )\n  in\n";
+  p "  let total = Sql.count (\"SELECT count(*) FROM %s\" ^ where) values in\n" table;
+  p "  let last = max 1 ((total + per_page - 1) / per_page) in\n";
+  p "  let page = max 1 (min last page) in\n";
+  p "  let rows =\n    Sql.all\n      (Printf.sprintf \"SELECT * FROM %s%%s ORDER BY %%s %%s, id %%s LIMIT ? OFFSET ?\" where (sort_column sort_by) dir dir)\n" table;
+  p "      (values @ [ `Int per_page; `Int ((page - 1) * per_page) ])\n      %s_of\n  in\n" row_type;
+  p "  { %s_rows = rows; %s_total = total; %s_page = page; %s_last = last }\n\n" table table table table;
+  (* save *)
+  p "(* Creates the row when id is 0; gives its id *)\n[@server] %s\n" (write_guard 30);
+  p "let %s (id : int) (form : (string * string) list) =\n" save_fn;
+  p "  let field k = String.trim (Option.value ~default:\"\" (List.assoc_opt k form)) in\n";
+  let all_rules = List.concat_map rules fields in
+  if all_rules <> [] then p "  Validate.need\n    [ %s ];\n" (sep ";\n      " all_rules);
+  p "  let values = [ %s ] in\n" (sep "; " (List.map sql_value fields));
+  if fields = [] then begin
+    p "  ignore values;\n";
+    p "  if id > 0 then (if Sql.count \"SELECT count(*) FROM %s WHERE id = ?\" [ `Int id ] = 0 then refuse \"This row isn't there any more\"; id)\n" table;
+    p "  else Sql.insert \"INSERT INTO %s DEFAULT VALUES\" []\n\n" table
+  end
+  else begin
+    p "  if id > 0 then begin\n";
+    p "    if Sql.run \"UPDATE %s SET %s WHERE id = ?\" (values @ [ `Int id ]) = 0 then refuse \"This row isn't there any more\";\n" table
+      (sep ", " (List.map (fun (n, _) -> quoted n ^ " = ?") fields));
+    p "    id\n  end\n";
+    p "  else Sql.insert \"INSERT INTO %s (%s) VALUES (%s)\" values\n\n" table
+      (sep ", " (List.map (fun (n, _) -> quoted n) fields))
+      (sep ", " (List.map (fun _ -> "?") fields))
+  end;
+  (* delete *)
+  p "[@server] %s\n" (write_guard 30);
+  p "let %s (id : int) = if Sql.run \"DELETE FROM %s WHERE id = ?\" [ `Int id ] = 0 then refuse \"This row isn't there any more\"\n\n" delete_fn table;
+  (* the page *)
+  p "let button = \"padding:4px 9px;border:1px solid #cbd5e1;border-radius:5px;background:#fff;cursor:pointer\"\n";
+  p "let danger = \"padding:4px 9px;border:1px solid #fecdd3;border-radius:5px;background:#fff1f2;color:#be123c;cursor:pointer\"\n";
+  p "let head = \"padding:10px 14px;text-align:left;cursor:pointer;user-select:none;color:#475569\"\n\n";
+  p "[@route \"GET\", \"/%s\"]%s\n" table (if auth then " [@auth]" else "");
+  p "let %s () =\n" component;
+  p "  let found = state (%s \"\" \"id\" \"DESC\" 1 %d) in\n" list_fn per_page;
+  p "  let per_page = state %d in\n" per_page;
+  p "  let search = state \"\" in\n  let sort_by = state \"id\" in\n  let sort_dir = state \"DESC\" in\n";
+  p "  let show_form = state false in\n  let editing = state 0 in\n  let draft = state ([] : (string * string) list) in\n";
+  p "  let error = state \"\" in\n  let busy = state false in\n";
+  if virtual_ then p "  let top = state 0 in\n";
+  p "  let f : %s = !found in\n" found_type;
+  p "  let load page = found := %s !search !sort_by !sort_dir page !per_page in\n" list_fn;
+  p "  let sort_on key =\n    if !sort_by = key then sort_dir := (if !sort_dir = \"ASC\" then \"DESC\" else \"ASC\")\n";
+  p "    else (sort_by := key; sort_dir := \"ASC\");\n%s    load 1\n  in\n" (if virtual_ then "    top := 0;\n" else "");
+  p "  let arrow key = if !sort_by = key then (if !sort_dir = \"ASC\" then \" ▲\" else \" ▼\") else \"\" in\n";
+  p "  let value key = Option.value ~default:\"\" (List.assoc_opt key !draft) in\n";
+  p "  let set key v = draft := (key, v) :: List.remove_assoc key !draft in\n";
+  p "  let start_new () = editing := 0; draft := []; error := \"\"; show_form := true in\n";
+  p "  let start_edit (row : %s) = editing := row.id; draft := draft_of row; error := \"\"; show_form := true in\n" row_type;
+  p "  let save () =\n    busy := true;\n    error := \"\";\n";
+  p "    (try\n       ignore (%s !editing !draft);\n       show_form := false;\n       load %s\n     with Refused why -> error := why);\n    busy := false\n  in\n"
+    save_fn (if virtual_ then "1" else "f." ^ table ^ "_page");
+  p "  let remove (row : %s) =\n    if Browser.confirm (Printf.sprintf \"Delete #%%d?\" row.id) then\n" row_type;
+  p "      try %s row.id; (if !editing = row.id then show_form := false); load %s with Refused why -> error := why\n  in\n" delete_fn
+    (if virtual_ then "1" else "f." ^ table ^ "_page");
+  if virtual_ then begin
+    p "  let row_h = 42 in\n  let height = 420 in\n  let overscan = 5 in\n";
+    p "  let rows = f.%s_rows in\n  let count = List.length rows in\n" table;
+    p "  let seen = height / row_h in\n  let max_top = max 0 (count - seen) in\n  let at = max 0 (min max_top !top) in\n";
+    p "  let first = max 0 (at - overscan) in\n  let last = min (count - 1) (at + seen + overscan) in\n";
+    p "  let window = List.filteri (fun i _ -> i >= first && i <= last) rows in\n";
+    p "  let go n = top := max 0 (min max_top n) in\n";
+    p "  let keys e =\n    match Event.key e with\n";
+    p "    | \"ArrowDown\" -> Event.prevent e; go (at + 1)\n    | \"ArrowUp\" -> Event.prevent e; go (at - 1)\n";
+    p "    | \"PageDown\" -> Event.prevent e; go (at + seen)\n    | \"PageUp\" -> Event.prevent e; go (at - seen)\n";
+    p "    | \"Home\" -> Event.prevent e; go 0\n    | \"End\" -> Event.prevent e; go max_top\n    | _ -> ()\n  in\n"
+  end;
+  p "  Page.title %S;\n" title;
+  p "  <main style=\"max-width:1040px;margin:32px auto;padding:0 16px;font:14px/1.5 ui-sans-serif,system-ui,sans-serif\">\n";
+  p "    <section style=\"border:1px solid #e2e8f0;border-radius:10px;overflow:hidden;background:#fff;color:#0f172a\">\n";
+  p "      <div style=\"display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;padding:14px 16px;border-bottom:1px solid #e2e8f0;background:#f8fafc\">\n";
+  p "        <h1 style=\"margin:0;font-size:18px\">%s</h1>\n" title;
+  p "        <div style=\"display:flex;gap:8px;align-items:center;flex-wrap:wrap\">\n";
+  p "          <input type=\"search\" value={search} placeholder=\"Search %s...\" aria-label=\"Search\"\n" (String.lowercase_ascii title);
+  p "            onInput={fun e -> search := Event.value e;%s load 1}\n" (if virtual_ then " top := 0;" else "");
+  p "            style=\"padding:6px 10px;border:1px solid #cbd5e1;border-radius:6px;font:13px inherit;min-width:200px\" />\n";
+  if not virtual_ then begin
+    p "          <select value={string_of_int !per_page} aria-label=\"Rows per page\" onChange={fun e -> per_page := whole (Event.value e); load 1}\n";
+    p "            style=\"padding:6px 8px;border:1px solid #cbd5e1;border-radius:6px;font:13px inherit;background:#fff\">\n";
+    p "            <option value=\"10\">10 / page</option><option value=\"15\">15 / page</option><option value=\"25\">25 / page</option><option value=\"50\">50 / page</option>\n";
+    p "          </select>\n"
+  end;
+  p "          <button type=\"button\" onClick={fun _ -> start_new ()}\n";
+  p "            style=\"padding:7px 13px;border:none;border-radius:6px;background:#10b981;color:#fff;font-weight:600;cursor:pointer\">+ New %s</button>\n" one_label;
+  p "        </div>\n      </div>\n";
+  (* the form *)
+  p "      {if !show_form then\n";
+  p "        <form onSubmit={fun e -> Event.prevent e; save ()} style=\"padding:14px 16px;border-bottom:1px solid #e2e8f0;background:#f0fdf4\">\n";
+  p "          <div style=\"display:flex;justify-content:space-between;align-items:center;margin-bottom:10px\">\n";
+  p "            <strong>{if !editing > 0 then Printf.sprintf \"Edit %s #%%d\" !editing else \"New %s\"}</strong>\n" one_label one_label;
+  p "            <button type=\"button\" aria-label=\"Close\" onClick={fun _ -> show_form := false} style=\"background:none;border:none;cursor:pointer;color:#64748b\">✕</button>\n";
+  p "          </div>\n";
+  p "          {if !error <> \"\" then <p role=\"alert\" style=\"color:#dc2626;margin:0 0 8px;font-size:13px\">{error}</p>}\n";
+  p "          <div style=\"display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:10px;margin-bottom:12px\">\n";
+  each (fun fd -> p "%s\n" (input fd));
+  p "          </div>\n";
+  p "          <div style=\"display:flex;gap:8px\">\n";
+  p "            <button type=\"submit\" disabled={!busy} style=\"padding:7px 14px;border:none;border-radius:6px;background:#10b981;color:#fff;font-weight:600;cursor:pointer\">{if !busy then \"Saving...\" else \"Save\"}</button>\n";
+  p "            <button type=\"button\" onClick={fun _ -> show_form := false} style=\"padding:7px 12px;border:1px solid #cbd5e1;border-radius:6px;background:#fff;cursor:pointer\">Cancel</button>\n";
+  p "          </div>\n        </form>}\n";
+  p "      {if !error <> \"\" && not !show_form then <p role=\"alert\" style=\"color:#dc2626;margin:0;padding:8px 16px;font-size:13px\">{error}</p>}\n";
+  let cells row_var td_style =
+    sep "" (List.map (fun (n, k) -> Printf.sprintf "<%s>{%s}</%s>" td_style (shown k (row_var ^ "." ^ ml n)) (List.hd (String.split_on_char ' ' td_style))) fields)
+  in
+  if not virtual_ then begin
+    p "      <div style=\"overflow-x:auto\">\n        <table style=\"width:100%%;border-collapse:collapse;font-size:13px\">\n          <thead>\n";
+    p "            <tr style=\"background:#f8fafc;border-bottom:1px solid #e2e8f0\">\n";
+    p "              <th onClick={fun _ -> sort_on \"id\"} style={head}>ID{arrow \"id\"}</th>\n";
+    each (fun (n, _) -> p "              <th onClick={fun _ -> sort_on %S} style={head}>%s{arrow %S}</th>\n" n (label n) n);
+    p "              <th style=\"padding:10px 14px;text-align:right;color:#475569\">Actions</th>\n";
+    p "            </tr>\n          </thead>\n          <tbody>\n";
+    p "            {if f.%s_rows = [] then\n" table;
+    p "              <tr><td colspan=\"%d\" style=\"padding:24px;text-align:center;color:#64748b\">No %s found.</td></tr>\n" (List.length fields + 2)
+      (String.lowercase_ascii title);
+    p "            else\n              <>{List.map (fun (row : %s) ->\n" row_type;
+    p "                <tr key={string_of_int row.id} style=\"border-bottom:1px solid #f1f5f9\">\n";
+    p "                  <td style=\"padding:10px 14px;color:#64748b\">#{row.id}</td>\n";
+    p "                  %s\n" (cells "row" "td style=\"padding:10px 14px\"");
+    p "                  <td style=\"padding:10px 14px;text-align:right;white-space:nowrap\">\n";
+    p "                    <button type=\"button\" onClick={fun _ -> start_edit row} style={button ^ \";margin-right:6px\"}>Edit</button>\n";
+    p "                    <button type=\"button\" onClick={fun _ -> remove row} style={danger}>Delete</button>\n";
+    p "                  </td>\n                </tr>) f.%s_rows}</>}\n" table;
+    p "          </tbody>\n        </table>\n      </div>\n";
+    p "      <div style=\"display:flex;align-items:center;justify-content:space-between;padding:10px 16px;border-top:1px solid #e2e8f0;background:#f8fafc;font-size:13px\">\n";
+    p "        <span style=\"color:#64748b\">{f.%s_total} total</span>\n" table;
+    p "        <div style=\"display:flex;gap:8px;align-items:center\">\n";
+    p "          <button type=\"button\" disabled={f.%s_page <= 1} onClick={fun _ -> load (f.%s_page - 1)} style={button}>Prev</button>\n" table table;
+    p "          <span>Page <strong>{f.%s_page}</strong> / {f.%s_last}</span>\n" table table;
+    p "          <button type=\"button\" disabled={f.%s_page >= f.%s_last} onClick={fun _ -> load (f.%s_page + 1)} style={button}>Next</button>\n" table table table;
+    p "        </div>\n      </div>\n"
+  end
+  else begin
+    p "      <div style=\"display:flex;padding:8px 14px;border-bottom:1px solid #e2e8f0;background:#f8fafc;font-weight:600;color:#475569;font-size:13px\">\n";
+    p "        <div onClick={fun _ -> sort_on \"id\"} style=\"width:64px;cursor:pointer;user-select:none\">ID{arrow \"id\"}</div>\n";
+    each (fun (n, _) -> p "        <div onClick={fun _ -> sort_on %S} style=\"flex:1;min-width:0;cursor:pointer;user-select:none\">%s{arrow %S}</div>\n" n (label n) n);
+    p "        <div style=\"width:160px;text-align:right\">Actions</div>\n      </div>\n";
+    p "      <div style=\"display:flex\">\n";
+    p "        <div tabindex=\"0\" role=\"list\" aria-label=\"Rows\" onKeyDown={keys} style={Printf.sprintf \"flex:1;height:%%dpx;overflow:hidden;position:relative\" height}>\n";
+    p "          {if rows = [] then <p style=\"padding:24px;text-align:center;color:#64748b;margin:0\">No %s found.</p>}\n" (String.lowercase_ascii title);
+    p "          <div style={Printf.sprintf \"transform:translateY(%%dpx)\" (- (at - first) * row_h)}>\n";
+    p "            {List.map (fun (row : %s) ->\n" row_type;
+    p "              <div key={string_of_int row.id} role=\"listitem\" style={Printf.sprintf \"height:%%dpx;box-sizing:border-box;display:flex;align-items:center;padding:0 14px;border-bottom:1px solid #f1f5f9;font-size:13px\" row_h}>\n";
+    p "                <div style=\"width:64px;color:#64748b\">#{row.id}</div>\n";
+    p "                %s\n" (cells "row" "div style=\"flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap\"");
+    p "                <div style=\"width:160px;text-align:right\">\n";
+    p "                  <button type=\"button\" onClick={fun _ -> start_edit row} style={button ^ \";margin-right:4px\"}>Edit</button>\n";
+    p "                  <button type=\"button\" onClick={fun _ -> remove row} style={danger}>Delete</button>\n";
+    p "                </div>\n              </div>) window}\n          </div>\n        </div>\n";
+    p "        <div style={Printf.sprintf \"width:30px;height:%%dpx;display:flex;flex-direction:column;align-items:center;gap:4px;padding:4px 0;border-left:1px solid #f1f5f9;box-sizing:border-box\" height}>\n";
+    p "          <button type=\"button\" aria-label=\"Up\" disabled={at <= 0} onClick={fun _ -> go (at - seen)} style=\"width:22px;height:22px;padding:0;font-size:10px\">▲</button>\n";
+    p "          <input type=\"range\" aria-label=\"Scroll\" min=\"0\" max={string_of_int max_top} step=\"1\" value={string_of_int at} disabled={max_top = 0}\n";
+    p "            onInput={fun e -> go (whole (Event.value e))} style=\"flex:1;width:18px;margin:0;writing-mode:vertical-lr;cursor:pointer\" />\n";
+    p "          <button type=\"button\" aria-label=\"Down\" disabled={at >= max_top} onClick={fun _ -> go (at + seen)} style=\"width:22px;height:22px;padding:0;font-size:10px\">▼</button>\n";
+    p "        </div>\n      </div>\n";
+    p "      <div style=\"padding:10px 16px;border-top:1px solid #e2e8f0;background:#f8fafc;font-size:13px;color:#64748b\">\n";
+    p "        {if f.%s_total > count then Printf.sprintf \"The first %%d of %%d: search to find the others\" count f.%s_total\n" table table;
+    p "         else if count = 0 then \"0 rows\" else Printf.sprintf \"Rows %%d–%%d of %%d\" (at + 1) (min count (at + seen)) count}\n";
+    p "      </div>\n"
+  end;
+  p "    </section>\n  </main>\n";
+  Buffer.contents b
+
+(** The fields of a table that is there: its columns (Studio's db/tables shape), but id *)
+let of_columns (cols : Json.t list) =
+  List.filter_map
+    (fun c ->
+      let name = Json.get_string c "name" and ty = String.uppercase_ascii (Json.get_string c "type") in
+      let has w = Http.find ty w 0 <> None in
+      if name = "id" || not (is_name name) then None
+      else Some (name, if has "BOOL" then "bool" else if has "INT" then "int" else if has "REAL" || has "FLOA" || has "DOUB" || has "NUM" || has "DEC" then "float" else if has "DATE" then "date" else if name = "email" then "email" else "string"))
+    cols
+
+type made = { path : string; component : string; table : string; route : string }
+
+(** Writes ui/pages/<table>.lyno (pages: lyn.json's "pages") *)
+let generate ~pages ~model ?fields ~virtual_ ~auth ~force () =
+  let table = table_name model in
+  let component = component_name model in
+  let fields = match fields with Some (_ :: _ as f) -> f | _ -> [ ("name", "string") ] in
+  let path = Filename.concat pages (table ^ ".lyno") in
+  (match Unix.lstat path with
+   | { st_kind = S_LNK; _ } -> failwith (path ^ " is a symbolic link; not writing through it")
+   | _ -> if not force then failwith (Printf.sprintf "%s is there already (tick \"overwrite\" to replace it)" path)
+   | exception Unix.Unix_error (ENOENT, _, _) -> ());
+  let text = source ~table ~component ~fields ~virtual_ ~auth in
+  Sql.mkdir pages;
+  Out_channel.with_open_bin path (fun oc -> output_string oc text);
+  { path; component = Ui_kit.module_path pages ^ "." ^ String.capitalize_ascii table ^ "." ^ component; table; route = "/" ^ table }

@@ -21,6 +21,8 @@ module Crypto = Crypto
 module Config = Config
 module Log = Log
 module Call = Call
+module Middleware = Middleware
+module Mesh = Mesh
 
 exception Refused = Fail.Refused
 

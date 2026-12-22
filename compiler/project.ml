@@ -62,11 +62,11 @@ let stdlib =
     "Lazy"; "Lexing"; "List"; "ListLabels"; "Map"; "Marshal"; "MoreLabels"; "Mutex"; "Nativeint"; "Obj"; "Oo"; "Option"; "Out_channel"; "Pair"; "Parsing"; "Pqueue"; "Printexc";
     "Printf"; "Queue"; "Random"; "Repr"; "Result"; "Scanf"; "Semaphore"; "Seq"; "Set"; "Stack"; "StdLabels"; "Stdlib"; "String"; "StringLabels"; "Str"; "Sys"; "Thread"; "Type"; "Uchar"; "Unit"; "Unix"; "UnixLabels"; "Weak" ]
 
-let ours = [ "Lyn"; "Event"; "Browser"; "Page"; "Auth"; "Sql"; "Queue"; "Mail"; "Storage"; "Cache"; "Json"; "Request"; "Response"; "Validate"; "Live"; "Admin"; "Crypto"; "Config"; "Log"; "Main__"; "Call" ]
+let ours = [ "Lyn"; "Event"; "Browser"; "Page"; "Auth"; "Sql"; "Queue"; "Mail"; "Storage"; "Cache"; "Json"; "Request"; "Response"; "Validate"; "Live"; "Admin"; "Crypto"; "Config"; "Log"; "Main__"; "Call"; "Middleware"; "Mesh" ]
 
 let module_name base = String.capitalize_ascii (String.map (fun c -> if c = '-' then '_' else c) base)
 
-let skipped = [ "public"; "dist"; "data"; "tests"; "test"; "node_modules"; "_build" ]
+let skipped = [ "public"; "dist"; "data"; "database"; "storage"; "tests"; "test"; "node_modules"; "_build" ]
 
 (** `buffers` are files as an editor has them, not saved yet *)
 let load ?(buffers = []) root : t =
@@ -78,7 +78,9 @@ let load ?(buffers = []) root : t =
     | s -> ( match Lyn.Json.parse s with Ok (Obj _ as j) -> j | Ok _ -> bad 1 "It has to be an object: { ... }"; Obj [] | Error e -> bad 1 ("This isn't JSON: " ^ e); Obj [])
     | exception Sys_error _ -> bad 1 "There is no lyn.json here: run this in an app's folder, or make one with `lyno new my-app`"; Obj []
   in
-  let known = [ "name"; "version"; "lang"; "title"; "styles"; "scripts"; "icon"; "roles"; "login"; "navigation"; "public"; "head"; "host"; "port" ] in
+  let known =
+    [ "name"; "sources"; "pages"; "components"; "public"; "cache"; "navigation"; "bootstrap"; "database"; "migrations"; "port";
+      "version"; "lang"; "title"; "styles"; "scripts"; "icon"; "roles"; "login"; "head"; "host" ] in
   (match json with Obj l -> List.iter (fun (k, _) -> if not (List.mem k known) then bad 1 (Printf.sprintf "`%s` isn't a setting. There are %s" k (String.concat ", " known))) l | _ -> ());
   let roles =
     match Lyn.Json.get json "roles" with
@@ -250,7 +252,7 @@ type role_ =
   | Endpoint of string * string * bool (* from other sites too *)
   | Job of { queue : string; tries : int }
   | Schedule of string
-  | Admin of { group : string; kind : string; title : string; order : int }
+  | Admin of { group : string; kind : string; title : string; order : int; view : string; description : string; icon : string; confirm : string; columns : string list }
 
 type annotated = { guards : guard list; role : role_; at : int }
 
@@ -311,7 +313,7 @@ let annotations t (i : Items.item) : annotated =
           | [ Some c ] -> (match Lyn.Schedule.parse c with Ok _ -> () | Error m -> mistake a.at "%S isn't a schedule: %s" c m); set a (Schedule c)
           | _ -> mistake a.at "[@schedule \"0 3 * * *\"] takes one time in quotes")
       | "admin" ->
-          only [ "group"; "kind"; "title"; "order" ];
+          only [ "group"; "kind"; "title"; "order"; "view"; "description"; "icon"; "confirm"; "columns" ];
           let n = named a.args in
           let get k d = match List.assoc_opt k n with Some v -> ( match str v with Some q -> q | None -> mistake v.s "%s is in quotes" k) | None -> d in
           let kind = get "kind" "panel" in
@@ -319,7 +321,10 @@ let annotations t (i : Items.item) : annotated =
           let order = match List.assoc_opt "order" n with Some v -> ( match int v with Some i -> i | None -> mistake v.s "order is a number") | None -> 100 in
           let title = get "title" "" in
           if title = "" then mistake a.at "An admin panel needs a title: [@admin group=\"Shop\", title=\"Orders\"]";
-          set a (Admin { group = get "group" "General"; kind; title; order })
+          let view = get "view" "" in
+          if view <> "" && not (List.mem view Lyn.Admin.views) then mistake a.at "%S isn't a view of the Admin Console: %s%s" view (String.concat ", " Lyn.Admin.views) (near view Lyn.Admin.views);
+          let columns = List.filter (( <> ) "") (List.map String.trim (String.split_on_char ',' (get "columns" ""))) in
+          set a (Admin { group = get "group" "General"; kind; title; order; view; description = get "description" ""; icon = get "icon" ""; confirm = get "confirm" ""; columns })
       | n -> mistake a.at "[@%s] isn't an annotation%s" n (near n names))
     i.annots;
   let guards = List.rev !guards in
