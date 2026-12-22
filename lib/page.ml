@@ -66,6 +66,9 @@ let asset n = Printf.sprintf "/_lyn/%s.js?v=%s" n (Lazy.force version)
 let order_of = [ "blocks"; "context"; "components"; "server"; "live"; "call" ]
 let development () = Config.env () = "development"
 
+(** Hot reloading is for the developer: nobody else's page asks for it *)
+let hot () = development () && match Request.Slot.get () with Some r -> Local_visitor.is_local r | None -> false
+
 let origin url = match Http.find url "://" 0 with
   | Some i -> (match String.index_from_opt url (i + 3) '/' with Some j -> Some (String.sub url 0 j) | None -> Some url)
   | None -> None
@@ -80,6 +83,7 @@ let document (c : Ctx.t) layouts body =
   let b = Buffer.create (String.length body + 2048) in
   let p fmt = Printf.bprintf b fmt in
   let code, modules = Ui.needed () in
+  let hot = hot () in
   let script n = p "<script src=\"%s\" nonce=\"%s\"%s></script>\n" (asset n) nonce (if n = "lyn" then " data-lyn-runtime" else "") in
   p "<!doctype html>\n<html lang=\"%s\">\n<head>\n<meta charset=\"utf-8\">\n<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n" (e App.it.lang);
   p "<title>%s</title>\n" (e (if c.title = "" then App.it.title else c.title));
@@ -88,12 +92,12 @@ let document (c : Ctx.t) layouts body =
   List.iter (fun s -> p "<link rel=\"stylesheet\" href=\"%s\">\n" (e (Html.safe_url "href" s))) App.it.styles;
   if App.it.head <> "" then p "%s\n" App.it.head;
   p "<meta name=\"lyn-navigation\" content=\"%s\">\n<meta name=\"lyn-layouts\" content=\"%s\">\n<meta name=\"lyn-version\" content=\"%s\">\n" (if App.it.spa then "spa" else "full") (e (String.concat "," layouts)) (Lazy.force version);
-  if development () then p "<meta name=\"lyn-hmr\" content=\"/_lyn/hmr\">\n";
+  if hot then p "<meta name=\"lyn-hmr\" content=\"/_lyn/hmr\">\n";
   p "</head>\n<body>\n%s\n" body;
-  if App.it.spa || code <> [] || development () then (
+  if App.it.spa || code <> [] || hot then (
     script "lyn";
     script "nav";
-    if development () then script "hmr");
+    if hot then script "hmr");
   if code <> [] then (
     script "ocaml";
     List.iter (fun m -> if List.mem m modules then script m) order_of;

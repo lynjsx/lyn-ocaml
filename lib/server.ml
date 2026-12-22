@@ -1,10 +1,5 @@
 (** The running app: what every request goes through, and the program's start. *)
 
-let local_peer (r : Http.Request.t) = String.starts_with ~prefix:"127." r.peer || r.peer = "::1"
-
-(** A proxy on this computer makes every visitor look local: what it adds gives it away *)
-let forwarded r = List.exists (fun h -> Http.Request.header r h <> None) [ "x-forwarded-for"; "x-forwarded-host"; "x-forwarded-proto"; "x-real-ip"; "forwarded"; "via" ]
-
 let host_name h = if h <> "" && h.[0] = '[' then (match String.index_opt h ']' with Some i -> String.sub h 0 (i + 1) | None -> h) else match String.index_opt h ':' with Some i -> String.sub h 0 i | None -> h
 let local_name h = List.mem h [ "localhost"; "127.0.0.1"; "[::1]" ] || String.ends_with ~suffix:".localhost" h
 
@@ -35,12 +30,14 @@ let dispatch (r : Http.Request.t) : Http.Response.t =
   else if r.path = "/_lyn/rpc" then Rpc.answer r
   else if r.path = "/_lyn/live" && r.meth = "GET" then Live.answer r
   else if r.path = "/_lyn/health" then Http.Response.text "ok"
-  else if r.path = "/_lyn/hmr" && Page.development () then
+  else if r.path = "/_lyn/hmr" && Page.hot () then
     Http.Response.json (Obj [ ("code", Str (Lazy.force build_id)); ("css", Str (Crypto.sha256_hex (stamp App.it.public))) ]) |> Http.Response.with_header "Cache-Control" "no-store"
   else if prefixed "/_lyn/files/" r.path && r.meth <> "POST" then Storage.answer r (Http.url_decode ~plus:false (after "/_lyn/files/" r.path))
   else if r.path = "/_lyn/admin" || prefixed "/_lyn/admin/" r.path then Page.guarded r "admin" (fun () -> Admin.answer r)
-  else if (r.path = "/_lyn/studio" || prefixed "/_lyn/studio/" r.path) && Page.development () && local_peer r && (not (Http.Request.behind_proxy r)) && (not (forwarded r)) && not (Request.cross_site r && r.meth <> "GET") then
-    Page.guarded r "studio" (fun () -> Studio.answer r)
+  else if (r.path = "/_lyn/studio" || prefixed "/_lyn/studio/" r.path) && Page.development () && not (Request.cross_site r && r.meth <> "GET") then (
+    match Local_visitor.elsewhere r with
+    | None -> Page.guarded r "studio" (fun () -> Studio.answer r)
+    | Some why -> Http.Response.text ~status:404 ("Studio is only for a browser on the computer that `lyno serve` runs on. This request isn't from one: " ^ why))
   else if prefixed "/_lyn/" r.path then (
     match List.assoc_opt (after "/_lyn/" r.path) Runtime_assets.files with
     | Some s when r.meth = "GET" || r.meth = "HEAD" ->
