@@ -104,8 +104,9 @@ let not_local (r : Http.Request.t) =
 (** The quick sign-in asks for no password, so it is only for the developer at this computer: in development, when
     nothing else decides who gets in, for a request made here to a name of this computer (a name in LYN_ADMIN_HOSTS
     doesn't count: it may be a tunnel's) *)
-(** The developer, at this computer, with nothing else deciding who gets in *)
-let developer (r : Http.Request.t) = Page.development () && (not (Config.production ())) && (not (explicit_access ())) && Local_visitor.is_local r
+(** The developer, at this computer, with nothing else deciding who gets in (in development: LYN_ENV, the one setting
+    that says so, isn't production) *)
+let developer (r : Http.Request.t) = Page.development () && (not (explicit_access ())) && Local_visitor.is_local r
 
 let quick_login (r : Http.Request.t) = developer r && Local_visitor.asks_for_this_computer r
 

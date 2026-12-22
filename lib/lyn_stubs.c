@@ -435,25 +435,68 @@ CAMLprim value lyn_sqlite_total_changes(value v_db) {
     CAMLreturn(Val_long(sqlite3_total_changes(db)));
 }
 
-/* Limits for a process of its own (Studio's live demos), set in the child between fork and exec: CPU seconds, the
-   size of every file it writes (its output too), and on Linux its address space. 0 leaves one as it is. No core
-   files, and no file of the server's open but 0, 1 and 2 (its sockets, the database). Nothing is allocated: it is
-   safe after fork. */
+/* A process of its own (Studio's live demos): fork, and in the child only what is safe after fork in a program with
+   threads: a session (and process group) of its own, stdin/stdout/stderr from the three descriptors, the folder,
+   limits (CPU seconds, the size of every file it writes, its output too, and on Linux its address space; 0 leaves one
+   as it is; no core files), no file of the server's open but 0, 1 and 2 (its sockets, the database), signals as a new
+   program has them, then execve. 127 when it can't be run. Returns the pid. */
 #include <sys/resource.h>
 #include <unistd.h>
-CAMLprim value lyn_limit(value v_memory, value v_cpu, value v_file) {
+#include <signal.h>
+#include <errno.h>
+
+static char **lyn_strings(value v) {
+    mlsize_t n = Wosize_val(v);
+    char **a = malloc((n + 1) * sizeof(char *));
+    if (!a) caml_raise_out_of_memory();
+    for (mlsize_t i = 0; i < n; i++) a[i] = strdup(String_val(Field(v, i)));
+    a[n] = NULL;
+    return a;
+}
+
+static void lyn_free_strings(char **a) {
+    for (char **p = a; *p; p++) free(*p);
+    free(a);
+}
+
+static void lyn_limit(int resource, long n) {
     struct rlimit r;
+    r.rlim_cur = r.rlim_max = (rlim_t)n;
+    setrlimit(resource, &r);
+}
+
+CAMLprim value lyn_spawn(value v_argv, value v_env, value v_cwd, value v_fds, value v_limits) {
+    CAMLparam5(v_argv, v_env, v_cwd, v_fds, v_limits);
+    char **argv = lyn_strings(v_argv), **envp = lyn_strings(v_env);
+    char *cwd = strdup(String_val(v_cwd));
+    int in = Int_val(Field(v_fds, 0)), out = Int_val(Field(v_fds, 1)), err = Int_val(Field(v_fds, 2));
+    long memory = Long_val(Field(v_limits, 0)), cpu = Long_val(Field(v_limits, 1)), file = Long_val(Field(v_limits, 2));
     long most = sysconf(_SC_OPEN_MAX);
     if (most < 0 || most > 65536) most = 65536;
-    for (long fd = 3; fd < most; fd++) close((int)fd);
-    r.rlim_cur = r.rlim_max = 0;
-    setrlimit(RLIMIT_CORE, &r);
-    if (Long_val(v_cpu) > 0) { r.rlim_cur = r.rlim_max = (rlim_t)Long_val(v_cpu); setrlimit(RLIMIT_CPU, &r); }
-    if (Long_val(v_file) > 0) { r.rlim_cur = r.rlim_max = (rlim_t)Long_val(v_file); setrlimit(RLIMIT_FSIZE, &r); }
+    pid_t pid = fork();
+    if (pid == 0) {
+        sigset_t none;
+        setsid();
+        if (dup2(in, 0) < 0 || dup2(out, 1) < 0 || dup2(err, 2) < 0 || chdir(cwd) != 0) _exit(127);
+        lyn_limit(RLIMIT_CORE, 0);
+        if (cpu > 0) lyn_limit(RLIMIT_CPU, cpu);
+        if (file > 0) lyn_limit(RLIMIT_FSIZE, file);
 #ifdef __linux__
-    if (Long_val(v_memory) > 0) { r.rlim_cur = r.rlim_max = (rlim_t)Long_val(v_memory); setrlimit(RLIMIT_AS, &r); }
+        if (memory > 0) lyn_limit(RLIMIT_AS, memory);
 #else
-    (void)v_memory;
+        (void)memory;
 #endif
-    return Val_unit;
+        for (long fd = 3; fd < most; fd++) close((int)fd);
+        for (int s = 1; s < NSIG; s++) signal(s, SIG_DFL);
+        sigemptyset(&none);
+        sigprocmask(SIG_SETMASK, &none, NULL);
+        execve(argv[0], argv, envp);
+        _exit(127);
+    }
+    int why = errno;
+    lyn_free_strings(argv);
+    lyn_free_strings(envp);
+    free(cwd);
+    if (pid < 0) caml_failwith(strerror(why));
+    CAMLreturn(Val_int(pid));
 }

@@ -116,7 +116,9 @@ try {
 // ---- from the network, with --host 0.0.0.0 ----
 const lan = Object.values(os.networkInterfaces()).flat().find(i => i.family === 'IPv4' && !i.internal)?.address;
 if (lan) {
-  s = await serve(dir, PORT, { args: ['serve', dir, '--port', String(PORT), '--host', '0.0.0.0'], env: { LYN_ENV: 'development', HOSTS: '', LYN_ADMIN_PASSWORD: '', LYN_ADMIN_PASSWORD_HASH: '' } });
+  // the LAN address a trusted proxy: what it says about the visitor (127.0.0.1) is the request's address, never
+  // what makes the visitor local
+  s = await serve(dir, PORT, { args: ['serve', dir, '--port', String(PORT), '--host', '0.0.0.0'], env: { LYN_ENV: 'development', HOSTS: '', LYN_ADMIN_PASSWORD: '', LYN_ADMIN_PASSWORD_HASH: '', TRUSTED_PROXIES: lan } });
   try {
     for (const lines of [[], ['X-Forwarded-For: 127.0.0.1']]) {
       const what = lines.length ? ', saying 127.0.0.1' : '';

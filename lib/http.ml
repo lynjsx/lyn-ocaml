@@ -135,8 +135,8 @@ module Request = struct
           (String.split_on_char ';' c)
 
   (** The proxies in front, by address: only what they say about the visitor is believed *)
-  let proxies = lazy (List.filter (( <> ) "") (List.map String.trim (String.split_on_char ',' (Config.string "TRUSTED_PROXIES"))))
-  let behind_proxy r = List.mem r.peer (Lazy.force proxies)
+  let proxies () = List.filter (( <> ) "") (List.map String.trim (String.split_on_char ',' (Config.string "TRUSTED_PROXIES")))
+  let behind_proxy r = List.mem r.peer (proxies ())
 
   (** The visitor's address: the last one a trusted proxy added *)
   let ip r =
@@ -148,7 +148,8 @@ module Request = struct
       | lines ->
           let l = String.concat "," lines in
           let l = List.rev_map String.trim (String.split_on_char ',' l) in
-          (match List.find_opt (fun a -> a <> "" && not (List.mem a (Lazy.force proxies))) l with Some a when String.length a <= 45 -> a | _ -> r.peer)
+          let proxies = proxies () in
+          (match List.find_opt (fun a -> a <> "" && not (List.mem a proxies)) l with Some a when String.length a <= 45 -> a | _ -> r.peer)
 
   let https r = behind_proxy r && header r "x-forwarded-proto" = Some "https"
 

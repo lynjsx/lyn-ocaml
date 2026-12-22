@@ -264,7 +264,9 @@ let demo_headers ?(csp = sandbox ^ "; default-src 'none'; style-src 'unsafe-inli
 
 let demo_error status m = demo_headers (Http.Response.text ~status m)
 
-external limit : int -> int -> int -> unit = "lyn_limit" [@@noalloc]
+(** Starts argv as a process of its own (lyn_stubs.c): a new session, the three descriptors as its stdin, stdout and
+    stderr, cwd, limits (memory, CPU seconds, file size; 0 for none), none of this program's other files. Its pid. *)
+external spawn : string array -> string array -> string -> Unix.file_descr * Unix.file_descr * Unix.file_descr -> int * int * int -> int = "lyn_spawn"
 
 (** The environment of a demo's processes: what finds OCaml and lyn, never the app's settings, keys or tokens *)
 let allowed_env =
@@ -307,19 +309,8 @@ let run_limited ~cwd ~env ~seconds ~memory ~files ~output argv =
   let null = Unix.openfile "/dev/null" [ O_RDONLY; O_CLOEXEC ] 0 in
   let close () = List.iter (fun fd -> try Unix.close fd with Unix.Unix_error _ -> ()) [ fo; fe; null ] in
   let finish result = List.iter (fun p -> try Sys.remove p with Sys_error _ -> ()) [ out; err ]; result in
-  match Unix.fork () with
-  | exception Unix.Unix_error (e, _, _) -> close (); finish (Over ("it couldn't be started: " ^ Unix.error_message e))
-  | 0 ->
-      (try
-         ignore (Unix.setsid ());
-         Unix.dup2 ~cloexec:false null Unix.stdin;
-         Unix.dup2 ~cloexec:false fo Unix.stdout;
-         Unix.dup2 ~cloexec:false fe Unix.stderr;
-         Unix.chdir cwd;
-         limit memory (int_of_float seconds * 2) files;
-         Unix.execve argv.(0) argv env
-       with _ -> ());
-      Unix._exit 127
+  match spawn argv env cwd (null, fo, fe) (memory, int_of_float seconds * 2, files) with
+  | exception Failure m -> close (); finish (Over ("it couldn't be started: " ^ m))
   | pid ->
       close ();
       let group () = try Unix.kill (-pid) Sys.sigkill with Unix.Unix_error _ -> () in

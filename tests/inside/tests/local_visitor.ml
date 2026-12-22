@@ -217,6 +217,11 @@ let () = Test.case "the quick sign-in is only for this computer" (fun () ->
         [ ""; "abc.example-tunnel.dev, evil.test, myapp.test, 192.168.1.5" ];
       Test.same (quick ~peer:"192.168.1.20" [ ("Host", "localhost"); ("X-Forwarded-For", "127.0.0.1") ]).status 403;
       Test.same (quick ~peer:"192.168.1.20" [ ("Host", "localhost") ]).status 403;
+      (* the rule itself, not only the console's door in front of it *)
+      let req ?(peer = "127.0.0.1") headers = H.Request.make ~peer ~headers "POST" "/_lyn/admin/api/dev-login" in
+      Test.same (List.map (fun (_, h) -> C.quick_login (req h)) tunnels |> List.sort_uniq compare, C.quick_login (req ~peer:"192.168.1.20" [ ("Host", "localhost") ]), C.quick_login (req [ ("Host", "localhost") ]))
+        ([ false ], false, true);
+      Test.same (C.developer (req [ ("Host", "myapp.test") ]), C.developer (req (List.assoc "Host rewritten" tunnels))) (true, false);
       (* the developer at a name of their own: the sign-in page says where the quick sign-in works *)
       let says_localhost headers = Test.contains (console headers "/login").body {|"openAtLocalhost":true|} in
       set "LYN_ADMIN_HOSTS" "myapp.test,abc.example-tunnel.dev";
