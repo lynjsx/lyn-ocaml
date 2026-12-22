@@ -130,7 +130,7 @@ let table_mark id =
   match password_column () with
   | Some pc when users_table () ->
       Sql.one (Printf.sprintf "SELECT \"%s\" AS h, %s AS role FROM users WHERE CAST(id AS TEXT) = ?" pc (if List.mem "role" (Auth.columns "users") then "role" else "''")) [ `Text id ]
-        (fun r -> (Sql.text r "h", (match Sql.cell r "role" with Sqlite.Null -> "" | _ -> Sql.text r "role")))
+        (fun r -> ((match Sql.cell r "h" with Sqlite.Text h -> h | _ -> ""), (match Sql.cell r "role" with Sqlite.Null -> "" | _ -> Sql.text r "role")))
   | _ -> None
 
 let account_mark kind (who : Json.t) =
