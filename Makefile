@@ -32,8 +32,8 @@ coverage:
 	for d in $(DEMOS); do if [ -d examples/$$d/tests ]; then \
 		echo "== examples/$$d"; $(LYNO) test examples/$$d || bad="$$bad examples/$$d"; fi; done; \
 	if [ -n "$$bad" ]; then echo "Failed:$$bad"; exit 1; fi
-	bisect-ppx-report coveralls $(COVERAGE)/coveralls.json --coverage-path $(COVERAGE)
-	node tests/coverage.mjs $(COVERAGE)/coveralls.json --lines
+	bisect-ppx-report summary --coverage-path $(COVERAGE)
+	node tests/coverage.mjs $(COVERAGE) --lines
 
 check-demos: all
 	@bad=; for d in $(DEMOS); do $(LYNO) check examples/$$d || bad="$$bad $$d"; done; \

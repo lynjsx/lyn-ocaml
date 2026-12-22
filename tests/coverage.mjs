@@ -1,5 +1,7 @@
-// What `make coverage` measured (bisect_ppx): the library, the compiler, and the lines this branch changed in them.
-// Below a minimum it fails. node tests/coverage.mjs _coverage/<run>/coveralls.json [--lines] lists what no test ran.
+// What `make coverage` measured with bisect_ppx: the library, the compiler, and the code this branch changed in
+// them. bisect_ppx counts points (each expression a branch can reach); a line counts only when every point on it
+// ran. Both are shown; below a minimum of points it fails.
+//   node tests/coverage.mjs _coverage/<run> [--lines]      --lines lists the changed lines with a point no test ran
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -9,9 +11,27 @@ const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 // just under what was measured: a change that runs less code fails here
 const MIN = { library: Number(process.env.COVERAGE_MIN_LIBRARY ?? 0), changed: Number(process.env.COVERAGE_MIN_CHANGED ?? 0) };
 const BASE = process.env.COVERAGE_BASE || 'origin/main';
+const dir = path.resolve(ROOT, process.argv.slice(2).find(a => !a.startsWith('--')) || '_coverage');
 
-const report = JSON.parse(fs.readFileSync(path.resolve(ROOT, process.argv.find(a => a.endsWith('.json')) || '_coverage/coveralls.json'), 'utf8'));
-const files = new Map(report.source_files.map(f => [f.name.replace(/^.*?(lib|compiler|bin)\//, '$1/'), f.coverage]));
+/** bisect*.coverage: "BISECT-COVERAGE-4 <files> (<len> <name> <n> <offsets...> <n> <counts...>)*", added up */
+const points = new Map(); // file -> { offsets, counts }
+for (const f of fs.readdirSync(dir).filter(f => f.endsWith('.coverage'))) {
+  const text = fs.readFileSync(path.join(dir, f), 'latin1');
+  let i = 0;
+  const word = () => { while (text[i] === ' ') i++; const j = text.indexOf(' ', i); const w = text.slice(i, j < 0 ? undefined : j); i = j < 0 ? text.length : j; return w; };
+  if (word() !== 'BISECT-COVERAGE-4') continue;
+  const files = Number(word());
+  for (let k = 0; k < files; k++) {
+    const len = Number(word()); i++;
+    const name = text.slice(i, i + len).replace(/^.*?(lib|compiler|bin)\//, '$1/'); i += len;
+    const offsets = Array.from({ length: Number(word()) }, () => Number(word()));
+    const counts = Array.from({ length: Number(word()) }, () => Number(word()));
+    const had = points.get(name);
+    if (had && had.offsets.length === offsets.length) counts.forEach((c, n) => had.counts[n] += c);
+    else if (!had) points.set(name, { offsets, counts });
+  }
+}
+if (!points.size) { console.log(`No coverage files in ${dir}`); process.exit(1); }
 
 /** The lines of each file that this branch added or changed, from git diff */
 function changed() {
@@ -26,41 +46,43 @@ function changed() {
     if (h && file) {
       const from = Number(h[1]), n = h[2] === undefined ? 1 : Number(h[2]);
       if (!out.has(file)) out.set(file, new Set());
-      for (let i = from; i < from + n; i++) out.get(file).add(i);
+      for (let k = from; k < from + n; k++) out.get(file).add(k);
     }
   }
   return out;
 }
-
-const count = (cov, only) => {
-  let points = 0, run = 0;
-  const missed = [];
-  cov.forEach((hits, i) => {
-    if (hits === null || (only && !only.has(i + 1))) return;
-    points++;
-    if (hits > 0) run++; else missed.push(i + 1);
-  });
-  return { points, run, missed };
-};
-const pct = c => c.points ? (100 * c.run / c.points) : 100;
-const sum = list => list.reduce((a, c) => ({ points: a.points + c.points, run: a.run + c.run, missed: [] }), { points: 0, run: 0, missed: [] });
+const mine = changed();
 
 const rows = [];
-const lines = changed();
-for (const [name, cov] of [...files].sort()) {
-  const all = count(cov), mine = lines.has(name) ? count(cov, lines.get(name)) : { points: 0, run: 0, missed: [] };
-  rows.push({ name, all, mine });
+for (const [name, { offsets, counts }] of [...points].sort()) {
+  // made by dune (lib/shared_ui.ml and others): in _build
+  const source = [path.join(ROOT, name), path.join(ROOT, '_build/default', name)].filter(f => fs.existsSync(f)).map(f => fs.readFileSync(f, 'latin1'))[0] ?? '';
+  const starts = [0];
+  for (let k = 0; k < source.length; k++) if (source[k] === '\n') starts.push(k + 1);
+  const lineOf = o => { let lo = 0, hi = starts.length - 1; while (lo < hi) { const m = (lo + hi + 1) >> 1; if (starts[m] <= o) lo = m; else hi = m - 1; } return lo + 1; };
+  const r = { name, points: 0, run: 0, lines: new Map(), minePoints: 0, mineRun: 0, missed: new Set() };
+  offsets.forEach((o, n) => {
+    const line = lineOf(o), ran = counts[n] > 0, isMine = mine.get(name)?.has(line);
+    r.points++; if (ran) r.run++;
+    r.lines.set(line, (r.lines.get(line) ?? true) && ran);
+    if (isMine) { r.minePoints++; if (ran) r.mineRun++; else r.missed.add(line); }
+  });
+  r.lineCount = r.lines.size; r.linesRun = [...r.lines.values()].filter(Boolean).length;
+  r.mineLines = [...r.lines.keys()].filter(l => mine.get(name)?.has(l)); r.mineLinesRun = r.mineLines.filter(l => r.lines.get(l)).length;
+  rows.push(r);
 }
-const show = c => `${pct(c).toFixed(2).padStart(6)} % ${String(c.run).padStart(5)}/${String(c.points).padEnd(5)}`;
-console.log('file                          all lines               lines this branch changed');
-for (const r of rows) console.log(`${r.name.padEnd(29)} ${show(r.all)}   ${r.mine.points ? show(r.mine) : ''}`);
-const library = sum(rows.filter(r => r.name.startsWith('lib/')).map(r => r.all));
-const compiler = sum(rows.filter(r => !r.name.startsWith('lib/')).map(r => r.all));
-const mine = sum(rows.map(r => r.mine));
-console.log(`\nlibrary (lib/)          ${show(library)}\ncompiler (compiler/, bin/) ${show(compiler)}\nchanged on this branch  ${show(mine)}`);
-if (process.argv.includes('--lines')) for (const r of rows) if (r.mine.missed.length) console.log(`${r.name}: ${r.mine.missed.join(' ')}`);
+const pct = (a, b) => (b ? 100 * a / b : 100);
+const col = (a, b) => `${pct(a, b).toFixed(2).padStart(6)} % ${String(a).padStart(5)}/${String(b).padEnd(5)}`;
+console.log(`${'file'.padEnd(26)} ${'points'.padEnd(22)} ${'lines'.padEnd(22)} | changed: ${'points'.padEnd(22)} lines`);
+for (const r of rows) console.log(`${r.name.padEnd(26)} ${col(r.run, r.points)} ${col(r.linesRun, r.lineCount)} | ${r.minePoints ? `${col(r.mineRun, r.minePoints)} ${col(r.mineLinesRun, r.mineLines.length)}` : ''}`);
+const total = list => list.reduce((a, r) => ({ p: a.p + r.points, pr: a.pr + r.run, l: a.l + r.lineCount, lr: a.lr + r.linesRun, mp: a.mp + r.minePoints, mpr: a.mpr + r.mineRun, ml: a.ml + r.mineLines.length, mlr: a.mlr + r.mineLinesRun }), { p: 0, pr: 0, l: 0, lr: 0, mp: 0, mpr: 0, ml: 0, mlr: 0 });
+const lib = total(rows.filter(r => r.name.startsWith('lib/'))), comp = total(rows.filter(r => !r.name.startsWith('lib/'))), all = total(rows);
+console.log(`\n${'library (lib/)'.padEnd(26)} ${col(lib.pr, lib.p)} ${col(lib.lr, lib.l)}`);
+console.log(`${'compiler (compiler/, bin/)'.padEnd(26)} ${col(comp.pr, comp.p)} ${col(comp.lr, comp.l)}`);
+console.log(`${'changed on this branch'.padEnd(26)} ${col(all.mpr, all.mp)} ${col(all.mlr, all.ml)}`);
+if (process.argv.includes('--lines')) for (const r of rows) if (r.missed.size) console.log(`${r.name}: ${[...r.missed].sort((a, b) => a - b).join(' ')}`);
 
 let bad = false;
-if (pct(library) < MIN.library) { console.log(`The library's coverage, ${pct(library).toFixed(2)} %, is below ${MIN.library} %`); bad = true; }
-if (pct(mine) < MIN.changed) { console.log(`The changed lines' coverage, ${pct(mine).toFixed(2)} %, is below ${MIN.changed} %`); bad = true; }
+if (pct(lib.pr, lib.p) < MIN.library) { console.log(`The library's coverage, ${pct(lib.pr, lib.p).toFixed(2)} % of points, is below ${MIN.library} %`); bad = true; }
+if (pct(all.mpr, all.mp) < MIN.changed) { console.log(`The changed code's coverage, ${pct(all.mpr, all.mp).toFixed(2)} % of points, is below ${MIN.changed} %`); bad = true; }
 process.exit(bad ? 1 : 0);
