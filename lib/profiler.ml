@@ -36,7 +36,7 @@ let save () =
     let tmp = !file ^ ".new" in
     Out_channel.with_open_bin tmp (fun oc -> output_string oc (Json.to_string (Arr !entries)));
     Sys.rename tmp !file
-  with Sys_error _ -> ()
+  with Sys_error _ | Unix.Unix_error _ -> ()
 
 let start () =
   on := true;
