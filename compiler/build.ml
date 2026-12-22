@@ -154,12 +154,23 @@ let flags u = [ "-w"; "-a+8"; "-warn-error"; "+8"; "-error-style"; "short"; "-no
   @ List.concat_map (fun d -> [ "-open"; String.concat "__" d ]) (let rec pre acc l = match l with [] | [ _ ] -> List.rev acc | x :: r -> let p = (match acc with [] -> [ x ] | h :: _ -> h @ [ x ]) in pre (p :: acc) r in pre [] u.segs)
 
 (** Problems are in the project; program is there when there are none and link is true *)
+(* One build of a folder at a time: lyno serve, check, build and test put their files in the same .lyn-cache/build,
+   and one of them reading a file another is writing again is a mistake that isn't in the .lyno files *)
+let building = Mutex.create ()
+
+let locked dir f =
+  Mutex.lock building;
+  let fd = try Some (Unix.openfile (Filename.concat dir ".lock") [ O_RDWR; O_CREAT; O_CLOEXEC ] 0o644) with Unix.Unix_error _ -> None in
+  Option.iter (fun fd -> try Unix.lockf fd F_LOCK 0 with Unix.Unix_error _ -> ()) fd;
+  Fun.protect ~finally:(fun () -> Option.iter Unix.close fd; Mutex.unlock building) f
+
 let make ?(link = true) ?cache ?(buffers = []) ?(extra = fun (_ : t) -> ([] : (string * string) list)) root : made =
   let tl = Lazy.force tools in
-  Know.forget ();
-  let t = load ~buffers root in
   let dir = match cache with Some c -> c | None -> Filename.concat (Project.cache_dir root) "build" in
   Lyn.Sql.mkdir dir;
+  locked dir @@ fun () ->
+  Know.forget ();
+  let t = load ~buffers root in
   if t.units = [] && t.problems = [] then problem t "lyn.json" 1 "There are no .lyno files here yet: a page is in ui/pages, for example";
   define t;
   List.iter (check_permissions t) t.units;
