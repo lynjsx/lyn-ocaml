@@ -354,11 +354,11 @@ let impersonation () =
 let impersonate_start r =
   let b = body_json r in
   let id = arg_string b "id" and email = String.lowercase_ascii (arg_string b "email") in
-  if id = "" && email = "" then stop 400 "Specify an account id or email to impersonate";
+  if id = "" && email = "" then raise (Answer (error 400 "Specify an account id or email to impersonate"));
   let accounts = Auth.all_accounts 100_000 in
   let target = List.find_opt (fun (u : Auth.user) -> (id <> "" && u.id = id) || (email <> "" && String.lowercase_ascii u.email = email)) accounts in
   let target = match target with Some u -> Some u | None -> if id <> "" then Auth.find id else None in
-  let id = match target with Some u -> u.id | None -> stop 404 (if id <> "" then Printf.sprintf "No account has the id %s" id else Printf.sprintf "No account has the email %s" email) in
+  let id = match target with Some u -> u.id | None -> raise (Answer (error 404 (if id <> "" then Printf.sprintf "No account has the id %s" id else Printf.sprintf "No account has the email %s" email))) in
   (* the account is there, but the app can't sign in as it (no Auth.users): it decides itself who is signed in *)
   (try ignore (Auth.impersonate id) with Failure m -> stop 409 m);
   json (impersonation_state ~ok:true ())
@@ -411,7 +411,7 @@ let db_query r =
     if sql = "" then error 400 "SQL query is required"
     else
       let db = Sql.db () in
-      let count, readonly = try Sqlite.inspect db sql with Failure m -> stop 400 m in
+      let count, readonly = try Sqlite.inspect db sql with Failure m -> raise (Answer (error 400 m)) in
       let problem = if count = 0 then Some "it has no statement" else if count > 1 then Some "it is more than one statement" else if not readonly then Some "it changes the database" else None in
       let ms t0 = Json.Float (round2 ((Unix.gettimeofday () -. t0) *. 1000.)) in
       match problem with
@@ -423,7 +423,7 @@ let db_query r =
           json (Obj [ ("type", Str "statement"); ("affected", Json.int (Sqlite.total_changes db - before)); ("durationMs", ms t0) ])
       | None ->
           let t0 = Unix.gettimeofday () in
-          let rows = try Sql.all sql [] row_json with Failure m -> stop 400 m in
+          let rows = try Sql.all sql [] row_json with Failure m -> raise (Answer (error 400 m)) in
           json (Obj [ ("type", Str "select"); ("rows", Arr (List.filteri (fun i _ -> i < 200) rows)); ("count", Json.int (List.length rows)); ("durationMs", ms t0) ])
 
 (** The migrations of database/migrations, after those of Sql.migrate in the app's code *)
@@ -566,7 +566,7 @@ let ui_remote_install r =
       match String.lowercase_ascii (arg_string b "commit") with
       | "" -> None
       | c when Remote.is_sha c -> Some c
-      | _ -> stop 422 {|"commit" must be a full commit id (40 or 64 hexadecimal digits)|}
+      | _ -> raise (Answer (error 422 {|"commit" must be a full commit id (40 or 64 hexadecimal digits)|}))
     in
     let path, commit, sha = Remote.install ~file ~repo ~branch ?commit ~force:(arg_bool b "force") App.it.components in
     json (Obj [ ("ok", Bool true); ("path", Str (rel path)); ("namespace", Str (components_ns ())); ("commit", Str commit); ("sha256", Str sha) ])

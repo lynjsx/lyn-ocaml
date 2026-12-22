@@ -74,4 +74,4 @@ let admin_text () : Json.t =
         Str
           "No permissions match. Add <code>[@permission \"key\"]</code> to a function, <code>&lt;div permission=\"key\"&gt;</code> to markup, <code>allowed \"key\"</code> to code, a role in lyn.json's <code>\"roles\"</code>, or define one in the Permission Objects tab." ) ]
 
-let admin_docs () : Json.t = match Json.parse Admin_docs.text with Ok (Obj _ as j) -> j | _ -> Obj [ ("sections", Arr []) ]
+let admin_docs () : (string * Json.t) list = match Json.parse Admin_docs.text with Ok (Obj l) -> l | _ -> [ ("sections", Arr []) ]

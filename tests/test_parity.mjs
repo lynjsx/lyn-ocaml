@@ -84,6 +84,14 @@ same((await run(['migrate', shop])).out.trim(), 'Nothing to run', 'twice: nothin
 check(fs.existsSync(path.join(shop, 'database/app.sqlite')), 'into database/app.sqlite');
 same((await run(['migrate', '--rollback', shop])).out.trim(), 'undone 001_notes.sql', 'and back');
 same((await run(['migrate', '--rollback', shop])).out.trim(), 'Nothing to undo', 'and nothing more');
+{
+  // a lyn.json that isn't JSON: said in one line, and nothing runs
+  const json = fs.readFileSync(path.join(shop, 'lyn.json'), 'utf8');
+  fs.writeFileSync(path.join(shop, 'lyn.json'), '{"name": ');
+  const r = await run(['migrate', shop]);
+  fs.writeFileSync(path.join(shop, 'lyn.json'), json);
+  check(r.code === 2 && /^lyno: lyn\.json: /.test(r.out) && r.out.trim().split('\n').length === 1, 'lyno migrate with a broken lyn.json', r.out);
+}
 same((await run(['build', shop])).code, 0, 'lyno build');
 check(fs.existsSync(path.join(shop, 'dist/database/migrations/001_notes.sql')), 'with the migrations beside the program');
 // Windows line ends in a migration and in .env
@@ -200,7 +208,8 @@ fs.writeFileSync(outside, 'let Outside () = <p>outside</p>\n');
 for (const link of ['outside.lyno', 'pagination.lyno']) fs.symlinkSync(outside, path.join(dir, 'ui/components', link));
 for (const d of ['database', '.lyn-cache']) fs.rmSync(path.join(dir, d, d === 'database' ? 'app.sqlite' : ''), { recursive: true, force: true });
 
-const s = await serve(dir, 8781, { env: { LYN_ENV: '' } });
+// what lyno serve hands its app is its own, not what it was given itself (a lyno started by another one's app)
+const s = await serve(dir, 8781, { env: { LYN_ENV: '', LYN_SOCKET: '9', LYN_BUILD: 'outer', LYN_GRAPH: '/nowhere/graph.json', LYN_STUDIO_DATA: '/nowhere/studio.json', LYN_LYNO: '/nowhere/lyno' } });
 const S = { 'X-Lyn-Studio': '1', 'Content-Type': 'application/json' };
 const studio = (action, { method = 'GET', body, headers = {} } = {}) => ask(s, '/_lyn/studio/api/' + action, { method, body: body === undefined ? undefined : typeof body === 'string' ? body : JSON.stringify(body), headers: { ...(method === 'POST' ? S : {}), ...headers } });
 const post = (action, body = {}, headers = {}) => studio(action, { method: 'POST', body, headers });

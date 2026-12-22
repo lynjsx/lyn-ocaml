@@ -16,6 +16,7 @@ const dir = path.resolve(ROOT, process.argv.slice(2).find(a => !a.startsWith('--
 
 /** bisect*.coverage: "BISECT-COVERAGE-4 <files> (<len> <name> <n> <offsets...> <n> <counts...>)*", added up */
 const points = new Map(); // file -> { offsets, counts }
+const dropped = []; // a source measured with other points than the first time: made from another version of it
 for (const f of fs.readdirSync(dir).filter(f => f.endsWith('.coverage'))) {
   const text = fs.readFileSync(path.join(dir, f), 'latin1');
   let i = 0;
@@ -30,9 +31,11 @@ for (const f of fs.readdirSync(dir).filter(f => f.endsWith('.coverage'))) {
     const had = points.get(name);
     if (had && had.offsets.length === offsets.length) counts.forEach((c, n) => had.counts[n] += c);
     else if (!had) points.set(name, { offsets, counts });
+    else dropped.push(`${f}: ${name} (${offsets.length} points, not ${had.offsets.length})`);
   }
 }
 if (!points.size) { console.log(`No coverage files in ${dir}`); process.exit(1); }
+if (dropped.length) console.log(`Left out, measured from another version of the source:\n  ${dropped.join('\n  ')}`);
 
 /** The lines of each file that this branch added or changed, from git diff */
 function changed() {

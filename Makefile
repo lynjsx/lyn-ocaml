@@ -12,7 +12,7 @@ all:
 # those that open pages. CHROME=path names another browser.
 test: all
 	@bad=; for t in $(wildcard tests/test_*.mjs); do \
-		echo "== $$t"; node $$t || bad="$$bad $$t"; done; \
+		echo "== $$t"; node $$t || bad="$$bad $$t"; echo "   coverage files so far: $$(ls $(COVERAGE) | grep -c coverage)"; done; \
 	for d in $(DEMOS); do if [ -d examples/$$d/tests ]; then \
 		echo "== examples/$$d"; $(LYNO) test examples/$$d || bad="$$bad examples/$$d"; fi; done; \
 	if [ -n "$$bad" ]; then echo "Failed:$$bad"; exit 1; fi; echo "Every suite passed"
@@ -28,7 +28,7 @@ coverage:
 	@export LYN_LINK="$$(ocamlfind query -r -predicates native -format '-I %d %a' bisect_ppx.runtime | grep -v -e ' unix' -e ' threads' | tr '\n' ' ')" \
 		BISECT_FILE="$(CURDIR)/$(COVERAGE)/bisect"; echo "LYN_LINK=$$LYN_LINK"; \
 	bad=; for t in $(wildcard tests/test_*.mjs); do \
-		echo "== $$t"; node $$t || bad="$$bad $$t"; done; \
+		echo "== $$t"; node $$t || bad="$$bad $$t"; echo "   coverage files so far: $$(ls $(COVERAGE) | grep -c coverage)"; done; \
 	for d in $(DEMOS); do if [ -d examples/$$d/tests ]; then \
 		echo "== examples/$$d"; $(LYNO) test examples/$$d || bad="$$bad examples/$$d"; fi; done; \
 	bisect-ppx-report summary --coverage-path $(COVERAGE); \

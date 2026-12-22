@@ -83,7 +83,7 @@ let add name ~group ~kind ~title ~order ~guards ~params ?(view = "") ?(descripti
 let register id ~group ~title ?(view = "custom") ?(description = "") ?(icon = "") ?(confirm = "") ?(columns = []) ?(order = 100) ?permission ?role
     ?(params = []) (run : (string * string) list -> view) =
   let guards = (match permission with Some p -> [ Guard.Permission p ] | None -> []) @ match role with Some r -> [ Guard.Role r ] | None -> [] in
-  if guards = [] then invalid_arg (Printf.sprintf "Admin.register %S: say who may use it, ~permission:\"...\" or ~role:\"...\"" id);
+  if guards = [] then raise (Invalid_argument (Printf.sprintf "Admin.register %S: say who may use it, ~permission:\"...\" or ~role:\"...\"" id));
   let params = List.map (fun (pname, ptype, required) -> { pname; ptype; required }) params in
   panels :=
     { id = "registered:" ^ id; fn = id; group; view = (if List.mem view views then view else "custom"); title; description; icon; confirm; columns; order; guards; params;

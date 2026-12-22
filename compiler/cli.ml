@@ -58,7 +58,7 @@ let run argv =
       here (fun () ->
           Sys.chdir d;
           if Sys.file_exists ".env" then Lyn.Config.load ".env";
-          let j = match Lyn.Json.parse (Project.read_file "lyn.json") with Ok j -> j | Error e -> stop ("lyn.json: " ^ e) in
+          let j = match Lyn.Json.parse (Project.read_file "lyn.json") with Ok j -> j | Error e -> failwith ("lyn.json: " ^ e) in
           Lyn.App.set j;
           List.iter (fun l -> prerr_endline ("lyno: " ^ l)) (Lyn.App.notices j);
           Lyn.Sql.on_open := (fun () -> ());

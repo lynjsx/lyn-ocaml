@@ -113,7 +113,7 @@ let group id = Sql.one "SELECT * FROM lyn_rbac_groups WHERE id = ?" [ `Int id ] 
 
 let save_permission ~key ~label ~category ~description =
   let key = String.trim key in
-  if not (valid_key key) then refuse "A permission's key has letters, digits and . _ - * :, as in invoices.export";
+  if not (valid_key key) then raise (Invalid_argument "A permission's key has letters, digits and . _ - * :, as in invoices.export");
   ensure ();
   let label = if String.trim label = "" then humanize key else String.trim label in
   let category = if String.trim category = "" then category_of key else String.trim category in
@@ -135,7 +135,7 @@ let free_slug table wanted ~except =
 
 let save_role ?id ~name ?slug ~description permissions =
   let name = String.trim name in
-  if name = "" then refuse "A role needs a name";
+  if name = "" then raise (Invalid_argument "A role needs a name");
   List.iter (fun p -> if not (valid_key p) then refuse (Printf.sprintf "%S isn't a permission key" p)) permissions;
   ensure ();
   Sql.transaction (fun () ->
@@ -143,7 +143,7 @@ let save_role ?id ~name ?slug ~description permissions =
       let id =
         match id with
         | Some id ->
-            if Sql.count "SELECT count(*) FROM lyn_rbac_roles WHERE id = ?" [ `Int id ] = 0 then refuse "There is no such role";
+            if Sql.count "SELECT count(*) FROM lyn_rbac_roles WHERE id = ?" [ `Int id ] = 0 then raise (Invalid_argument "There is no such role");
             let slug = free_slug "lyn_rbac_roles" wanted ~except:id in
             ignore (Sql.run "UPDATE lyn_rbac_roles SET name = ?, slug = ?, description = ? WHERE id = ?" [ `Text name; `Text slug; `Text (String.trim description); `Int id ]);
             id
@@ -162,14 +162,14 @@ let delete_role id =
 
 let save_group ?id ~name ?slug ~description role_ids member_ids =
   let name = String.trim name in
-  if name = "" then refuse "A user group needs a name";
+  if name = "" then raise (Invalid_argument "A user group needs a name");
   ensure ();
   Sql.transaction (fun () ->
       let wanted = slugify (match slug with Some s when String.trim s <> "" -> s | _ -> name) in
       let id =
         match id with
         | Some id ->
-            if Sql.count "SELECT count(*) FROM lyn_rbac_groups WHERE id = ?" [ `Int id ] = 0 then refuse "There is no such user group";
+            if Sql.count "SELECT count(*) FROM lyn_rbac_groups WHERE id = ?" [ `Int id ] = 0 then raise (Invalid_argument "There is no such user group");
             ignore (Sql.run "UPDATE lyn_rbac_groups SET name = ?, slug = ?, description = ? WHERE id = ?" [ `Text name; `Text (free_slug "lyn_rbac_groups" wanted ~except:id); `Text (String.trim description); `Int id ]);
             id
         | None -> Sql.insert "INSERT INTO lyn_rbac_groups (slug, name, description) VALUES (?, ?, ?)" [ `Text (free_slug "lyn_rbac_groups" wanted ~except:0); `Text name; `Text (String.trim description) ]

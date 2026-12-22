@@ -6,16 +6,15 @@ let max_bytes = 5_242_880
 let ttl = 300.
 let lock_file = "lyn-ui.lock.json"
 
-let fail fmt = Printf.ksprintf failwith fmt
 
 let ok_chars extra s = s <> "" && String.for_all (fun c -> match c with 'a' .. 'z' | 'A' .. 'Z' | '0' .. '9' | '_' | '-' | '.' -> true | c -> String.contains extra c) s
 
 let check_repo repo =
   match String.split_on_char '/' repo with
   | [ o; n ] when ok_chars "" o && ok_chars "" n && o.[0] <> '.' && n.[0] <> '.' -> repo
-  | _ -> fail "Invalid GitHub repository: '%s' (owner/name)" repo
+  | _ -> failwith (Printf.sprintf "Invalid GitHub repository: '%s' (owner/name)" repo)
 
-let check_branch b = if ok_chars "/" b && Http.find b ".." 0 = None && b.[0] <> '/' && b.[0] <> '-' && String.length b <= 200 then b else fail "Invalid branch: '%s'" b
+let check_branch b = if ok_chars "/" b && Http.find b ".." 0 = None && b.[0] <> '/' && b.[0] <> '-' && String.length b <= 200 then b else failwith (Printf.sprintf "Invalid branch: '%s'" b)
 
 let is_sha s = (String.length s = 40 || String.length s = 64) && String.for_all (fun c -> match c with '0' .. '9' | 'a' .. 'f' -> true | _ -> false) s
 
@@ -29,7 +28,7 @@ let raw_url repo commit file = Printf.sprintf "https://raw.githubusercontent.com
 (** curl's answer: the status (by -w "\n%{http_code}") and the body *)
 let curl args =
   match Unix.open_process_args_full "curl" (Array.append [| "curl" |] args) (Unix.environment ()) with
-  | exception Unix.Unix_error (e, _, _) -> fail "curl can't be run (%s): the Online Explorer needs curl" (Unix.error_message e)
+  | exception Unix.Unix_error (e, _, _) -> failwith (Printf.sprintf "curl can't be run (%s): the Online Explorer needs curl" (Unix.error_message e))
   | (out, inp, err) as p -> (
       close_out_noerr inp;
       let text = In_channel.input_all out in
@@ -39,12 +38,12 @@ let curl args =
       let code = List.nth (List.rev (String.split_on_char '\n' text)) 0 in
       match int_of_string_opt (String.trim code) with
       | Some n when n > 0 -> (n, String.sub text 0 (max 0 (String.length text - String.length code - 1)))
-      | _ -> fail "GitHub can't be reached: %s" (String.trim why))
+      | _ -> failwith (Printf.sprintf "GitHub can't be reached: %s" (String.trim why)))
 
 (** GET url: its status and body. Only https, at most 5 MB, 20 s. *)
 let fetcher : (string -> int * string) ref =
   ref (fun url ->
-      if not (String.starts_with ~prefix:"https://" url) then fail "Only https addresses: %s" url;
+      if not (String.starts_with ~prefix:"https://" url) then failwith (Printf.sprintf "Only https addresses: %s" url);
       curl
         [| "-sS"; "-L"; "--proto"; "=https"; "--proto-redir"; "=https"; "--max-redirs"; "3"; "--max-time"; "20"; "--max-filesize"; string_of_int max_bytes; "-H"; "User-Agent: lyn-ocaml-studio";
            "-H"; "Accept: application/vnd.github+json"; "-w"; "\n%{http_code}"; "--"; url |])
@@ -60,7 +59,7 @@ let local_base () =
 let local_fetch base url =
   let swap prefix into = if String.starts_with ~prefix url then Some (base ^ into ^ String.sub url (String.length prefix) (String.length url - String.length prefix)) else None in
   match (match swap "https://api.github.com" "/api" with Some u -> Some u | None -> swap "https://raw.githubusercontent.com" "/raw") with
-  | None -> fail "Only GitHub: %s" url
+  | None -> failwith (Printf.sprintf "Only GitHub: %s" url)
   | Some u -> curl [| "-sS"; "--proto"; "=http"; "--max-time"; "20"; "--max-filesize"; string_of_int max_bytes; "-w"; "\n%{http_code}"; "--"; u |]
 
 let fetch url = match local_base () with Some b -> local_fetch b url | None -> !fetcher url
@@ -77,15 +76,15 @@ let resolve repo branch =
     | Some (sha, t) when Unix.gettimeofday () -. t < 60. -> Some sha
     | _ -> (
         let status, body = fetch (Printf.sprintf "https://api.github.com/repos/%s/commits/%s" repo branch) in
-        if status = 403 || status = 429 then fail "GitHub refuses for now (HTTP %d, its rate limit): try again in a while" status;
+        if status = 403 || status = 429 then failwith (Printf.sprintf "GitHub refuses for now (HTTP %d, its rate limit): try again in a while" status);
         if List.mem status [ 404; 409; 422 ] then None
         else
           match (status, Json.parse body) with
           | 200, Ok j -> (
               match Json.get j "sha" with
               | Some (Str sha) when is_sha (String.lowercase_ascii sha) -> let sha = String.lowercase_ascii sha in Hashtbl.replace commits key (sha, Unix.gettimeofday ()); Some sha
-              | _ -> fail "Could not resolve %s@%s to a commit" repo branch)
-          | _ -> fail "Could not resolve %s@%s to a commit (HTTP %d)" repo branch status)
+              | _ -> failwith (Printf.sprintf "Could not resolve %s@%s to a commit" repo branch))
+          | _ -> failwith (Printf.sprintf "Could not resolve %s@%s to a commit (HTTP %d)" repo branch status))
 
 let cache_dir () = App.it.cache
 
@@ -187,13 +186,13 @@ let list ~repo ~branch ~refresh : Json.t =
             | _ -> (
                 let status, body = fetch (Printf.sprintf "https://api.github.com/repos/%s/git/trees/%s?recursive=1" repo commit) in
                 if status = 404 || status = 409 then finish repo branch "github" [] (Some commit)
-                else if status <> 200 then fail "Could not query GitHub repository %s (HTTP %d)" repo status
+                else if status <> 200 then failwith (Printf.sprintf "Could not query GitHub repository %s (HTTP %d)" repo status)
                 else
                   match Json.parse ~max_d:64 body with
                   | Ok t ->
                       let paths = List.filter_map (fun n -> if Json.get n "type" = Some (Str "blob") then Json.as_string (Option.value ~default:Json.Null (Json.get n "path")) else None) (Json.get_array t "tree") in
                       finish repo branch "github-tree" (from_tree repo commit paths) (Some commit)
-                  | Error _ -> fail "GitHub's answer about %s isn't JSON" repo))
+                  | Error _ -> failwith (Printf.sprintf "GitHub's answer about %s isn't JSON" repo)))
       in
       (* a folder it can't write in (a read-only project) only means no cache *)
       (try Sql.mkdir (Filename.dirname cache); Out_channel.with_open_bin cache (fun oc -> output_string oc (Json.to_string result)) with Sys_error _ | Unix.Unix_error _ -> ());
@@ -203,11 +202,11 @@ let list ~repo ~branch ~refresh : Json.t =
 let preview ~file ~repo ~branch : Json.t =
   let repo = check_repo repo and branch = check_branch branch in
   let file = if file <> "" && file.[0] = '/' then String.sub file 1 (String.length file - 1) else file in
-  if not (asset_file file) then fail "Invalid remote component file path: '%s'" file;
-  let commit = match resolve repo branch with Some c -> c | None -> fail "%s has no branch or commit '%s'" repo branch in
+  if not (asset_file file) then failwith (Printf.sprintf "Invalid remote component file path: '%s'" file);
+  let commit = match resolve repo branch with Some c -> c | None -> failwith (Printf.sprintf "%s has no branch or commit '%s'" repo branch) in
   let url = raw_url repo commit file in
   let status, body = fetch url in
-  if status <> 200 then fail "Could not fetch %s from %s (HTTP %d)" file repo status;
+  if status <> 200 then failwith (Printf.sprintf "Could not fetch %s from %s (HTTP %d)" file repo status);
   let pinned = [ ("repo", Json.Str repo); ("branch", Str branch); ("commit", Str commit); ("url", Str url); ("sha256", Str (Crypto.sha256_hex body)) ] in
   if Filename.check_suffix file ".lyn-ui.json" then
     let bundle = match Json.parse body with Ok (Obj _ as b) -> Some b | _ -> None in
@@ -220,7 +219,7 @@ let read_lock () = match Json.parse (In_channel.with_open_bin lock_file In_chann
 (** Installs a remote component into dir, at the commit given (or where the branch is now): its path, commit and
     the sha256 of the file written. A file the lock file has from the same commit must hash the same. *)
 let install ~file ~repo ~branch ?commit ~force dir =
-  if not (component_file file) then fail "Only .lyno or .lyn-ui.json component files can be installed: '%s'" file;
+  if not (component_file file) then failwith (Printf.sprintf "Only .lyno or .lyn-ui.json component files can be installed: '%s'" file);
   let p = preview ~file ~repo ~branch:(match commit with Some c -> c | None -> branch) in
   let s k = Json.get_string p k in
   let lock = read_lock () in
@@ -228,12 +227,12 @@ let install ~file ~repo ~branch ?commit ~force dir =
   List.iter
     (fun (_, e) ->
       if Json.get_string e "repo" = s "repo" && Json.get_string e "file" = file && Json.get_string e "commit" = s "commit" && Json.get_string e "sourceSha256" <> s "sha256" then
-        fail "%s from %s@%s doesn't match the sha256 in %s: the download was changed on the way, nothing was installed" file (s "repo") (s "commit") lock_file)
+        failwith (Printf.sprintf "%s from %s@%s doesn't match the sha256 in %s: the download was changed on the way, nothing was installed" file (s "repo") (s "commit") lock_file))
     entries;
   let path =
     if s "kind" = "bundle" then Ui_kit.install ~force dir (match Json.get p "bundle" with Some (Obj _ as b) -> Json.to_string b | _ -> s "source")
     else (
-      let name = match Ui_kit.components_in (s "source") with c :: _ -> c | [] -> fail "%s defines no component" file in
+      let name = match Ui_kit.components_in (s "source") with c :: _ -> c | [] -> failwith (Printf.sprintf "%s defines no component" file) in
       let path = Ui_kit.target dir name in
       Ui_kit.write ~force path (s "source");
       path)
@@ -355,11 +354,11 @@ let mb = 1024 * 1024
 let demo ~file ~demo ~repo ~branch =
   let repo = check_repo repo and branch = check_branch branch in
   (* the demo is from the commit the component is from *)
-  let commit = match resolve repo branch with Some c -> c | None -> fail "%s has no branch or commit '%s'" repo branch in
+  let commit = match resolve repo branch with Some c -> c | None -> failwith (Printf.sprintf "%s has no branch or commit '%s'" repo branch) in
   let c = preview ~file ~repo ~branch:commit and d = preview ~file:demo ~repo ~branch:commit in
   let csrc = Json.get_string c "source" and dsrc = Json.get_string d "source" in
-  let comp = match Ui_kit.components_in csrc with x :: _ -> x | [] -> fail "%s defines no component" file in
-  let demo_name = match Ui_kit.components_in dsrc with x :: _ -> x | [] -> fail "%s defines no component" demo in
+  let comp = match Ui_kit.components_in csrc with x :: _ -> x | [] -> failwith (Printf.sprintf "%s defines no component" file) in
+  let demo_name = match Ui_kit.components_in dsrc with x :: _ -> x | [] -> failwith (Printf.sprintf "%s defines no component" demo) in
   match Sys.getenv_opt "LYN_LYNO" with
   | None | Some "" -> demo_error 500 "The live demo is built by `lyno serve`, and this program wasn't started by it."
   | Some lyno ->

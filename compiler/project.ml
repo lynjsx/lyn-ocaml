@@ -349,7 +349,7 @@ let annotations t (i : Items.item) : annotated =
           let title = get "title" "" in
           if title = "" then mistake a.at "An admin panel needs a title: [@admin group=\"Shop\", title=\"Orders\"]";
           let view = get "view" "" in
-          if view <> "" && not (List.mem view Lyn.Admin.views) then mistake a.at "%S isn't a view of the Admin Console: %s%s" view (String.concat ", " Lyn.Admin.views) (near view Lyn.Admin.views);
+          if view <> "" && not (List.mem view Lyn.Admin.views) then raise (Mistake (a.at, Printf.sprintf "%S isn't a view of the Admin Console: %s%s" view (String.concat ", " Lyn.Admin.views) (near view Lyn.Admin.views)));
           let columns = List.filter (( <> ) "") (List.map String.trim (String.split_on_char ',' (get "columns" ""))) in
           set a (Admin { group = get "group" "General"; kind; title; order; view; description = get "description" ""; icon = get "icon" ""; confirm = get "confirm" ""; columns })
       | n -> mistake a.at "[@%s] isn't an annotation%s" n (near n names))
