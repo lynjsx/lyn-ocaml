@@ -40,6 +40,7 @@ let save () =
 
 let start () =
   on := true;
+  file := Filename.concat App.it.cache "profiler.json";
   load ();
   Sql.trace := Some trace
 

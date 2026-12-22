@@ -42,6 +42,14 @@ let line_starts src =
 
 let read_file p = let ic = open_in_bin p in Fun.protect ~finally:(fun () -> close_in ic) (fun () -> really_input_string ic (in_channel_length ic))
 
+(** lyn.json's "cache" for the app in root (.lyn-cache when it names none), as a path from where lyno runs *)
+let cache_dir root =
+  let named = match read_file (Filename.concat root "lyn.json") with
+    | s -> (match Lyn.Json.parse s with Ok j -> (match Lyn.Json.get j "cache" with Some (Str c) when String.trim c <> "" -> Some (String.trim c) | _ -> None) | Error _ -> None)
+    | exception Sys_error _ -> None in
+  let c = Option.value ~default:".lyn-cache" named in
+  if Filename.is_relative c then Filename.concat root c else c
+
 let problem t file line what =
   let p = { file; line; what } in
   if not (List.mem p t.problems) then t.problems <- p :: t.problems

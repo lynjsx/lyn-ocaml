@@ -1,18 +1,42 @@
 (** `lyno new`: a small app that does something with a function of its own *)
 
+(** The app's name from its folder: my-shop is "My Shop" *)
+let title_of base =
+  String.concat " " (List.map String.capitalize_ascii (List.filter (( <> ) "") (String.split_on_char ' ' (String.map (fun c -> if c = '-' || c = '_' || c = '.' then ' ' else c) base))))
+
 let files name = [
   ("lyn.json", Printf.sprintf {|{
   "name": %s,
-  "title": %s,
   "version": "0.1.0",
-  "styles": ["/app.css"]
+  "styles": ["/app.css"],
+  "pages": "ui/pages",
+  "components": "ui/components",
+  "public": "public",
+  "cache": ".lyn-cache",
+  "navigation": "spa",
+  "database": "database/app.sqlite",
+  "migrations": "database/migrations",
+  "port": 8080
 }
-|} (Lyn.Json.to_string (Str name)) (Lyn.Json.to_string (Str name)));
-  (".gitignore", ".lyn-cache/\n/dist/\n/data/\n.env\n");
-  ("db.ml", {|(* The app's tables *)
-let () =
-  Sql.migrate
-    [ ("001_notes", "CREATE TABLE notes (id INTEGER PRIMARY KEY, text TEXT NOT NULL)") ]
+|} (Lyn.Json.to_string (Str (title_of name))));
+  (".env", Printf.sprintf {|# Settings that stay on this computer: never commit this file.
+# lyno serve runs in development; the program lyno build makes runs in production (LYN_ENV=production).
+APP_NAME=%s
+# Signs cookies and links: in production give one of your own (lyno key makes one)
+APP_KEY=%s
+# The database, when not lyn.json's "database"
+# DATABASE=database/app.sqlite
+|} (title_of name) (Lyn.Crypto.random_hex 32));
+  (".gitignore", ".env\n.lyn-cache/\n/dist/\ndatabase/*.sqlite\ndatabase/*.sqlite-*\nstorage/\n");
+  ("database/migrations/001_notes.sql", {|-- The notes the first page keeps. Migrations run in file-name order when the database opens.
+CREATE TABLE notes (id INTEGER PRIMARY KEY, text TEXT NOT NULL);
+
+-- down
+DROP TABLE notes;
+|});
+  ("ui/components/note_count.lyno", {|(* A component the pages use: <NoteCount count={3} /> *)
+let NoteCount ~count () =
+  <p class="muted">{if count = 1 then "1 note" else string_of_int count ^ " notes"}</p>
 |});
   ("ui/pages/layout.lyno", {|let Layout ~children () =
   <div class="page">
@@ -20,9 +44,7 @@ let () =
     <main>{children}</main>
   </div>
 |});
-  ("ui/pages/index.lyno", {|open Db
-
-type note = { id : int; text : string }
+  ("ui/pages/index.lyno", {|type note = { id : int; text : string }
 
 let notes () =
   Sql.all "SELECT id, text FROM notes ORDER BY id DESC" [] (fun r ->
@@ -50,6 +72,7 @@ let Index () =
   Page.title "Notes";
   <section>
     <h1>Notes</h1>
+    <NoteCount count={List.length !shown} />
     <form onSubmit={fun e -> Event.prevent e; save ()}>
       <input value={text} onInput={fun e -> text := Event.value e} aria-label="A new note" />
       <button>Add</button>
@@ -74,6 +97,7 @@ let () =
 .page { max-width: 42rem; margin: 0 auto; padding: 1.5rem; }
 input, button { font: inherit; padding: .4rem .7rem; }
 .error { color: #b91c1c; }
+.muted { color: #78716c; }
 |});
 ]
 

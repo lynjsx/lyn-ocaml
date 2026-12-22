@@ -1,6 +1,6 @@
 (** The commands of lyno *)
 
-let version = "0.2.0"
+let version = Lyn.Port_info.version
 
 let help = "lyno " ^ version ^ " - web apps in OCaml and markup
 
@@ -10,6 +10,7 @@ let help = "lyno " ^ version ^ " - web apps in OCaml and markup
   lyno graph [folder]         the components, their props and contexts, as JSON (Studio draws it)
   lyno build [folder]         makes dist/: the program and public/
   lyno test [folder]          runs tests/*.ml
+  lyno migrate [folder]       runs the migrations not run yet (database/migrations)   --rollback undoes the last batch
   lyno key                    makes an APP_KEY
   lyno lsp                    for an editor: the mistakes while you type
   lyno version
@@ -46,6 +47,18 @@ let run argv =
   match List.tl (Array.to_list argv) with
   | [] | ("help" | "--help" | "-h") :: _ -> print_string help
   | ("version" | "--version") :: _ -> print_endline version
+  | "migrate" :: rest ->
+      let back = List.mem "--rollback" rest in
+      let d = folder (List.filter (( <> ) "--rollback") rest) in
+      here (fun () ->
+          Sys.chdir d;
+          if Sys.file_exists ".env" then Lyn.Config.load ".env";
+          (match Lyn.Json.parse (Project.read_file "lyn.json") with Ok j -> Lyn.App.set j | Error e -> stop ("lyn.json: " ^ e));
+          List.iter (fun l -> prerr_endline ("lyno: " ^ l)) (Lyn.App.notices (match Lyn.Json.parse (Project.read_file "lyn.json") with Ok j -> j | Error _ -> Obj []));
+          Lyn.Sql.on_open := (fun () -> ());
+          let names = if back then Lyn.Migrator.rollback () else Lyn.Migrator.migrate () in
+          if names = [] then print_endline (if back then "Nothing to undo" else "Nothing to run")
+          else List.iter (fun n -> Printf.printf "%s %s\n" (if back then "undone" else "ran") n) names)
   | [ "key" ] -> print_endline (Lyn.Crypto.random_hex 32)
   | [ "lsp" ] | [ "lsp"; "--stdio" ] -> Lyn.Log.quiet := true; Lsp.main ()
   | [ "new"; name ] -> here (fun () -> New.make name)

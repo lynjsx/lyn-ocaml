@@ -12,7 +12,7 @@ let str s = J.Str s
 let int n = J.Int (Int64.of_int n)
 let strs l = J.Arr (List.map str l)
 
-let file = ".lyn-cache/studio.json"
+let file root = Filename.concat (Project.cache_dir root) "studio.json"
 
 let attributes guards =
   List.map
@@ -145,7 +145,7 @@ let of_project ?(compile = J.Null) (t : Project.t) =
 
 let write ?compile root (t : Project.t) =
   let j = try of_project ?compile t with e -> J.Obj [ ("error", str ("Studio's data couldn't be made: " ^ Printexc.to_string e)) ] in
-  let p = Filename.concat root file in
+  let p = file root in
   Lyn.Sql.mkdir (Filename.dirname p);
   let tmp = p ^ ".new" in
   let oc = open_out_bin tmp in

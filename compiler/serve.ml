@@ -7,10 +7,12 @@ type app = { pid : int; said : string list ref; mutable ended : bool; reader : T
 
 let keep n l = List.filteri (fun i _ -> i < n) l
 
+let absolute p = if Filename.is_relative p then Filename.concat (Sys.getcwd ()) p else p
+
 let start exe socket build : app =
   let r, w = Unix.pipe ~cloexec:true () in
   let env = Array.append (Array.of_list (List.filter (fun s -> not (String.starts_with ~prefix:"LYN_SOCKET=" s || String.starts_with ~prefix:"LYN_BUILD=" s || String.starts_with ~prefix:"LYN_GRAPH=" s || String.starts_with ~prefix:"LYN_STUDIO_DATA=" s || String.starts_with ~prefix:"LYN_LYNO=" s)) (Array.to_list (Unix.environment ()))))
-    [| "LYN_SOCKET=1"; "LYN_BUILD=" ^ build; "LYN_GRAPH=" ^ Filename.concat (Sys.getcwd ()) Graph.file; "LYN_STUDIO_DATA=" ^ Filename.concat (Sys.getcwd ()) Studio_data.file; "LYN_LYNO=" ^ Sys.executable_name |] in
+    [| "LYN_SOCKET=1"; "LYN_BUILD=" ^ build; "LYN_GRAPH=" ^ absolute (Graph.file "."); "LYN_STUDIO_DATA=" ^ absolute (Studio_data.file "."); "LYN_LYNO=" ^ Sys.executable_name |] in
   let pid = Unix.create_process_env exe [| exe |] env socket Unix.stdout w in
   Unix.close w;
   let said = ref [] in

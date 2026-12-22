@@ -147,11 +147,11 @@ let make root =
   of_project t
 
 (** Where `lyno serve` keeps it for Studio *)
-let file = ".lyn-cache/graph.json"
+let file root = Filename.concat (Project.cache_dir root) "graph.json"
 
 let write root =
   let j = try make root with e -> J.Obj [ ("error", str ("The component graph couldn't be made: " ^ Printexc.to_string e)) ] in
-  let p = Filename.concat root file in
+  let p = file root in
   Lyn.Sql.mkdir (Filename.dirname p);
   let tmp = p ^ ".new" in
   let oc = open_out_bin tmp in

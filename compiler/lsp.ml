@@ -38,7 +38,7 @@ let main () =
     let rel p = String.sub p (String.length root + 1) (String.length p - String.length root - 1) in
     let open_ = Hashtbl.fold (fun p (uri, s) l -> if inside p then (rel p, uri, s) :: l else l) buffers [] in
     let problems =
-      match Build.make ~link:false ~cache:".lyn-cache/editor" ~buffers:(List.map (fun (p, _, s) -> (p, s)) open_) root with
+      match Build.make ~link:false ~cache:(Filename.concat (Project.cache_dir root) "editor") ~buffers:(List.map (fun (p, _, s) -> (p, s)) open_) root with
       | m -> m.project.problems
       | exception (Build.No_tools m | Failure m) -> [ { Project.file = "lyn.json"; line = 1; what = m } ]
       | exception Sys_error _ -> []
