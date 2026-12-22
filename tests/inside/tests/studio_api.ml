@@ -65,6 +65,7 @@ let () = Test.case "the database: not there, and SQL that only reads" (fun () ->
   Test.check "a write" (says "changes the database" (q "DELETE FROM inside_t"));
   Test.same (Json.get_int (snd (q ~allow:true "UPDATE inside_t SET name = 'b'")) "affected") 1;
   Test.check "a write that fails" (status (q ~allow:true "INSERT INTO nowhere VALUES (1)") = 400);
+  Test.check "and one that fails as it runs" (says "UNIQUE" (q ~allow:true "INSERT INTO inside_t (id) SELECT id FROM inside_t"));
   Test.same (List.map (fun r -> Json.get r "b") (Json.get_array (snd (q "SELECT b FROM inside_t")) "rows")) [ Some (Json.Str "<2 bytes>") ];
   Test.check "a read that fails as it runs" (status (q "SELECT abs(-9223372036854775808)") = 400);
   Test.same (status (api "db/rows?table=nope"), status (api "db/rows")) (404, 404);

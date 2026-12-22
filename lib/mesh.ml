@@ -59,7 +59,7 @@ let post ~timeout url headers body =
   let host, port, base = split_url url in
   let addr = match Unix.getaddrinfo host (string_of_int port) [ AI_SOCKTYPE SOCK_STREAM ] with a :: _ -> a.ai_addr | [] -> failwith ("no address for " ^ host) in
   let s = Unix.socket ~cloexec:true (Unix.domain_of_sockaddr addr) SOCK_STREAM 0 in
-  Fun.protect ~finally:(fun () -> try Unix.close s with _ -> ())
+  Fun.protect ~finally:(fun () -> Unix.close s)
     (fun () ->
       Unix.setsockopt_float s SO_RCVTIMEO (float_of_int timeout);
       Unix.setsockopt_float s SO_SNDTIMEO (float_of_int timeout);

@@ -183,8 +183,6 @@ let impersonator () =
   | None -> None
   | Some h -> imp_tables (); Sql.one "SELECT by FROM lyn_impersonations WHERE hash = ?" [ `Text h ] (fun r -> Sql.text r "by")
 
-let impersonating () = impersonator () <> None
-
 (** Signs in as the user with this id; the one signed in now is remembered, to go back to *)
 let impersonate id =
   match find id with
@@ -193,7 +191,7 @@ let impersonate id =
       imp_tables ();
       let before = match impersonator () with Some b -> b | None -> (match current () with Some c -> c.id | None -> "") in
       login u;
-      (match Started.get () with Some h -> ignore (Sql.run "INSERT OR REPLACE INTO lyn_impersonations VALUES (?, ?)" [ `Text h; `Text before ]) | None -> ());
+      Option.iter (fun h -> ignore (Sql.run "INSERT OR REPLACE INTO lyn_impersonations VALUES (?, ?)" [ `Text h; `Text before ])) (Started.get ());
       u
 
 (** Back to who was signed in before, or signed out *)
@@ -201,5 +199,5 @@ let stop_impersonating () =
   match impersonator () with
   | None -> ()
   | Some by -> (
-      (match session_hash () with Some h -> ignore (Sql.run "DELETE FROM lyn_impersonations WHERE hash = ?" [ `Text h ]) | None -> ());
+      Option.iter (fun h -> ignore (Sql.run "DELETE FROM lyn_impersonations WHERE hash = ?" [ `Text h ])) (session_hash ());
       match if by = "" then None else find by with Some u -> login u | None -> logout ())

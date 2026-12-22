@@ -110,7 +110,24 @@ let () = Test.case "a database file that isn't one: no tables, no columns, no Ac
       Lyn.Rbac.present := present;
       Hashtbl.remove Lyn.Config.file "DATABASE";
       Sys.remove file)
-    (fun () -> Test.same (Auth.has_table "users", Auth.columns "users", Lyn.Rbac.exists ()) (false, [], false)))
+    (fun () ->
+      Test.same (Auth.has_table "users", Auth.columns "users", Lyn.Rbac.exists ()) (false, [], false);
+      (* Access Control tries to make its tables, can't, and shows none *)
+      Lyn.Rbac.present := None;
+      let a = Lyn.Console.rbac_state (H.Request.make "GET" "/_lyn/admin/api/rbac") in
+      Test.same (a.status, Option.bind (Result.to_option (Json.parse a.body)) (fun j -> Json.get j "roles")) (200, Some (Json.Arr []))))
+
+let () = Test.case "a database file that isn't there yet: nothing in it, and looking doesn't make it" (fun () ->
+  let opened = !Sql.opened and present = !Lyn.Rbac.present in
+  let file = Filename.concat (Filename.get_temp_dir_name ()) (Printf.sprintf "lyn-none-%d/app.sqlite" (Unix.getpid ())) in
+  Sql.opened := None;
+  Lyn.Rbac.present := None;
+  Hashtbl.replace Lyn.Config.file "DATABASE" file;
+  Fun.protect
+    ~finally:(fun () -> Sql.opened := opened; Lyn.Rbac.present := present; Hashtbl.remove Lyn.Config.file "DATABASE")
+    (fun () ->
+      Test.same (Auth.has_table "users", Auth.columns "users", Lyn.Rbac.roles_of ~id:"1" ~role:"admin", Lyn.Rbac.groups_of "1") (false, [], [], []);
+      Test.check "and no file" (not (Sys.file_exists file) && not (Sys.file_exists (Filename.dirname file)))))
 
 let () = Test.case "the visitor's address behind a proxy: only proxies, or something too long to be an address, is the proxy's" (fun () ->
   Hashtbl.replace Lyn.Config.file "TRUSTED_PROXIES" "10.0.0.1,10.0.0.2";

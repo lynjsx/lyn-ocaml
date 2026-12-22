@@ -107,6 +107,19 @@ same((await run(['migrate', '--rollback', shop])).out.trim(), 'Nothing to undo',
     const r = await run(cmd);
     check(r.code === 2 && /it has to be a folder lyno may write in/.test(r.out) && !/Fatal error/.test(r.out), `lyno ${cmd[0]} with a cache that can't be a folder`, r.out);
   }
+  // a cache whose build folder is there, and read-only
+  const ro = path.join(TMP, 'read-only-cache');
+  if (fs.existsSync(path.join(ro, 'build'))) fs.chmodSync(path.join(ro, 'build'), 0o755);
+  fs.rmSync(ro, { recursive: true, force: true });
+  fs.mkdirSync(path.join(ro, 'build'), { recursive: true });
+  fs.chmodSync(path.join(ro, 'build'), 0o555);
+  fs.writeFileSync(path.join(shop, 'lyn.json'), JSON.stringify({ ...JSON.parse(json), cache: ro }));
+  try {
+    for (const cmd of [['check', shop], ['serve', shop, '--port', '0']]) {
+      const r = await run(cmd);
+      check(r.code === 2 && /build\/.*Permission denied/.test(r.out) && /it has to be a folder lyno may write in/.test(r.out) && !/Fatal error/.test(r.out), `lyno ${cmd[0]} with a read-only build folder`, r.out);
+    }
+  } finally { fs.chmodSync(path.join(ro, 'build'), 0o755); }
   fs.writeFileSync(path.join(shop, 'lyn.json'), json);
 }
 {

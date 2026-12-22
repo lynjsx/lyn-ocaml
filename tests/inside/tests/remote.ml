@@ -235,14 +235,16 @@ let () = Test.case "a live demo: its page, the nonce of its scripts, and each wa
       Fun.protect ~finally:(fun () -> Unix.putenv "LYN_LYNO" before) (fun () ->
           let run lyno = Unix.putenv "LYN_LYNO" lyno; R.demo ~file:"card.lyno" ~demo:"demo.lyno" ~repo:"o/live" ~branch:"main" in
           let csp (a : Lyn.Http.Response.t) = Option.value ~default:"" (Lyn.Http.Response.header a "Content-Security-Policy") in
-          let a = run (lyno_making dir "good" {|<html><head><script nonce="abc+/=_-">x</script></head><body><p>hi</p></body></html>|}) in
+          let a = run (lyno_making dir "good" {|<html><head><script nonce="aBc+/=_-">x</script></head><body><p>hi</p></body></html>|}) in
           Test.same a.status 200;
-          Test.check "the scripts' nonce" (Test.contains (csp a) "script-src 'self' 'nonce-abc+/=_-';" && String.starts_with ~prefix:"sandbox allow-scripts;" (csp a));
+          Test.check "the scripts' nonce" (Test.contains (csp a) "script-src 'self' 'nonce-aBc+/=_-';" && String.starts_with ~prefix:"sandbox allow-scripts;" (csp a));
           Test.check "the page, in a body of its own style" (Test.contains a.body "<body style=\"margin:0;padding:16px" && Test.contains a.body "<p>hi</p>");
           let a = run (lyno_making dir "odd" {|<html><script nonce="a;b'">x</script><p>no body</p></html>|}) in
           Test.check "a nonce that isn't one is left out" (a.status = 200 && Test.contains (csp a) "script-src 'self';" && not (Test.contains (csp a) "nonce"));
           let a = run (lyno_making dir "open" {|<html><script nonce="abc></script>|}) in
           Test.check "and one that isn't closed" (a.status = 200 && not (Test.contains (csp a) "nonce"));
+          let a = run (lyno_making dir "plain" {|<html><body><p>no scripts</p></body></html>|}) in
+          Test.check "a page without scripts: none" (a.status = 200 && Test.contains (csp a) "script-src 'self';");
           let a = run (fake_lyno dir "broken" "echo 'demo.lyno:3: Card takes no title' >&2\nexit 1\n") in
           Test.check "a demo that doesn't compile" (a.status = 500 && Test.contains a.body "The demo doesn't compile" && Test.contains a.body "Card takes no title");
           let a = run (fake_lyno dir "loud" "head -c 6000000 /dev/zero | tr '\\000' x\n") in

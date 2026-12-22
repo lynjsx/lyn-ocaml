@@ -283,8 +283,9 @@ let temp_folder () =
   Unix.mkdir d 0o700;
   d
 
-(** Does f, and goes on when the system says no: for cleaning up, where nothing more can be done *)
-let quietly f = try f () with Unix.Unix_error _ | Sys_error _ -> ()
+(** Does f, and goes on whatever stops it (the system saying no, mostly): for cleaning up, where nothing more can
+    be done *)
+let quietly f = try f () with _ -> ()
 
 (** Removes a folder and everything in it; a link is removed, never followed *)
 let rec remove p =

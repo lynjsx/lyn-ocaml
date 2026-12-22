@@ -45,9 +45,10 @@ let run argv =
   in
   (* a folder lyno can't write in (a read-only project, or its cache) is said as such, not as an exception *)
   let unwritable m = stop (m ^ "\n  lyno writes what it builds in lyn.json's \"cache\" folder (.lyn-cache): it has to be a folder lyno may write in") in
+  let guarded f = try f () with Build.No_tools m | Failure m -> stop m | Sys_error m -> unwritable m | Unix.Unix_error (e, f, p) -> unwritable (Printf.sprintf "%s %s: %s" f p (Unix.error_message e)) in
   let here f =
     Lyn.Log.quiet := true;
-    try f () with Build.No_tools m | Failure m -> stop m | Sys_error m -> unwritable m | Unix.Unix_error (e, f, p) -> unwritable (Printf.sprintf "%s %s: %s" f p (Unix.error_message e))
+    guarded f
   in
   match List.tl (Array.to_list argv) with
   | [] | ("help" | "--help" | "-h") :: _ -> print_string help
@@ -73,7 +74,7 @@ let run argv =
       let host, rest = flag "--host" rest in
       let port = Option.map (fun p -> match int_of_string_opt p with Some n when n >= 0 && n < 65536 -> n | _ -> stop ("not a port: " ^ p)) port in
       let d = folder rest in
-      (try Serve.main d host port with Failure m | Build.No_tools m -> stop m | Sys_error m -> unwritable m | Unix.Unix_error (e, f, p) -> unwritable (Printf.sprintf "%s %s: %s" f p (Unix.error_message e)))
+      guarded (fun () -> Serve.main d host port)
   | "check" :: rest ->
       let d = folder rest in
       here (fun () -> let m = Build.make ~link:false d in problems m.project; exit (if m.project.problems = [] then 0 else 1))

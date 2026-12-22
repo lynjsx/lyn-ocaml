@@ -173,9 +173,9 @@ let find_by d k key value = List.find_opt (fun j -> Json.get j key = Some (Json.
 
 (** What `lyno serve` made of the component graph *)
 let graph () =
-  match Sys.getenv_opt "LYN_GRAPH" with
-  | None | Some "" -> error 500 "the component graph is made by `lyno serve`, and this program wasn't started by it"
-  | Some p -> (
+  match Option.value ~default:"" (Sys.getenv_opt "LYN_GRAPH") with
+  | "" -> error 500 "the component graph is made by `lyno serve`, and this program wasn't started by it"
+  | p -> (
       match read_file p with
       | s -> Http.Response.make ~status:(if String.starts_with ~prefix:"{\"error\"" s then 500 else 200) ~kind:"application/json; charset=utf-8" s |> Http.Response.with_header "Cache-Control" "no-store"
       | exception Sys_error _ -> error 500 "lyno serve hasn't made the component graph yet")

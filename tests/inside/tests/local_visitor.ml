@@ -324,6 +324,6 @@ let () = Test.case "the small rules: white space, hex digits in capitals, quotes
   Test.same (List.map V.is_loopback [ "::FFFF:7F00:1"; "::ffff:127.0.0.1"; "::ffff:127.0.0"; "::ffff:10.0.0.1" ]) [ true; true; false; false ];
   Test.same (V.header_name "X-Real-IP2") "x-real-ip2";
   Test.same (V.trim_quotes "\t\"127.0.0.1\" ") "127.0.0.1";
-  Test.same (List.map V.hop_address [ "127.0.0.1]"; "[::1"; "[::1]:80"; "[a]b]" ]) [ "127.0.0.1]"; "[::1"; "::1"; "[a]b]" ];
+  Test.same (List.map V.hop_address [ "127.0.0.1]"; "[::1"; "[::1]:80"; "[a]b]"; "[[::1]:80"; "x[1]" ]) [ "127.0.0.1]"; "[::1"; "::1"; "[a]b]"; "[[::1]:80"; "x[1]" ];
   Test.same (V.forwarded_for "for x;for\t=\n1.2.3.4") [ "1.2.3.4" ];
   Test.same (List.map (fun h -> V.asks_for_this_computer (H.Request.make ~headers:h "GET" "/")) [ [ ("Host", "  ") ]; []; [ ("Host", "example.com") ] ]) [ true; true; false ])

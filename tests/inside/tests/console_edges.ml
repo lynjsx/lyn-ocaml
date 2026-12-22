@@ -175,6 +175,12 @@ let () = Test.case "a role and a group changed by their id; custom permissions w
       Test.same (fst (api ~meth:"POST" ~body:{|{"key":"orders.pack","label":"Pack orders","category":"Warehouse","description":"d"}|} "rbac/permissions")) 200;
       let p = List.find (fun p -> Json.get_string p "key" = "orders.pack") (Json.get_array (snd (api "rbac")) "permissions") in
       Test.same (Json.get_string p "label", Json.get_string p "category", Json.get p "isCustom") ("Pack orders", "Warehouse", Some (Json.Bool true));
+      (* without them, made from the key *)
+      Test.same (fst (api ~meth:"POST" ~body:{|{"key":"orders.ship_out"}|} "rbac/permissions")) 200;
+      let p = List.find (fun p -> Json.get_string p "key" = "orders.ship_out") (Json.get_array (snd (api "rbac")) "permissions") in
+      Test.same (Json.get_string p "label", Json.get_string p "category", Json.get p "isCustom") (Lyn.Rbac.humanize "orders.ship_out", Lyn.Rbac.category_of "orders.ship_out", Some (Json.Bool true));
+      Test.check "a label and a category all the same" (Json.get_string p "label" <> "" && Json.get_string p "category" <> "");
+      ignore (api ~meth:"DELETE" "rbac/permissions?key=orders.ship_out");
       ignore (Lyn.Rbac.delete_group gid); ignore (Lyn.Rbac.delete_role rid); ignore (api ~meth:"DELETE" "rbac/permissions?key=orders.pack")))
 
 let () = Test.case "the permissions Studio's data names, and data that isn't what it should be" (fun () ->
