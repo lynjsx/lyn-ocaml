@@ -37,7 +37,7 @@ for (const f of docs) {
 
 // ---- nothing is left out ----
 const inside = { // used by Lyn itself, and by nobody else
-  Page: 'segs is_param order put add endpoint missing not_found_page matches value p_int p_float p_bool p_string arg opt version asset order_of development origin csp document slot render plain none wants_html sign_in_first guarded answer routes',
+  Page: 'segs is_param order put add endpoint missing not_found_page matches value p_int p_float p_bool p_string arg opt version asset order_of development hot origin csp document slot render plain none wants_html sign_in_first guarded answer routes',
   Auth: 'roles finder cookie idle longest ready tables now find session bearer covers sign_in not_yours secure set_cookie drop nobody',
   Sql: 'mkdir path lock opened db arg cell bad steps', Queue: 'defs register ready tables entry work_one start', Mail: 'ready tables line base64 wrap word source pipe',
   Storage: 'root key_ok check file get_file sign answer', Cache: '', Json: 'max_depth float_text sanitize_utf8 escape_string write_buf to_script_json skip_ws parse_hex4 parse_string parse_number parse_value',

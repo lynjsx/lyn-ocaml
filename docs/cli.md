@@ -28,6 +28,9 @@ lyno serve --port 3000 --host 127.0.0.1
 HOSTS=192.168.1.20 lyno serve --host 0.0.0.0
 ```
 
+[Studio](studio.md#tunnels-and-proxies) and hot reloading are only for a browser on your own computer: on another one, load
+the page again after a change. A mistake in the app is shown to everyone who can reach it, with its file and line.
+
 ## lyno check
 
 ```text

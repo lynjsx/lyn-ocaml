@@ -61,12 +61,19 @@ let explain socket text (over : bool ref) =
   let id = "error-" ^ String.sub (hash text) 0 8 in
   let handle (r : Lyn.Http.Request.t) =
     if not (Lyn.Server.known_host r) then Lyn.Http.Response.text ~status:403 "This server isn't known under that name"
+    else if r.path = "/_lyn/hmr" && not (Lyn.Local_visitor.is_local r) then Lyn.Http.Response.text ~status:404 "Not found"
     else if r.path = "/_lyn/hmr" then Lyn.Http.Response.json (Obj [ ("code", Str id); ("css", Str "") ]) |> Lyn.Http.Response.with_header "Cache-Control" "no-store"
     else match List.assoc_opt (let p = "/_lyn/" in if String.starts_with ~prefix:p r.path then String.sub r.path 6 (String.length r.path - 6) else "") Lyn.Runtime_assets.files with
       | Some s -> Lyn.Http.Response.make ~kind:"text/javascript; charset=utf-8" s
       | None ->
+          (* it reloads by itself for the developer, as every page does (Page.hot) *)
+          let meta, scripts =
+            if Lyn.Local_visitor.is_local r then
+              ("<meta name=\"lyn-hmr\" content=\"/_lyn/hmr\">", "<script src=\"/_lyn/lyn.js\" data-lyn-runtime></script><script src=\"/_lyn/nav.js\"></script><script src=\"/_lyn/hmr.js\"></script>")
+            else ("", "")
+          in
           Lyn.Http.Response.html ~status:500
-            (Printf.sprintf "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><title>Lyn error</title><meta name=\"lyn-hmr\" content=\"/_lyn/hmr\"><style>body{font:16px/1.5 system-ui,sans-serif;max-width:70rem;margin:8vh auto;padding:0 1.5rem}pre{white-space:pre-wrap;background:#1c1917;color:#fecaca;padding:1.2rem;border-radius:10px}</style></head><body><h1>This doesn't compile yet</h1><pre>%s</pre><script src=\"/_lyn/lyn.js\" data-lyn-runtime></script><script src=\"/_lyn/nav.js\"></script><script src=\"/_lyn/hmr.js\"></script></body></html>" (Lyn.Html.escape text))
+            (Printf.sprintf "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><title>Lyn error</title>%s<style>body{font:16px/1.5 system-ui,sans-serif;max-width:70rem;margin:8vh auto;padding:0 1.5rem}pre{white-space:pre-wrap;background:#1c1917;color:#fecaca;padding:1.2rem;border-radius:10px}</style></head><body><h1>This doesn't compile yet</h1><pre>%s</pre>%s</body></html>" meta (Lyn.Html.escape text) scripts)
   in
   let limits : Lyn.Http.limits = { head = 16384; body = 65536; seconds = 5.; connections = 50 } in
   Lyn.Http.serve ~until:over socket limits handle
