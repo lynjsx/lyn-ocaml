@@ -39,7 +39,8 @@ needs `LYN_ADMIN_HOSTS=shop.example` in `.env`; the 403 says so.
 - code in `database/` or `storage/`: these folders are for data. Move it to another one, such as `lib/`.
 - lyn.json is read strictly: `"port": "8080"` (a number has no quotes) and `"login": null` (leave the key out).
 - on a tag, a name one or two letters away from `permission`, `key` or an event (`permision`, `onClik`). It was an attribute
-  without a meaning, and what it should hide was shown.
+  without a meaning, and what it should hide was shown; an event of that name never came. Events of your own that your
+  JavaScript sends may have names like `onClosed` and `onSelected`. Rename one that is still too near to the browser's.
 - one of Lyn's annotations inside a function (`let f () = [@auth] ...`). It did nothing there. Write it above the function.
 
 **`.env`** has comments behind values now: put a value with ` #` in it in quotes. A quote that isn't closed is a mistake, a

@@ -84,4 +84,7 @@ same([none.code, none.out.trim()], [0, 'No mistakes'], 'an app without mistakes'
 // annotations stand inside a function
 const near = await run(['check', app('near', { 'ui/a.lyno': '[@route "GET", "/"]\nlet A () = <p data-a-name-that-has-more-than-twenty-four-letters="1"><Pick keys="1" onChanged={fun _ -> ()}/><my-pick onChanged={fun _ -> ()}></my-pick></p>\n', 'ui/pick.lyno': 'let twice x = (max [@inlined]) x (x * 2) [@ocaml.warning "-5"]\nlet Pick ~keys ~onChanged () = <button title={string_of_int (twice 1)} onClick={fun _ -> onChanged 1}>{keys}</button>\n' })]);
 same([near.code, near.out.trim()], [0, 'No mistakes'], 'names that are near one of Lyn\'s');
+// events of the app's own, for which the page's code listens too
+const own = await run(['check', app('own', { 'ui/a.lyno': `[@route "GET", "/"]\nlet A () = <p ${['Closed', 'Shown', 'Selected', 'Checked', 'Toggled', 'Mounted', 'Repeat'].map(e => `on${e}={fun _ -> ()}`).join(' ')}>1</p>\n` })]);
+same([own.code, own.out.trim()], [0, 'No mistakes'], 'events of the app\'s own that sound like one of the browser\'s');
 done('check');

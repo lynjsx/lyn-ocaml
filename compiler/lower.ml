@@ -379,7 +379,9 @@ and check_spelling tag (a : attr) =
   else if is_event a.name && not (String.contains tag '-') then (* (an element of its own has events of its own) *)
     let event = String.sub low 2 (String.length low - 2) in
     let near = List.sort compare (List.map (fun e -> (distance event (String.lowercase_ascii e), e)) Entities.events) in
-    match near with (d, e) :: _ when d > 0 && d <= (if String.length event < 5 then 1 else 2) -> no ("on" ^ e) | _ -> ()
+    (* (closed and shown are events of the app's own, that say what has happened: not slips in close and show) *)
+    let happened e = let e = String.lowercase_ascii e in List.exists (fun ending -> event = e ^ ending) [ "d"; "n"; "ed" ] in
+    match near with (d, e) :: _ when d > 0 && d <= (if String.length event < 9 then 1 else 2) && not (happened e) -> no ("on" ^ e) | _ -> ()
 
 and check_attrs j =
   let tag = match j.tag with [ t ] -> t | _ -> "" in
