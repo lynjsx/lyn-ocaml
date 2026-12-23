@@ -262,6 +262,25 @@ let () = Test.case "a session says when it was last used, but not because somebo
           Test.same (Option.map snd (Auth.session r)) (Some "1");
           Test.check "now" (seen () > before + 200))))
 
+let () = Test.case "an app whose accounts fail to be found while the database is fine: the Admin Console stays closed" (fun () ->
+  let ready = !Auth.ready and finder = !Auth.finder and quiet = !Lyn.Log.quiet in
+  Auth.ready := false;
+  Fun.protect ~finally:(fun () -> Auth.ready := ready; Auth.finder := finder; Lyn.Log.quiet := quiet) (fun () ->
+      in_file (fun _ ->
+          Lyn.Log.quiet := true;
+          Auth.tables ();
+          let t = String.make 40 's' and n = Auth.now () in
+          ignore (Sql.run "INSERT INTO lyn_sessions (hash, user, created, seen) VALUES (?, '1', ?, ?)" [ `Text (Lyn.Crypto.sha256_hex t); `Int n; `Int n ]);
+          let ask p =
+            let r = H.Request.make ~headers:[ ("Host", "localhost"); ("X-Lyn-Admin", "1"); ("Cookie", Auth.cookie ^ "=" ^ t) ] "GET" ("/_lyn/admin" ^ p) in
+            let a = Lyn.Ctx.run (fun _ -> Lyn.Request.Slot.set r; K.access_error r ~api:(p <> "")) in
+            match a with Some a -> (a.H.Response.status, Test.contains a.body "a bug") | None -> (200, false) in
+          Auth.finder := Some (fun _ -> failwith "a bug at postgres://me:pw@h");
+          Test.same (ask "", ask "/api/schema") ((403, false), (503, false));
+          (* the same session, when they are found *)
+          Auth.finder := Some (fun id -> Some (Auth.user ~id ~name:"Ann" ~role:"admin" ()));
+          Test.same (ask "", ask "/api/schema") ((200, false), (200, false)))))
+
 let () = Test.case "Studio's SQL Runner stops what takes too long, a read and a write" (fun () ->
   let limit = !Lyn.Studio.query_seconds in
   Lyn.Studio.query_seconds := 0.3;

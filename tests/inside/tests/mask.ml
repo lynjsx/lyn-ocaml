@@ -26,7 +26,7 @@ let () = Test.case "secrets in an address, and in an address in it, however ofte
   let deep n = List.fold_left (fun s _ -> Lyn.Http.url_encode s) "/x?a=1&token=abc" (List.init n Fun.id) in
   List.iter (fun next -> url ("/login?next=" ^ next ^ "&b=2") ("/login?next=" ^ dots ^ "&b=2"))
     [ "/x?token=abc"; "%2Fx%3Ftoken%3Dabc"; "%252Fx%253Fa%253D1%2526token%253Dabc"; "/x?a=1%26token=abc"; deep 1; deep 2; deep 3; deep 4; deep 7; "http://a:PW@h/"; "http%3A%2F%2Fa%3APW%40h%2F" ];
-  List.iter (fun next -> url ("/login?next=" ^ next ^ "&b=2") ("/login?next=" ^ next ^ "&b=2")) [ "/x?page=2"; "%2Fx%3Fpage%3D2"; "100%25"; "a%"; "%2Ftoken%3Dabc"; "/x?token="; "ann@x.example"; "http://h/@ann"; "a%20b" ];
+  List.iter (fun next -> url ("/login?next=" ^ next ^ "&b=2") ("/login?next=" ^ next ^ "&b=2")) [ "/x?page=2"; "%2Fx%3Fpage%3D2"; "%25252Fx%25253Fpage%25253D2"; "100%25"; "a%"; "%2Ftoken%3Dabc"; "/x?token="; "ann@x.example"; "http://h/@ann"; "a%20b" ];
   Test.same (Option.map (List.sort_uniq compare) (M.held "/x?token=abc&page=2")) (Some [ "abc" ]);
   Test.same (Option.map (List.sort_uniq compare) (M.held "http://a:P%40W@h/")) (Some [ "P%40W"; "P@W" ]);
   Test.same (M.held (deep 7), M.held "plain") (None, Some []);
