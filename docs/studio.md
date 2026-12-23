@@ -61,7 +61,8 @@ run code here. For a repository other than Lyn's own, the page asks before it lo
   folder as their home, and without your app's open files;
 - the app has 10 seconds to render the page and the build 2 minutes; either is stopped, with everything it started,
   when it takes longer, writes more than 5 MB or needs more than 2 GB of memory (4 GB to build). One that throws says what;
-- one demo runs once at a time: a second click waits for the first;
+- one demo runs once at a time: a second click waits for the first. When your app stops or `lyno serve` starts it again,
+  a demo that is still being made ends too, and its folder is removed;
 - the page is shown in a sandboxed frame (`sandbox="allow-scripts"`, without Studio's origin), and says the same in its
   own `Content-Security-Policy: sandbox allow-scripts; ...`, on errors too.
 

@@ -110,7 +110,7 @@ let address word =
       | None ->
           (* the first colon with something behind it; not one after a closing quote, as in {"id":7,"to":"ann@x.example"} *)
           let rec from i =
-            match if i > at then None else String.index_from_opt before i ':' with
+            match String.index_from_opt before i ':' with
             | None -> word
             | Some c when c = at - 1 || quote_ends (String.sub before (max 0 (c - 8)) (min 8 c)) -> from (c + 1)
             | Some c ->

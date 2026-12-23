@@ -1,6 +1,7 @@
 // Studio, the Admin Console and the project layout are the same as in every Lyn port: the shared pages byte for
 // byte, the API of lyn-php's docs/studio-api.md with its guards and shapes, lyno new's layout and lyn.json's keys,
 // and what happens at the edges. node tests/test_parity.mjs (LYN_PHP=<lyn-php checkout> compares with its files too)
+import { execFileSync } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import http from 'node:http';
@@ -508,7 +509,9 @@ const fake = http.createServer((req, res) => {
 });
 await new Promise(r => fake.listen(8784, '127.0.0.1', r));
 // the demos' folders are made here (TMPDIR), so that a test can see they are gone
-const demoTmp = fs.mkdtempSync(path.join(TMP, 'demo-tmp-'));
+const demoTmp = path.join(TMP, 'demo-tmp');
+fs.rmSync(demoTmp, { recursive: true, force: true });
+fs.mkdirSync(demoTmp);
 const g = await serve(dir, 8782, { env: { LYN_ENV: '', LYN_GITHUB_BASE: 'http://127.0.0.1:8784', TMPDIR: demoTmp, DEMO_SECRET: 'do-not-leak', APP_KEY: '7b1fe0c29a5d4e8836f2bb90cc41de57a0137f6e' } });
 try {
   const remote = (repo, more = '&refresh=1') => ask(g, `/_lyn/studio/api/ui/remote?repo=${repo}&branch=main${more}`, { headers: S });
@@ -616,8 +619,17 @@ try {
   }
   const twice = await Promise.all([demo('cards/card.lyno', 'cards/demo.lyno'), demo('cards/card.lyno', 'cards/demo.lyno')]);
   same(twice.map(r => [r.status, r.text.includes('Hello from the demo')]), [[200, true], [200, true]], 'the same demo twice at once: one after the other');
-  same(fs.readdirSync(demoTmp).filter(n => n.startsWith('lyn-demo')), [], 'and nothing is left behind');
-} finally { await g.stop(); }
+  same(fs.readdirSync(demoTmp), [], 'and nothing is left behind');
+  // the server ends while a demo runs (lyno serve starts the program again after a change): the demo ends with it
+  const cut = demo('cards/loop.lyno', 'cards/loop_demo.lyno').catch(() => 'cut');
+  const processes = () => execFileSync('ps', ['-axo', 'pid=,command='], { maxBuffer: 64 << 20 }).toString().split('\n').filter(l => l.includes(demoTmp));
+  for (let i = 0; i < 1200 && !processes().some(l => /dist\/app/.test(l)); i++) await sleep(50);
+  check(processes().length > 0, 'a demo that never ends runs');
+  await g.stop();
+  await cut;
+  for (let i = 0; i < 100 && (processes().length || fs.readdirSync(demoTmp).length); i++) await sleep(50);
+  same([processes(), fs.readdirSync(demoTmp)], [[], []], 'and ends with the server: no process and no folder of it is left');
+} finally { await g.stop(); fs.rmSync(demoTmp, { recursive: true, force: true }); }
 // GitHub can't be reached at all
 const away = await serve(dir, 8782, { env: { LYN_ENV: '', LYN_GITHUB_BASE: 'http://127.0.0.1:1' } });
 try {

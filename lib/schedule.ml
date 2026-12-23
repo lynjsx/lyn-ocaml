@@ -77,7 +77,6 @@ let lock = Mutex.create ()
 (** Whether the task is free, and then it is taken. A run that an earlier process of `lyno serve` started counts too. *)
 let take t = Ctx.locked lock (fun () -> if Hashtbl.mem busy t.id || fst (Activity.runs () t.id) then false else (Hashtbl.replace busy t.id (); true))
 let free t = Ctx.locked lock (fun () -> Hashtbl.remove busy t.id)
-let running t = Ctx.locked lock (fun () -> Hashtbl.mem busy t.id) || fst (Activity.runs () t.id)
 
 let ids () = List.map (fun t -> t.id) !tasks
 let failed m = match Mask.message m with "" -> "The task failed" | m -> m

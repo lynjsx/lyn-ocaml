@@ -67,6 +67,8 @@ let cases =
     ({q|SELECT * FROM t WHERE (a = ? OR secret = ?) AND NOT (secret = 1 AND a = 2) AND b = ?|q}, {q|a secret b|q});
     ({q|SELECT * FROM t WHERE secret IS NOT DISTINCT FROM ? AND SUBSTRING(secret FROM ? FOR 2) = b|q}, {q|secret b+secret|q});
     ({q|SELECT * FROM t WHERE ? = (SELECT secret FROM u WHERE id = ? LIMIT 1) AND a = ?::text|q}, {q|secret id a|q});
+    ({q|SELECT * FROM t WHERE (SELECT secret FROM u) = ? AND a = ?|q}, {q|secret a|q});
+    ({q|INSERT INTO [t] ([a [b], [secret]) VALUES ([1, ?], ?)|q}, {q|a [b secret|q});
     ({q|SELECT ARRAY[?], b FROM t WHERE secret && ARRAY[?] AND ARRAY[?, 1] = a AND secret = ANY(ARRAY[?])|q}, {q| secret a secret|q});
     ({q|UPDATE t SET a = ARRAY[?], secret = ARRAY[b, ?]|q}, {q|a secret+b|q});
     ({q|SELECT * FROM t WHERE CASE secret WHEN ? THEN 1 WHEN ? THEN ? ELSE ? END = b|q}, {q|b+secret b+secret b b|q});
@@ -92,7 +94,11 @@ let cases =
     ({q|SELECT 1 FROM t WHERE ? IN (SELECT u.* FROM u) AND ? = (SELECT COUNT(*) FROM u)|q}, {q|? |q});
     ({q|SELECT 1 FROM t WHERE ? IN (SELECT a, * FROM u) OR ? IN (SELECT DISTINCT * FROM u) OR ? IN (TABLE u) OR 2 * ? = b|q}, {q|a+? ? ?+TABLE+u b|q});
     ({q|UPDATE t SET secret = u.s FROM unnest(?, ?) AS u (id, s) WHERE t.id = u.id AND b = ?|q}, {q|id+s+? id+s+? b|q});
-    ({q|SELECT * FROM login(?, LOWER(?)) WHERE a = ?|q}, {q|? ? a|q}); ]
+    ({q|SELECT * FROM login(?, LOWER(?)) WHERE a = ?|q}, {q|? ? a|q});
+    ({q|SELECT 1 FROM t WHERE a$b = ? AND (SELECT ALL * FROM u) = ?|q}, {q|a$b ?|q});
+    ({q|INSERT INTO t (a, b) VALUES (a = ?, b)|q}, {q|a|q});
+    ({q|INSERT INTO t (a, , secret) VALUES (?, ?, ?)|q}, {q|a ? secret|q});
+    ({q|SELECT 1 WHERE a = (WITH u AS (SELECT 1 WHERE secret = ?) SELECT 1) AND b = ?|q}, {q|secret b|q}); ]
 
 let () = Test.case "the columns of placeholders" (fun () ->
   List.iter is cases;
@@ -103,6 +109,11 @@ let () = Test.case "the columns of placeholders" (fun () ->
   is ({q|SELECT 1 FROM t WHERE b IS ? /* ? ' */ -- ? '|q}, "b");
   is ("SELECT '" ^ String.concat "" (List.init 40 (fun _ -> "secret")) ^ "' || ?", "");
   is ("SELECT " ^ String.concat ", " (List.init 60 (fun i -> Printf.sprintf "c%d AS k" (i + 1))) ^ " WHERE k = ?", "k+" ^ String.concat "+" (List.init 49 (fun i -> Printf.sprintf "c%d" (i + 1))) ^ "+?"))
+
+let () = Test.case "one value in more places than are kept" (fun () ->
+  match C.of_values ("SELECT 1 WHERE " ^ String.concat " OR " (List.init 70 (fun i -> Printf.sprintf "c%d = ?1" i))) 1 with
+  | [| l |] -> Test.same (List.length l, List.mem "?" l, List.mem "c0" l, List.mem "c69" l) (52, true, true, false)
+  | _ -> raise (Test.Wrong "one value"))
 
 let () = Test.case "words and brackets where they can't be: nothing is told" (fun () ->
   List.iter (fun sql -> Test.check (sql ^ ": " ^ told sql) (told sql = "nothing"))
@@ -146,7 +157,7 @@ let () = Test.case "long statements are read in under a second" (fun () ->
     (fun (part, start) ->
       let sql = start ^ repeat (length / String.length part) part in
       soon (String.sub (sql ^ String.make 40 ' ') 0 40) (fun () -> ignore (C.of_values sql (marks sql))))
-    [ ("(", ""); ("CASE ", ""); ("[x", ""); ("? ", ""); ("? a ", ""); (":a", ""); ("INSERT(", ""); ("INSERT(a ", ""); ("REPLACE(a,", ""); ("INSERT INTO t OUTPUT a ", ""); ("$a ", ""); ("(?)", ""); ("a=?1 OR ", "");
+    [ ("(", ""); ("CASE ", ""); ("[x", ""); ("[", ""); ("ARRAY[", "SELECT "); ("? ", ""); ("? a ", ""); (":a", ""); ("INSERT(", ""); ("INSERT(a ", ""); ("REPLACE(a,", ""); ("INSERT INTO t OUTPUT a ", ""); ("$a ", ""); ("(?)", ""); ("a=?1 OR ", "");
       ("VALUES (?),", ""); ("(VALUES (?)) AS s (a) ", ""); ("CASE a WHEN ? END ", ""); ("UNION SELECT ?, ? ", "INSERT INTO t (a, b) SELECT 1, 2 "); ("?,", repeat 490 "a = ("); ("b", repeat 40_000 "? "); ("it''s ", "UPDATE t SET a = '");
       ("/*", ""); ("\"", ""); ("- ", ""); ("a+", "SELECT ? = "); ("k = ?, b AS k, ", "SELECT "); ("'token' = ? OR ", "SELECT ") ];
   soon "many names for one, each time in another expression" (fun () ->

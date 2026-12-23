@@ -277,7 +277,7 @@ external spawn : string array -> string array -> string -> Unix.file_descr * Uni
 (** The environment of a demo's processes: what finds OCaml and lyn, never the app's settings, keys or tokens *)
 let allowed_env =
   [ "PATH"; "LANG"; "LC_ALL"; "LC_CTYPE"; "TZ"; "LD_LIBRARY_PATH"; "OCAMLPATH"; "OCAMLFIND_CONF"; "OCAMLLIB"; "CAML_LD_LIBRARY_PATH"; "OPAM_SWITCH_PREFIX"; "OPAMROOT";
-    "LYN_HOME"; "LYN_LINK"; "BISECT_FILE" ]
+    "LYN_HOME"; "LYN_LINK"; "BISECT_FILE"; "BISECT_SILENT" ]
 
 let demo_env home extra =
   Array.of_list
@@ -304,6 +304,24 @@ let rec remove p =
   | _ -> quietly (fun () -> Unix.unlink p)
   | exception Unix.Unix_error _ -> ()
 
+(** The demos' processes and folders there are now. When this program ends (lyno serve starts it again after a change)
+    they end with it: nobody else would stop them, or remove what they wrote. *)
+type part = Process of int | Folder of string
+
+let parts : part list Atomic.t = Atomic.make []
+let rec change f = let l = Atomic.get parts in if not (Atomic.compare_and_set parts l (f l)) then change f
+let begins p = change (fun l -> p :: l)
+let ended p = change (List.filter (fun q -> q <> p))
+
+let end_them () =
+  let l = Atomic.get parts in
+  List.iter (function Process pid -> quietly (fun () -> Unix.kill (-pid) Sys.sigkill); quietly (fun () -> ignore (Unix.waitpid [] pid)) | Folder _ -> ()) l;
+  (* what the first process started may write for a moment more *)
+  let rec away n d = remove d; if n > 0 && Sys.file_exists d then (Unix.sleepf 0.02; away (n - 1) d) in
+  List.iter (function Folder d -> away 50 d | Process _ -> ()) l
+
+let () = at_exit end_them
+
 type ran = Ran of bool * string * string | Over of string
 
 (** The memory a process uses, where the system can't be told to keep a limit (macOS); 0 where it is not known *)
@@ -322,6 +340,8 @@ let run_limited ~cwd ~env ~seconds ~memory ~files ~output argv =
   match spawn argv env cwd (null, wo, we) (memory, int_of_float seconds * 2, files) with
   | exception Failure m -> close [ wo; we; null ]; Over ("it couldn't be started: " ^ m)
   | pid ->
+      begins (Process pid);
+      Fun.protect ~finally:(fun () -> ended (Process pid)) @@ fun () ->
       close [ wo; we; null ];
       let t0 = Unix.gettimeofday () in
       let group () = quietly (fun () -> Unix.kill (-pid) Sys.sigkill) in
@@ -392,7 +412,8 @@ let demo ~file ~demo ~repo ~branch =
   | lyno ->
       one_at_a_time (String.concat "\000" [ repo; commit; file; demo ]) (fun () ->
           let dir = temp_folder () in
-          Fun.protect ~finally:(fun () -> remove dir) (fun () ->
+          begins (Folder dir);
+          Fun.protect ~finally:(fun () -> remove dir; ended (Folder dir)) (fun () ->
               let put rel text = let p = Filename.concat dir rel in Sql.mkdir (Filename.dirname p); Out_channel.with_open_bin p (fun oc -> output_string oc text) in
               put "lyn.json" (Json.to_string (Obj [ ("name", Str (comp ^ " demo")) ]));
               put ("ui/components/" ^ Ui_kit.file_name comp ^ ".lyno") csrc;

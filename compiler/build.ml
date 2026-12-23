@@ -7,23 +7,24 @@ let sprintf = Printf.sprintf
 
 (* ---- programs ---- *)
 
-(** Runs a program, with what it says and whether it went well *)
+(** Runs a program, with what it says and whether it went well. What it says is in files that have no name any more, so
+    nothing is left of them, also when lyno is stopped meanwhile *)
 let run ?(dir = "") prog args =
   let argv = Array.of_list (prog :: args) in
-  let file suffix = Filename.temp_file "lyno" suffix in
-  let out = file ".out" and err = file ".err" in
-  let read p = let s = try read_file p with Sys_error _ -> "" in (try Sys.remove p with Sys_error _ -> ()); s in
-  let fo = Unix.openfile out [ O_WRONLY; O_TRUNC; O_CLOEXEC ] 0o600 and fe = Unix.openfile err [ O_WRONLY; O_TRUNC; O_CLOEXEC ] 0o600 in
+  let file () = let p = Filename.temp_file "lyno" "" in let fd = Unix.openfile p [ O_RDWR; O_CLOEXEC ] 0o600 in Sys.remove p; fd in
+  let fo = file () in
+  let fe = file () in
+  let read fd = ignore (Unix.lseek fd 0 SEEK_SET); let ic = Unix.in_channel_of_descr fd in Fun.protect ~finally:(fun () -> close_in ic) (fun () -> In_channel.input_all ic) in
   let null = Unix.openfile "/dev/null" [ O_RDONLY; O_CLOEXEC ] 0 in
   let before = Sys.getcwd () in
   if dir <> "" then Sys.chdir dir;
   let pid = try Ok (Unix.create_process prog argv null fo fe) with Unix.Unix_error (e, _, _) -> Error (Unix.error_message e) in
   if dir <> "" then Sys.chdir before;
-  List.iter Unix.close [ fo; fe; null ];
+  Unix.close null;
   let rec wait pid = try snd (Unix.waitpid [] pid) with Unix.Unix_error (EINTR, _, _) -> wait pid in
   match pid with
-  | Error m -> ignore (read out, read err); (false, "", sprintf "%s can't be started: %s" prog m)
-  | Ok pid -> let st = wait pid in let o = read out in let e = read err in (st = WEXITED 0, o, e)
+  | Error m -> ignore (read fo, read fe); (false, "", sprintf "%s can't be started: %s" prog m)
+  | Ok pid -> let st = wait pid in let o = read fo in let e = read fe in (st = WEXITED 0, o, e)
 
 (* ---- where things are ---- *)
 

@@ -39,6 +39,10 @@ let tokens s =
   let rec skip f i = if i < n && f s.[i] then skip f (i + 1) else i in
   let add t = out := t :: !out in
   let name t = if String.length t > longest_name then unknown else t in
+  (* where a name in brackets ends at the latest: at the next of these signs. It is looked for once for all the [ before
+     it, so that a statement full of them is still read in one go *)
+  let stop = ref 0 in
+  let rec next_stop e = if e < n && not (String.contains "]?:'," s.[e]) then next_stop (e + 1) else e in
   (* what is between the quote at i and the next one that isn't doubled, and what comes after that *)
   let quoted q i =
     let b = Buffer.create 16 in
@@ -62,9 +66,10 @@ let tokens s =
       | ('"' | '`') as q -> (match quoted q i with Some (t, e) -> add (Quoted (name t)); go e | None -> None)
       | '[' -> (
           (* a name in brackets, or a list as other databases have it *)
-          let rec name_end e = if e < n && e <= i + longest_name && not (String.contains "]?:'," s.[e]) then name_end (e + 1) else e in
-          let e = name_end (i + 1) in
-          if e < n && s.[e] = ']' && e > i + 1 then (add (Quoted (name (String.sub s (i + 1) (e - i - 1)))); go (e + 1)) else (add (Sign "["); go (i + 1)))
+          if !stop <= i then stop := next_stop (i + 1);
+          let e = !stop in
+          let length = e - i - 1 in
+          if e < n && s.[e] = ']' && length > 0 && length <= longest_name then (add (Quoted (String.sub s (i + 1) length)); go (e + 1)) else (add (Sign "["); go (i + 1)))
       | '?' ->
           let e = skip digit (i + 1) in
           let number = if e = i + 1 then !highest + 1 else match int_of_string_opt (String.sub s (i + 1) (e - i - 1)) with Some k when k > 0 && k <= longest -> k | _ -> raise Too_much in

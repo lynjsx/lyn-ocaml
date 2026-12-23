@@ -37,9 +37,9 @@ that isn't a JSON object and `422` to a field of the wrong type; a queue job, an
 `404`; times in the queue and the profiler are Unix seconds (numbers), and whole numbers past 2^53 in the Database tab are
 texts.
 
-A component's live demo is built and rendered in a folder of its own that is removed afterwards (no longer in
-`.lyn-cache/studio-demos`, which you may delete), by processes with time, output and memory limits, without your app's
-environment, your files and a network. A demo that uses more than a component needs isn't built: see [A component's live
+Studio's UI Kit is new, and with it the live demos of components from GitHub. Each is built and rendered in a folder of its
+own that is removed afterwards, by processes with time, output and memory limits, without your app's environment, your
+files and a network. A demo that uses more than a component needs isn't built: see [A component's live
 demo](studio.md#a-components-live-demo).
 
 **Text typed before the page has started.** What a visitor typed or chose in an `<input>` (also a checkbox or a radio
@@ -53,6 +53,9 @@ and `<select value={...}>` marks one option.
 
 **A database that can't be opened when the app starts** no longer stops an app with jobs: the queue tries again every two
 seconds.
+
+**Temporary files of `lyno`.** Stopped in the middle of a build, `lyno` left two small files (`lyno......out` and `.err`) in
+the system's temporary folder. It leaves none now; delete the old ones when you like.
 
 lyn.json and the folders are the same in every port now (see [Project structure](project-structure.md)). An app
 made before keeps working and says once what is new:
