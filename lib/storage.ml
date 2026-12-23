@@ -4,7 +4,7 @@
 (** Where they are without STORAGE: decided once, so that a folder made while the app runs changes nothing *)
 let default = ref ""
 let decide () = default := if Sys.file_exists "data/files" then "data/files" else "storage"
-let root () = if !default = "" then decide (); Config.string ~default:!default "STORAGE"
+let root () = if !default = "" then decide (); (match Config.string "STORAGE" with "" -> !default | s -> s)
 
 let key_ok k =
   k <> "" && String.length k <= 300

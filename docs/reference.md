@@ -109,7 +109,7 @@
 | | |
 |---|---|
 | `Queue.push ?after (f_job x)` | the job's number |
-| `Queue.find id`, `Queue.recent n` | an option; a list: `id job status tried error progress note` |
+| `Queue.find id`, `Queue.recent n` | an option; a list: `id job status tried error progress note` (`error`: what `refuse` said, else "The job failed") |
 | `Queue.progress percent note`, `Queue.current ()` | in a job: how far; its number |
 | `Queue.retry id` | a failed one again |
 | `Queue.work ()` | in tests: does all that is due |

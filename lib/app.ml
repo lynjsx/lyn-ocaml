@@ -20,8 +20,8 @@ let notices (j : Json.t) =
   (if has "title" && has "name" then [ "lyn.json: \"title\" is now \"name\": both are there, and the app is called by its \"title\" until you remove it" ]
    else if has "title" then [ "lyn.json: \"title\" is now \"name\"" ] else [])
   @ (match Json.get j "navigation" with Some (Str "full") -> [ "lyn.json: \"navigation\": \"full\" is now \"mpa\"" ] | _ -> [])
-  @ (if (not (has "database")) && Config.get "DATABASE" = None && default_database () = "data/app.db" then [ "data/app.db: the database is now database/app.sqlite (or name it in lyn.json's \"database\")" ] else [])
-  @ if Config.get "STORAGE" = None && Sys.file_exists "data/files" then [ "data/files: stored files are now in storage/. This app's stay in data/files until you move them there (or set STORAGE)" ] else []
+  @ (if (not (has "database")) && Config.string "DATABASE" = "" && default_database () = "data/app.db" then [ "data/app.db: the database is now database/app.sqlite (or name it in lyn.json's \"database\")" ] else [])
+  @ if Config.string "STORAGE" = "" && Sys.file_exists "data/files" then [ "data/files: stored files are now in storage/. This app's stay in data/files until you move them there (or set STORAGE)" ] else []
 
 (** Said when nothing else names the port either: it was 8000 before lyn.json had one *)
 let no_port = "lyn.json names no \"port\", so it is 8080 (it was 8000 before): write \"port\": 8000 to keep that"

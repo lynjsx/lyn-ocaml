@@ -167,11 +167,23 @@ let () = Test.case "a job that leaves a transaction open has failed, and what it
   let module Q = Lyn.Queue in
   Q.register "inside leaves" ~queue:"inside" ~tries:1 (fun _ -> Sql.batch "BEGIN"; Sql.batch "CREATE TABLE inside_left (a)");
   Q.register "inside odd" ~queue:"inside" ~tries:1 (fun _ -> raise Not_found);
-  Fun.protect ~finally:(fun () -> List.iter (Hashtbl.remove Q.defs) [ "inside leaves"; "inside odd" ]) (fun () ->
-      let run name = let id = Q.push { name; args = [] } in ignore (Q.work_one ~queues:[ "inside" ] ()); let e = Option.get (Q.find id) in ignore (Q.forget_id (string_of_int id)); (e.status, e.error) in
-      Test.same (run "inside leaves") ("failed", "It left a transaction open: what it wrote in it was rolled back");
+  Q.register "inside refuses" ~queue:"inside" ~tries:1 (fun _ -> refuse "Order 7 is paid already");
+  Q.register "inside again" ~queue:"inside" ~tries:2 (fun _ -> failwith "no answer from redis://app:PW@h");
+  let names = [ "inside leaves"; "inside odd"; "inside refuses"; "inside again" ] in
+  Fun.protect ~finally:(fun () -> List.iter (Hashtbl.remove Q.defs) names) (fun () ->
+      (* what a page reads of it, and what Studio shows *)
+      let run name =
+        let id = Q.push { name; args = [] } in
+        ignore (Q.work_one ~queues:[ "inside" ] ());
+        let e = Option.get (Q.find id) in
+        let in_studio = List.find_map (fun j -> if Json.get j "id" = Some (Json.int id) then Some (Json.get_string j "error_message" ^ Json.get_string j "lastError") else None) (List.concat_map (function Json.Arr l -> l | _ -> []) [ Q.failed 50; Q.waiting 50 ]) in
+        ignore (Sql.run "DELETE FROM lyn_jobs WHERE id = ?" [ `Int id ]);
+        (e.status, e.error, Option.value ~default:"" in_studio) in
+      Test.same (run "inside leaves") ("failed", "The job failed", "It left a transaction open: what it wrote in it was rolled back");
       Test.same (Lyn.Sql.has_table "inside_left") false;
-      Test.same (run "inside odd") ("failed", "Not_found")))
+      Test.same (run "inside odd") ("failed", "The job failed", "Not_found");
+      Test.same (run "inside refuses") ("failed", "Order 7 is paid already", "Order 7 is paid already");
+      Test.same (run "inside again") ("waiting", "The job failed", "no answer from redis://" ^ Lyn.Mask.hidden ^ "@h")))
 
 let () = Test.case "the first words of SQL, before SQLite sees them" (fun () ->
   let say s = Option.value ~default:"reads" (Lyn.Studio.not_a_read s 0) in

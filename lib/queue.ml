@@ -7,10 +7,25 @@ type def = { queue : string; tries : int; run : Json.t list -> unit }
 let defs : (string, def) Hashtbl.t = Hashtbl.create 16
 let register name ~queue ~tries run = Hashtbl.replace defs name { queue; tries; run }
 
+(** error is what a page may read of a job that failed, reason what went wrong (for Studio); owner is the program that runs it *)
+let columns = [ ("reason", "TEXT NOT NULL DEFAULT ''"); ("owner", "INTEGER NOT NULL DEFAULT 0") ]
+
+let job_failed = "The job failed"
+
+(* The table of a version before gets the new columns. What its error says wasn't written for visitors. *)
+let bring_up_to_date () =
+  let missing () = let there = Sql.column_names "lyn_jobs" in List.filter (fun (c, _) -> not (List.mem c there)) columns in
+  if Sql.has_table "lyn_jobs" && missing () <> [] then
+    Sql.transaction (fun () ->
+        let l = missing () in
+        List.iter (fun (c, t) -> Sql.batch (Printf.sprintf "ALTER TABLE lyn_jobs ADD COLUMN %s %s" c t)) l;
+        if List.mem_assoc "reason" l then ignore (Sql.run "UPDATE lyn_jobs SET reason = error, error = ? WHERE error <> ''" [ `Text job_failed ]))
+
 let ready = ref false
 let tables () =
+  if not !ready then bring_up_to_date ();
   Sql.ensure ready
-    "CREATE TABLE IF NOT EXISTS lyn_jobs (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, queue TEXT NOT NULL, args TEXT NOT NULL, status TEXT NOT NULL, tries INTEGER NOT NULL, due REAL NOT NULL, error TEXT NOT NULL, created INTEGER NOT NULL, progress INTEGER NOT NULL DEFAULT 0, note TEXT NOT NULL DEFAULT '');
+    "CREATE TABLE IF NOT EXISTS lyn_jobs (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, queue TEXT NOT NULL, args TEXT NOT NULL, status TEXT NOT NULL, tries INTEGER NOT NULL, due REAL NOT NULL, error TEXT NOT NULL, created INTEGER NOT NULL, progress INTEGER NOT NULL DEFAULT 0, note TEXT NOT NULL DEFAULT '', reason TEXT NOT NULL DEFAULT '', owner INTEGER NOT NULL DEFAULT 0);
      CREATE INDEX IF NOT EXISTS lyn_jobs_due ON lyn_jobs (status, due)"
 
 (** Puts a job in its queue: its number. after: seconds from now *)
@@ -34,14 +49,57 @@ let current () = Option.value ~default:0 (Running.get ())
 (** Says in a job how far it is, from 0 to 100, and what it does: who shows the job reads it with Queue.find *)
 let progress percent note = ignore (Sql.run "UPDATE lyn_jobs SET progress = ?, note = ? WHERE id = ?" [ `Int (max 0 (min 100 percent)); `Text note; `Int (current ()) ])
 
+(* ---- which programs run jobs ---- *)
+
+(** This program's number, and the file in which it keeps the byte of that number locked as long as it lives. So another
+    one that starts knows which jobs a stop cut off, and which are running (a new version that starts before the old one
+    has ended). The system lets go of the lock however a program ends, and no other gets its number by accident. *)
+let me : (int * Unix.file_descr option * string) option ref = ref None
+let me_lock = Mutex.create ()
+
+let lock_at fd n command = ignore (Unix.lseek fd n SEEK_SET); Unix.lockf fd command 1
+
+(* (the numbers begin at 1: a job of an older version has 0) *)
+let identity () =
+  let p = Sql.path () in
+  match !me with
+  | Some (n, fd, for_) when for_ = p -> (n, fd)
+  | _ ->
+      let n = 1 + (int_of_string ("0x" ^ Crypto.random_hex 4) land 0x3FFFFFFF) in
+      let fd =
+        if p = ":memory:" then None
+        else match Unix.openfile (p ^ "-jobs") [ O_RDWR; O_CREAT; O_CLOEXEC ] 0o640 with
+          | fd -> ( match lock_at fd n F_TLOCK with () -> Some fd | exception Unix.Unix_error _ -> Unix.close fd; None)
+          | exception Unix.Unix_error _ -> None
+      in
+      me := Some (n, fd, p);
+      (n, fd)
+
+let my_number () = Ctx.locked me_lock (fun () -> fst (identity ()))
+
+(* (a system without such locks: as before, whoever starts takes what runs for cut off) *)
+let lives owner =
+  Ctx.locked me_lock (fun () ->
+      match identity () with
+      | n, _ when n = owner -> true
+      | _, Some fd when owner > 0 -> ( match lock_at fd owner F_TEST with () -> false | exception Unix.Unix_error ((EACCES | EAGAIN), _, _) -> true | exception Unix.Unix_error _ -> false)
+      | _ -> false)
+
+(** The jobs that a stop cut off are tried again *)
+let take_back () =
+  List.iter
+    (fun (id, owner) -> if not (lives owner) then ignore (Sql.run "UPDATE lyn_jobs SET status = 'waiting' WHERE id = ? AND status = 'running' AND owner = ?" [ `Int id; `Int owner ]))
+    (Sql.all "SELECT id, owner FROM lyn_jobs WHERE status = 'running'" [] (fun r -> (Sql.int r "id", Sql.int r "owner")))
+
 (** Takes the next job that is due and runs it. False when there is none. queues: only from those *)
 let work_one ?(queues = []) () =
   tables ();
+  let number = my_number () in
   let only = if queues = [] then "" else " AND queue IN (" ^ String.concat ", " (List.map (fun _ -> "?") queues) ^ ")" in
   let next =
     Sql.transaction (fun () ->
         match Sql.one ("SELECT * FROM lyn_jobs WHERE status = 'waiting' AND due <= ?" ^ only ^ " ORDER BY due, id LIMIT 1") (`Float (Unix.gettimeofday ()) :: List.map (fun q -> `Text q) queues) (fun r -> (entry r, Sql.text r "args")) with
-        | Some (e, args) -> ignore (Sql.run "UPDATE lyn_jobs SET status = 'running', tries = tries + 1 WHERE id = ?" [ `Int e.id ]); Some (e, args)
+        | Some (e, args) -> ignore (Sql.run "UPDATE lyn_jobs SET status = 'running', tries = tries + 1, owner = ? WHERE id = ?" [ `Int number; `Int e.id ]); Some (e, args)
         | None -> None)
   in
   match next with
@@ -53,16 +111,17 @@ let work_one ?(queues = []) () =
          let args = match Json.parse args with Ok (Arr l) -> l | _ -> failwith "Its values can't be read" in
          if snd (Sql.without_leftovers (fun () -> Ctx.run (fun _ -> Running.set e.id; d.run args))) then failwith "It left a transaction open: what it wrote in it was rolled back"
        with
-      | () -> ignore (Sql.run "UPDATE lyn_jobs SET status = 'done', error = '', progress = 100, due = ? WHERE id = ?" [ `Float (Unix.gettimeofday ()); `Int e.id ])
+      | () -> ignore (Sql.run "UPDATE lyn_jobs SET status = 'done', error = '', reason = '', progress = 100, due = ? WHERE id = ?" [ `Float (Unix.gettimeofday ()); `Int e.id ])
       | exception x ->
-          let m = match x with Fail.Refused m | Codec.Wrong m | Failure m -> m | x -> Printexc.to_string x in
+          let m = match x with Fail.Refused m | Fail.Denied (_, m) | Codec.Wrong m | Failure m -> m | x -> Printexc.to_string x in
+          let told = match x with Fail.Refused m | Fail.Denied (_, m) -> m | _ -> job_failed in
           let most = match Hashtbl.find_opt defs e.job with Some d -> d.tries | None -> 0 in
           Log.error "job %s (%d), try %d of %d: %s" e.job e.id tries most m;
-          if tries >= most then ignore (Sql.run "UPDATE lyn_jobs SET status = 'failed', error = ?, due = ? WHERE id = ?" [ `Text m; `Float (Unix.gettimeofday ()); `Int e.id ])
+          if tries >= most then ignore (Sql.run "UPDATE lyn_jobs SET status = 'failed', error = ?, reason = ?, due = ? WHERE id = ?" [ `Text told; `Text m; `Float (Unix.gettimeofday ()); `Int e.id ])
           else
             (* 10 s, 20 s, 40 s ... *)
             let wait = 10. *. (2. ** float_of_int (tries - 1)) in
-            ignore (Sql.run "UPDATE lyn_jobs SET status = 'waiting', error = ?, due = ? WHERE id = ?" [ `Text m; `Float (Unix.gettimeofday () +. wait); `Int e.id ]));
+            ignore (Sql.run "UPDATE lyn_jobs SET status = 'waiting', error = ?, reason = ?, due = ? WHERE id = ?" [ `Text told; `Text m; `Float (Unix.gettimeofday () +. wait); `Int e.id ]));
       true
 
 (** Every job that is due now: for tests *)
@@ -75,8 +134,9 @@ let now () = Unix.gettimeofday ()
 (** Whether there was ever a job. What follows only reads, and is asked for only then: reading makes no table. *)
 let there () = Sql.has_table "lyn_jobs"
 
-(** A message as Studio may show it, whole; None for an empty one *)
-let shown r column : Json.t = match Sql.text r column with "" -> Null | e -> Str (Mask.secrets e)
+(** What went wrong with it. (A database of an older version has it in error, until the app opens it.) *)
+let reason r = match List.assoc_opt "reason" r.Sql.cells with Some (Sqlite.Text m) when m <> "" -> m | _ -> Sql.text r "error"
+let shown_reason r : Json.t = match reason r with "" -> Null | m -> Str (Mask.secrets m)
 
 (** How many wait (due now), are delayed, are running and have failed, and how many wait in each queue *)
 let stats () : Json.t =
@@ -104,14 +164,14 @@ let waiting n : Json.t =
            [ ("id", Json.int (Sql.int r "id")); ("queue", Str (Sql.text r "queue")); ("name", Str (Sql.text r "name")); ("payload", payload r); ("attempts", Json.int (Sql.int r "tries"));
              ("maxAttempts", Json.int (most_tries (Sql.text r "name"))); ("priority", Json.int 0); ("availableAt", secs (Sql.float r "due"));
              ("reservedAt", if running then secs (Sql.float r "due") else Null); ("reservedBy", if running then Str (Printf.sprintf "pid %d" (Unix.getpid ())) else Null);
-             ("uniqueKey", Null); ("lastError", shown r "error"); ("createdAt", Json.int (Sql.int r "created")) ]))
+             ("uniqueKey", Null); ("lastError", shown_reason r); ("createdAt", Json.int (Sql.int r "created")) ]))
 
 let failed n : Json.t =
   Arr
     (Sql.all "SELECT * FROM lyn_jobs WHERE status = 'failed' ORDER BY due DESC, id DESC LIMIT ?" [ `Int n ] (fun r ->
          Json.Obj
            [ ("id", Json.int (Sql.int r "id")); ("queue", Str (Sql.text r "queue")); ("name", Str (Sql.text r "name")); ("payload", Str (Sql.text r "args"));
-             ("exception_class", Str "Failure"); ("error_message", Str (Mask.secrets (Sql.text r "error"))); ("attempts", Json.int (Sql.int r "tries"));
+             ("exception_class", Str "Failure"); ("error_message", Str (Mask.secrets (reason r))); ("attempts", Json.int (Sql.int r "tries"));
              ("trace", Null); ("failed_at", secs (Sql.float r "due")) ]))
 
 let progresses n : Json.t =
@@ -120,7 +180,7 @@ let progresses n : Json.t =
          let status = match Sql.text r "status" with "waiting" -> "pending" | "running" -> "running" | "done" -> "completed" | s -> s in
          Json.Obj
            [ ("jobId", Json.int (Sql.int r "id")); ("queue", Str (Sql.text r "queue")); ("name", Str (Sql.text r "name")); ("status", Str status); ("progress", Json.int (Sql.int r "progress"));
-             ("message", Str (Mask.secrets (Sql.text r "note"))); ("error", shown r "error"); ("result", Null); ("updatedAt", secs (Sql.float r "due")) ]))
+             ("message", Str (Mask.secrets (Sql.text r "note"))); ("error", shown_reason r); ("result", Null); ("updatedAt", secs (Sql.float r "due")) ]))
 
 (** Runs up to most jobs that are due now, from those queues: how many ran *)
 let work_some ?(queues = []) most = let n = ref 0 in while !n < most && work_one ~queues () do incr n done; !n
@@ -141,8 +201,7 @@ let forget_id id = tables (); Sql.run "DELETE FROM lyn_jobs WHERE CAST(id AS TEX
 let start () =
   let prepare () =
     tables ();
-    (* those a stop cut off are tried again *)
-    ignore (Sql.run "UPDATE lyn_jobs SET status = 'waiting' WHERE status = 'running'" []);
+    take_back ();
     ignore (Sql.run "DELETE FROM lyn_jobs WHERE status = 'done' AND created < ?" [ `Int (int_of_float (Unix.time ()) - (7 * 86400)) ])
   in
   let failed e = Log.error "queue: %s" (Mask.error e) in
@@ -151,8 +210,10 @@ let start () =
       ignore
         (Thread.create
            (fun () ->
+             let looked = ref (now ()) in
              while true do
-               (match work_one () with true -> () | false -> Thread.delay 0.3 | exception e -> failed e; Thread.delay 2.)
+               (* (one that another program ran, which has ended since) *)
+               (match if now () -. !looked > 10. then (looked := now (); take_back ()); work_one () with true -> () | false -> Thread.delay 0.3 | exception e -> failed e; Thread.delay 2.)
              done)
            ())
     done

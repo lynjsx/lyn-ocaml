@@ -48,7 +48,12 @@ let tell_partner order =
 An exception lets it try again after 10, 20, 40 seconds and so on, 3 times in all if `tries` isn't given. After that it is
 `failed`; Studio and `Queue.retry id` start it again.
 
-A job can run twice when the program is stopped in the middle. Write it so that this does no harm.
+`(Queue.find id).error` is for your pages: what the job said with `refuse "..."`, and "The job failed" for everything else.
+The reason itself is in the log and in [Studio's Queue](studio.md).
+
+A job can run twice when the program is stopped in the middle. Write it so that this does no harm. A new version of the
+program that starts before the old one has ended leaves the old one's jobs alone (a small file beside the database,
+`app.sqlite-jobs`, says who is running).
 
 `QUEUE_WORKERS=4` runs four at the same time. Jobs run in the same program as the pages.
 
