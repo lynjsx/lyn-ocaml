@@ -183,6 +183,20 @@ static int bind_params(sqlite3_stmt *stmt, value v_params) {
     return SQLITE_OK;
 }
 
+/* Whether SQL goes on after its first statement: with more than blanks, comments and ; */
+static int more_sql(const char *s) {
+    for (;;) {
+        while (*s == ' ' || (*s >= '\t' && *s <= '\r') || *s == ';') s++;
+        if (s[0] == '-' && s[1] == '-') {
+            while (*s && *s != '\n') s++;
+        } else if (s[0] == '/' && s[1] == '*') {
+            const char *e = strstr(s + 2, "*/");
+            if (!e) return 0;
+            s = e + 2;
+        } else return *s != 0;
+    }
+}
+
 /* One statement with its values, or a Failure */
 static sqlite3_stmt *prepare(sqlite3 *db, value v_sql, value v_params) {
     CAMLparam2(v_sql, v_params);
@@ -190,8 +204,7 @@ static sqlite3_stmt *prepare(sqlite3 *db, value v_sql, value v_params) {
     const char *tail = NULL;
     char *sql = c_text(v_sql, "SQLite prepare error");
     int rc = sqlite3_prepare_v2(db, sql, -1, &stmt, &tail);
-    while (tail && (*tail == ' ' || *tail == '\n' || *tail == '\t' || *tail == '\r' || *tail == ';')) tail++;
-    int more = tail && *tail;
+    int more = tail && more_sql(tail);
     free(sql);
     if (rc != SQLITE_OK) db_fail("SQLite prepare error", sqlite3_errmsg(db));
     if (stmt == NULL || more) {
@@ -414,33 +427,21 @@ CAMLprim value lyn_pbkdf2(value v_pass, value v_salt, value v_rounds, value v_le
     CAMLreturn(res);
 }
 
-/* Studio's SQL Runner: how many statements a text holds, and whether every one only reads.
-   Returns (count, readonly). Nothing is run. */
+/* Studio's SQL Runner: how many statements a text holds (0, 1, or 2 for more), and whether the first only reads.
+   Returns (count, readonly). Only the first is prepared: SQLite carries out some PRAGMAs as it prepares them. */
 CAMLprim value lyn_sqlite_inspect(value v_db, value v_sql) {
     CAMLparam2(v_db, v_sql);
     CAMLlocal1(res);
     sqlite3 *db = Db_val(v_db);
     if (!db) caml_failwith("SQLite database is closed");
-    char *whole = c_text(v_sql, "SQLite prepare error");
-    const char *sql = whole;
-    int count = 0, readonly = 1;
-    while (*sql) {
-        sqlite3_stmt *stmt = NULL;
-        const char *tail = NULL;
-        int rc = sqlite3_prepare_v2(db, sql, -1, &stmt, &tail);
-        if (rc != SQLITE_OK) {
-            free(whole);
-            caml_failwith(sqlite3_errmsg(db));
-        }
-        if (stmt) {
-            count++;
-            if (!sqlite3_stmt_readonly(stmt)) readonly = 0;
-            sqlite3_finalize(stmt);
-        }
-        if (!tail || tail <= sql) break;
-        sql = tail;
-    }
-    free(whole);
+    char *sql = c_text(v_sql, "SQLite prepare error");
+    sqlite3_stmt *stmt = NULL;
+    const char *tail = NULL;
+    int rc = sqlite3_prepare_v2(db, sql, -1, &stmt, &tail);
+    int count = stmt ? 1 + (tail && more_sql(tail)) : 0, readonly = !stmt || sqlite3_stmt_readonly(stmt);
+    sqlite3_finalize(stmt);
+    free(sql);
+    if (rc != SQLITE_OK) db_fail("SQLite prepare error", sqlite3_errmsg(db));
     res = caml_alloc_tuple(2);
     Store_field(res, 0, Val_int(count));
     Store_field(res, 1, Val_bool(readonly));

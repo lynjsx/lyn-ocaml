@@ -68,6 +68,16 @@ let run sql (args : arg list) = let args = List.map arg args in timed sql args F
 (** INSERT: the new row's id *)
 let insert sql args = Sqlite.with_lock (db ()) (fun () -> ignore (run sql args); Int64.to_int (Sqlite.last_insert_rowid (db ())))
 
+(** f, and then a transaction that it began itself (Sql.batch "BEGIN") and left open is rolled back: the next one who
+    uses the connection didn't mean to write in it. True when there was one. *)
+let without_leftovers f =
+  let left () = match !opened with Some d -> Sqlite.left_open d | None -> false in
+  let before = left () in
+  let clean () = (not before) && left () && (Sqlite.roll_back (db ()); true) in
+  match f () with
+  | x -> (x, clean ())
+  | exception e -> let b = Printexc.get_raw_backtrace () in ignore (clean ()); Printexc.raise_with_backtrace e b
+
 let transaction f = Sqlite.transaction (db ()) f
 
 (** f once the running transaction is saved; now, outside one *)
@@ -109,5 +119,12 @@ let migrate l = steps "lyn_migrations" (List.map (fun (n, sql) -> (n, fun () -> 
 
 (** First data: f runs one time for a database *)
 let seed name f = steps "lyn_seeds" [ (name, f) ]
+
+(** Whether the database, where there is one, has this table. Lyn's own question: the profiler doesn't show it. *)
+let has_table name = there () && Sqlite.query (db ()) "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ? COLLATE NOCASE" [ Text name ] <> []
+
+(** The names of a table's columns, in small letters *)
+let column_names table =
+  if not (there ()) then [] else List.map (function (_, Sqlite.Text n) :: _ -> String.lowercase_ascii n | _ -> "") (Sqlite.query (db ()) "SELECT name FROM pragma_table_info(?)" [ Text table ])
 
 let tables () = all "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name" [] (fun r -> text r "name")

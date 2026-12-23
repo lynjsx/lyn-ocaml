@@ -6,11 +6,13 @@
 
 let version = "0.2.1"
 
-(** Every Studio section (tab.section); the page hides the ones a port leaves out *)
-let studio_features =
+(** The Studio sections there are (tab.section); the page hides the others. Not here: db.connections (an app has one
+    database), activity.workflows and activity.traces (Lyn OCaml has neither). Mails are kept in development only. *)
+let studio_features () =
   [ "overview.summary"; "overview.env"; "overview.cache"; "routes.pages"; "routes.endpoints"; "routes.rpc"; "routes.services"; "routes.playground"; "graph";
-    "auth.impersonation"; "auth.matrix"; "auth.global"; "auth.builtin"; "db.tables"; "db.sql"; "db.migrations"; "db.queue"; "ui.catalog"; "ui.remote"; "ui.crud";
-    "ui.export"; "ui.install"; "profiler"; "diagnostics" ]
+    "auth.impersonation"; "auth.matrix"; "auth.global"; "auth.builtin"; "db.tables"; "db.sql"; "db.migrations"; "db.queue"; "activity.live"; "activity.schedules"; "ui.catalog"; "ui.remote"; "ui.crud";
+    "ui.export"; "ui.install"; "profiler"; "diagnostics"; "diagnostics.files" ]
+  @ if Config.production () then [] else [ "activity.mail" ]
 
 (** Every Admin Console feature *)
 let admin_features = [ "groups"; "login"; "devLogin"; "rbac"; "rbac.inspect"; "docs"; "csv.import"; "csv.export" ]
@@ -34,6 +36,11 @@ let studio_text () : Json.t =
       ("dbNotConnected", Str "No database yet: it opens on the first query, at lyn.json's <code>\"database\"</code> (database/app.sqlite).");
       ("queueEmpty", Str "No waiting or delayed jobs. Mark a function <code>[@job]</code> and push it: <code>Queue.push (welcome_job user_id)</code>.");
       ("queueProgressEmpty", Str "No progress told yet. Call <code>Queue.progress 50 \"Half way\"</code> inside a job.");
+      ("liveEmpty", Str "No channels yet. A component follows one with <code>live \"orders\" (orders ())</code>, and one shows here once <code>Live.send \"orders\"</code> was called.");
+      ("liveEventsEmpty", Str "No events yet. The app says that something changed with <code>Live.send \"orders\"</code>.");
+      ("schedulesEmpty", Str "No scheduled tasks. Write <code>[@schedule \"0 3 * * *\"]</code> above a function: <code>let clean_up () = ...</code>.");
+      ("schedulesNote", Str "The app runs its due tasks itself, in its own process, also under <code>lyno serve</code>. A task that still runs is left out: that is known to this server only, not to another copy of the app.");
+      ("mailEmpty", Str "No mail yet. Mail sent with <code>Mail.send ~to_:\"ann@example.com\" ~subject:\"Hello\" \"Hello Ann\"</code> shows here, also from jobs and scheduled tasks.");
       ("crudAuthLabel", Str "Protect with <code>[@auth]</code>");
       ("bundlePlaceholder", Str "{\"schema\":\"lyn-ui/v1\",\"name\":\"MyCard\",\"source\":\"let MyCard ~title () = ...\"}") ]
 

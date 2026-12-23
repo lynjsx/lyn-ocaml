@@ -73,15 +73,15 @@ let () = Test.case "CSV whose last row ends in an empty cell; a panel of a view 
 let () = Test.case "the profiler: a file it can't write, a request with route values, a route that fails" (fun () ->
   let module P = Lyn.Profiler in
   let file = !P.file in
-  let dir = Filename.concat (Filename.get_temp_dir_name ()) (Printf.sprintf "lyn-prof-%d" (Unix.getpid ())) in
+  let dir = Filename.concat (Filename.get_temp_dir_name ()) (Printf.sprintf "lyn-prof-%d/there" (Unix.getpid ())) in
   Sql.mkdir dir;
-  Fun.protect ~finally:(fun () -> P.file := file; (try Sys.remove (dir ^ ".new") with Sys_error _ -> ())) (fun () ->
+  Fun.protect ~finally:(fun () -> P.file := file; (try Unix.rmdir dir; Unix.rmdir (Filename.dirname dir) with Unix.Unix_error _ -> ())) (fun () ->
       (* a folder where the file would be; a file where its folder would be *)
       P.file := dir;
       P.save ();
       P.file := "/dev/null/lyn/profiler.json";
       P.save ();
-      Test.check "neither stops the app" true);
+      Test.check "neither stops the app, or leaves half a file" (Sys.is_directory dir && Array.to_list (Sys.readdir (Filename.dirname dir)) = [ Filename.basename dir ]));
   let saved = !P.entries and on = !P.on in
   Fun.protect ~finally:(fun () -> P.entries := saved; P.on := on) (fun () ->
       P.on := true;
@@ -91,17 +91,17 @@ let () = Test.case "the profiler: a file it can't write, a request with route va
       Test.same (Option.bind (Json.get e "params") (fun p -> Json.get p "route")) (Some (Json.Obj [ ("id", Str "5") ]));
       let n = List.length !P.entries in
       ignore (P.around r ~user:(fun () -> Json.Null) ~route:(fun () -> failwith "no route") (fun () -> H.Response.text "ok"));
-      Test.same (List.length !P.entries) n;
+      Test.same (List.length !P.entries, Json.get (List.hd !P.entries) "route") (n + 1, Some Json.Null);
       (* a call whose body isn't JSON: an rpc, of no function *)
       ignore (Lyn.Server.handle (H.Request.make ~body:"not json" "POST" "/_lyn/rpc"));
       Test.same (Json.get (List.hd !P.entries) "route") (Some (Json.Obj [ ("kind", Str "rpc"); ("pattern", Str "/_lyn/rpc"); ("handler", Str ""); ("params", Obj []) ]))))
 
-let () = Test.case "a database file that isn't one: no tables, no columns, no Access Control" (fun () ->
+let () = Test.case "a database file that isn't one is an error, never an empty database: the Admin Console lets nobody in" (fun () ->
   let opened = !Sql.opened and present = !Lyn.Rbac.present in
   let file = Filename.temp_file "lyn-junk" ".sqlite" in
   Out_channel.with_open_bin file (fun oc -> output_string oc (String.make 4096 'x'));
   Sql.opened := None;
-  Lyn.Rbac.present := None;
+  Lyn.Rbac.present := false;
   Hashtbl.replace Lyn.Config.file "DATABASE" file;
   Fun.protect
     ~finally:(fun () ->
@@ -111,17 +111,28 @@ let () = Test.case "a database file that isn't one: no tables, no columns, no Ac
       Hashtbl.remove Lyn.Config.file "DATABASE";
       Sys.remove file)
     (fun () ->
-      Test.same (Auth.has_table "users", Auth.columns "users", Lyn.Rbac.exists ()) (false, [], false);
-      (* Access Control tries to make its tables, can't, and shows none *)
-      Lyn.Rbac.present := None;
-      let a = Lyn.Console.rbac_state (H.Request.make "GET" "/_lyn/admin/api/rbac") in
-      Test.same (a.status, Option.bind (Result.to_option (Json.parse a.body)) (fun j -> Json.get j "roles")) (200, Some (Json.Arr []))))
+      let failure f = match f () with _ -> "no failure" | exception Failure m -> m in
+      let junk = "SQLite open error: file is not a database" in
+      Test.same (failure (fun () -> Auth.has_table "users"), failure (fun () -> Auth.columns "users"), failure Lyn.Rbac.exists) (junk, junk, junk);
+      let was = Option.value ~default:"" (Sys.getenv_opt "LYN_ENV") in
+      Unix.putenv "LYN_ENV" "development";
+      Fun.protect ~finally:(fun () -> Unix.putenv "LYN_ENV" was) (fun () ->
+          List.iter
+            (fun path ->
+              let r = H.Request.make ~headers:[ ("Host", "localhost"); ("X-Lyn-Admin", "1") ] "GET" ("/_lyn/admin" ^ path) in
+              let a = Lyn.Ctx.run (fun _ -> Lyn.Request.Slot.set r; Lyn.Console.handle r) in
+              Test.same (path, a.status, Option.map (fun j -> Json.get_string j "error") (Result.to_option (Json.parse a.body))) (path, 500, Some junk))
+            [ ""; "/login"; "/api/schema"; "/api/rbac"; "/api/rbac/inspect?userId=1" ]);
+      (* and once the file can be read, it is: nothing remembers that it couldn't *)
+      Sys.remove file;
+      Out_channel.with_open_bin file ignore;
+      Test.same (Auth.has_table "users") false))
 
 let () = Test.case "a database file that isn't there yet: nothing in it, and looking doesn't make it" (fun () ->
   let opened = !Sql.opened and present = !Lyn.Rbac.present in
   let file = Filename.concat (Filename.get_temp_dir_name ()) (Printf.sprintf "lyn-none-%d/app.sqlite" (Unix.getpid ())) in
   Sql.opened := None;
-  Lyn.Rbac.present := None;
+  Lyn.Rbac.present := false;
   Hashtbl.replace Lyn.Config.file "DATABASE" file;
   Fun.protect
     ~finally:(fun () -> Sql.opened := opened; Lyn.Rbac.present := present; Hashtbl.remove Lyn.Config.file "DATABASE")

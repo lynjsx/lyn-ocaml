@@ -60,7 +60,7 @@ let () = Test.case "behind a trusted proxy that says https, the cookie is Secure
           Test.same (login ~headers:[ ("X-Forwarded-Proto", "https") ] ()).status 200;
           Test.check "Secure" (List.exists (fun v -> Test.contains v "; Secure") (set_cookie ())))))
 
-let () = Test.case "when the console's sessions table can't be used: signed out, and a 500 that says why only in development" (fun () ->
+let () = Test.case "when the console's sessions table can't be used: a 500, which says why only in development" (fun () ->
   password (fun () ->
       fresh ();
       Test.same (login ()).status 200;
@@ -69,10 +69,9 @@ let () = Test.case "when the console's sessions table can't be used: signed out,
       ignore (C.tables ());
       broken "lyn_admin_sessions" (fun () ->
           fresh ();
-          let out = C.api_logout (H.Request.make ~headers:[ ("Cookie", c) ] "POST" "/_lyn/admin/api/logout") in
-          Test.same out.status 200;
+          Test.same (fst (api ~meth:"POST" ~headers:(("Cookie", c) :: local) "logout")) 500;
           Test.check "the cookie is cleared all the same" (List.exists (fun v -> Test.contains v "Max-Age=0") (set_cookie ()));
-          Test.same (fst (api ~headers:(("Cookie", c) :: local) "schema")) 401;
+          Test.same (fst (api ~headers:(("Cookie", c) :: local) "schema")) 500;
           let attempt () = api ~meth:"POST" ~body:{|{"email":"admin","password":"pw"}|} "login" in
           Test.same (attempt ()) (500, Json.Obj [ ("ok", Bool false); ("error", Str "Internal Server Error") ]);
           with_env "LYN_ENV" "development" (fun () ->
@@ -93,21 +92,22 @@ let () = Test.case "when the app's own sessions can't be made, the console's sti
           Lyn.Request.Slot.set r;
           Test.same (C.api_login r).status 200;
           Test.check "the console's cookie" (set_cookie () <> []);
-          Test.same (C.api_logout r).status 200)))
+          Test.same (match C.api_logout r with _ -> "" | exception Failure m -> m) "SQLite prepare error: no such column: user")))
 
-let () = Test.case "an app whose account list fails: no quick sign-in, no one to inspect, no users in Access Control" (fun () ->
+let () = Test.case "an app whose account list fails: a 500, not an app without accounts" (fun () ->
   Auth.accounts (fun () -> failwith "the directory is down");
   Fun.protect ~finally:(fun () -> Auth.lister := None; Lyn.Admin.guard := None; Lyn.Auth.Slot.set None) (fun () ->
       with_env "LYN_ENV" "development" (fun () ->
           let here = H.Request.make ~headers:[ ("Host", "localhost") ] "GET" "/" in
           Test.check "the developer, here" (C.quick_login here);
-          Test.same (C.dev_accounts here, C.dev_accounts (H.Request.make "GET" "/")) ([], []));
+          Test.same (match C.dev_accounts here with _ -> "" | exception Failure m -> m) "the directory is down";
+          let a = send "/login" in
+          Test.check "the sign-in page says what is wrong" (a.status = 500 && Test.contains a.body "the directory is down"));
       Lyn.Admin.protect (fun _ -> true);
       Lyn.Auth.Slot.set (Some (Auth.user ~id:"b1" ~name:"Boss" ~role:"admin" ~permissions:[ "*" ] ()));
-      Test.same (err (api "rbac/inspect?userId=someone")) "No user has the id someone";
-      Test.same (Json.get (snd (api "rbac")) "users") (Some (Json.Arr []))))
+      Test.same (fst (api "rbac/inspect?userId=someone"), fst (api "rbac"), err (api "rbac")) (500, 500, "Internal Server Error")))
 
-let () = Test.case "Access Control when its tables are broken: empty lists, and a failed change is a 500" (fun () ->
+let () = Test.case "Access Control when its tables are broken: 500, not \"nobody has a role\"" (fun () ->
   Lyn.Admin.protect (fun _ -> true);
   Fun.protect ~finally:(fun () -> Lyn.Admin.guard := None; Lyn.Auth.Slot.set None) (fun () ->
       Lyn.Auth.Slot.set (Some (Auth.user ~id:"b1" ~name:"Boss" ~role:"admin" ~permissions:[ "*" ] ()));
@@ -119,17 +119,13 @@ let () = Test.case "Access Control when its tables are broken: empty lists, and 
           broken "lyn_rbac_roles" (fun () ->
               broken "lyn_rbac_permissions" (fun () ->
                   broken "lyn_rbac_groups" (fun () ->
-                      let s, st = api "rbac" in
-                      Test.same (s, Json.get st "roles", Json.get st "groups") (200, Some (Json.Arr []), Some (Json.Arr []));
-                      Test.same (fst (api "schema")) 200;
-                      let s, i = api "rbac/inspect?userId=u5" in
-                      Test.same (s, Json.get i "roles", Json.get i "groups") (200, Some (Json.Arr []), Some (Json.Arr []));
+                      Test.same (fst (api "rbac"), fst (api "schema"), fst (api "rbac/inspect?userId=u5")) (500, 500, 500);
                       Test.same (api ~meth:"POST" ~body:{|{"name":"Team"}|} "rbac/roles") (500, Json.Obj [ ("ok", Bool false); ("error", Str "Internal Server Error") ]);
                       with_env "LYN_ENV" "development" (fun () ->
-                          Test.same (err (api ~meth:"POST" ~body:{|{"name":"Team"}|} "rbac/roles")) {|Failure("SQLite prepare error: no such column: slug")|}))))));
+                          Test.same (err (api ~meth:"POST" ~body:{|{"name":"Team"}|} "rbac/roles")) "SQLite prepare error: no such column: slug"))))));
   (* before there are tables, there is nothing in them *)
   let was = !Lyn.Rbac.present in
-  Lyn.Rbac.present := Some false;
+  Lyn.Rbac.present := false;
   Fun.protect ~finally:(fun () -> Lyn.Rbac.present := was) (fun () -> Test.same (Lyn.Rbac.roles (), Lyn.Rbac.groups ()) ([], [])))
 
 let () = Test.case "requests the console turns down: no body, no id, the wrong method" (fun () ->

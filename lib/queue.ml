@@ -53,14 +53,14 @@ let work_one ?(queues = []) () =
       (match
          let d = match Hashtbl.find_opt defs e.job with Some d -> d | None -> failwith "This job isn't in the app any more" in
          let args = match Json.parse args with Ok (Arr l) -> l | _ -> failwith "Its values can't be read" in
-         Ctx.run (fun _ -> Running.set e.id; d.run args)
+         if snd (Sql.without_leftovers (fun () -> Ctx.run (fun _ -> Running.set e.id; d.run args))) then failwith "It left a transaction open: what it wrote in it was rolled back"
        with
-      | () -> ignore (Sql.run "UPDATE lyn_jobs SET status = 'done', error = '', progress = 100 WHERE id = ?" [ `Int e.id ])
+      | () -> ignore (Sql.run "UPDATE lyn_jobs SET status = 'done', error = '', progress = 100, due = ? WHERE id = ?" [ `Float (Unix.gettimeofday ()); `Int e.id ])
       | exception x ->
           let m = match x with Fail.Refused m | Codec.Wrong m | Failure m -> m | x -> Printexc.to_string x in
           let most = match Hashtbl.find_opt defs e.job with Some d -> d.tries | None -> 0 in
           Log.error "job %s (%d), try %d of %d: %s" e.job e.id tries most m;
-          if tries >= most then ignore (Sql.run "UPDATE lyn_jobs SET status = 'failed', error = ? WHERE id = ?" [ `Text m; `Int e.id ])
+          if tries >= most then ignore (Sql.run "UPDATE lyn_jobs SET status = 'failed', error = ?, due = ? WHERE id = ?" [ `Text m; `Float (Unix.gettimeofday ()); `Int e.id ])
           else
             (* 10 s, 20 s, 40 s ... *)
             let wait = 10. *. (2. ** float_of_int (tries - 1)) in
@@ -74,9 +74,14 @@ let work () = let n = ref 0 in while work_one () do incr n done; !n
 
 let now () = Unix.gettimeofday ()
 
+(** Whether there was ever a job. What follows only reads, and is asked for only then: reading makes no table. *)
+let there () = Sql.has_table "lyn_jobs"
+
+(** A message as Studio may show it, whole; None for an empty one *)
+let shown r column : Json.t = match Sql.text r column with "" -> Null | e -> Str (Mask.secrets e)
+
 (** How many wait (due now), are delayed, are running and have failed, and how many wait in each queue *)
 let stats () : Json.t =
-  tables ();
   let n sql args = Sql.count sql args in
   let t = `Float (now ()) in
   Obj
@@ -94,7 +99,6 @@ let most_tries name = match Hashtbl.find_opt defs name with Some d -> d.tries | 
 
 (** The jobs that wait or run *)
 let waiting n : Json.t =
-  tables ();
   Arr
     (Sql.all "SELECT * FROM lyn_jobs WHERE status IN ('waiting', 'running') ORDER BY due, id LIMIT ?" [ `Int n ] (fun r ->
          let running = Sql.text r "status" = "running" in
@@ -102,25 +106,23 @@ let waiting n : Json.t =
            [ ("id", Json.int (Sql.int r "id")); ("queue", Str (Sql.text r "queue")); ("name", Str (Sql.text r "name")); ("payload", payload r); ("attempts", Json.int (Sql.int r "tries"));
              ("maxAttempts", Json.int (most_tries (Sql.text r "name"))); ("priority", Json.int 0); ("availableAt", secs (Sql.float r "due"));
              ("reservedAt", if running then secs (Sql.float r "due") else Null); ("reservedBy", if running then Str (Printf.sprintf "pid %d" (Unix.getpid ())) else Null);
-             ("uniqueKey", Null); ("lastError", match Sql.text r "error" with "" -> Null | e -> Str e); ("createdAt", Json.int (Sql.int r "created")) ]))
+             ("uniqueKey", Null); ("lastError", shown r "error"); ("createdAt", Json.int (Sql.int r "created")) ]))
 
 let failed n : Json.t =
-  tables ();
   Arr
-    (Sql.all "SELECT * FROM lyn_jobs WHERE status = 'failed' ORDER BY id DESC LIMIT ?" [ `Int n ] (fun r ->
+    (Sql.all "SELECT * FROM lyn_jobs WHERE status = 'failed' ORDER BY due DESC, id DESC LIMIT ?" [ `Int n ] (fun r ->
          Json.Obj
            [ ("id", Json.int (Sql.int r "id")); ("queue", Str (Sql.text r "queue")); ("name", Str (Sql.text r "name")); ("payload", Str (Sql.text r "args"));
-             ("exception_class", Str "Failure"); ("error_message", Str (Sql.text r "error")); ("attempts", Json.int (Sql.int r "tries"));
+             ("exception_class", Str "Failure"); ("error_message", Str (Mask.secrets (Sql.text r "error"))); ("attempts", Json.int (Sql.int r "tries"));
              ("trace", Null); ("failed_at", secs (Sql.float r "due")) ]))
 
 let progresses n : Json.t =
-  tables ();
   Arr
     (Sql.all "SELECT * FROM lyn_jobs WHERE progress > 0 OR note <> '' ORDER BY id DESC LIMIT ?" [ `Int n ] (fun r ->
          let status = match Sql.text r "status" with "waiting" -> "pending" | "running" -> "running" | "done" -> "completed" | s -> s in
          Json.Obj
            [ ("jobId", Json.int (Sql.int r "id")); ("queue", Str (Sql.text r "queue")); ("name", Str (Sql.text r "name")); ("status", Str status); ("progress", Json.int (Sql.int r "progress"));
-             ("message", Str (Sql.text r "note")); ("error", match Sql.text r "error" with "" -> Null | e -> Str e); ("result", Null); ("updatedAt", secs (Sql.float r "due")) ]))
+             ("message", Str (Mask.secrets (Sql.text r "note"))); ("error", shown r "error"); ("result", Null); ("updatedAt", secs (Sql.float r "due")) ]))
 
 (** Runs up to most jobs that are due now, from those queues: how many ran *)
 let work_some ?(queues = []) most = let n = ref 0 in while !n < most && work_one ~queues () do incr n done; !n

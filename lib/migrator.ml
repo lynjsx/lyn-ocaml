@@ -37,11 +37,12 @@ let halves text =
   in
   go [] lines
 
+(** Those in the journal. Reading makes no table: without one, none ran. *)
 let ran () =
-  ensure ();
+  if not (Sql.has_table table) then [] else
   Sql.all (Printf.sprintf "SELECT migration, batch, ran_at FROM %s ORDER BY id" table) [] (fun r -> (Sql.text r "migration", Sql.int r "batch", Sql.text r "ran_at"))
 
-let last_batch () = ensure (); Sql.count (Printf.sprintf "SELECT coalesce(max(batch), 0) FROM %s" table) []
+let last_batch () = if not (Sql.has_table table) then 0 else Sql.count (Printf.sprintf "SELECT coalesce(max(batch), 0) FROM %s" table) []
 
 let status () : Json.t =
   let done_ = ran () in
@@ -64,6 +65,7 @@ let migrate () = locked @@ fun () ->
   let pending = List.filter (fun n -> not (List.mem n done_)) (files ()) in
   if pending = [] then []
   else (
+    ensure ();
     let batch = last_batch () + 1 in
     List.iter
       (fun n ->

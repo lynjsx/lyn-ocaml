@@ -30,7 +30,7 @@ let () = Test.case "roles: names, slugs that are taken, permissions" (fun () ->
   let id = Json.get_int a "id" in
   Test.same (slug (R.save_role ~id ~name:"Sales Team" ~description:"" [ "c.x" ])) "sales-team";
   Test.same (slug (R.save_role ~id ~name:"Sales Team" ~slug:"item" ~description:"" [ "c.x" ])) "item-3";
-  Test.check "a role that isn't there" (Test.contains (refused (fun () -> R.save_role ~id:99999 ~name:"N" ~description:"" [])) "no such role");
+  Test.check "a role that isn't there" (Test.contains (refused (fun () -> R.save_role ~id:99999 ~name:"N" ~description:"" [])) "Role #99999 not found.");
   Test.same (R.role 99999) None;
   Test.same (List.length (R.roles ())) 5;
   List.iter (fun j -> ignore (R.delete_role (Json.get_int j "id"))) [ b; c; d; e ];
@@ -42,13 +42,16 @@ let () = Test.case "groups, members, and what a user has" (fun () ->
   let rid = Json.get_int role "id" in
   let viewer = R.save_role ~name:"viewer" ~description:"" [ "reports.*" ] in
   Test.check "a name" (Test.contains (refused (fun () -> R.save_group ~name:"" ~description:"" [] [])) "needs a name");
-  let g = R.save_group ~name:"Night shift" ~description:"" [ rid; 99999 ] [ "u1"; ""; "u2"; "u1" ] in
+  (* a role that isn't there: nothing is kept of the whole change *)
+  Test.same_text (refused (fun () -> R.save_group ~name:"Night shift" ~description:"" [ rid; 99999 ] [ "u1" ])) "Role #99999 not found.";
+  Test.same (R.groups ()) [];
+  let g = R.save_group ~name:"Night shift" ~description:"" [ rid ] [ "u1"; ""; "u2"; "u1" ] in
   Test.same (Json.get_array g "roleIds", Json.get_array g "memberIds", Json.get_int g "memberCount") ([ Json.Int (Int64.of_int rid) ], [ Json.Str "u1"; Str "u2" ], 2);
   Test.same (List.map (fun j -> Json.get_string j "slug") (Json.get_array g "roles")) [ slug role ];
   let g2 = R.save_group ~name:"Night Shift" ~description:"" [] [] in
   Test.same (slug g2) "night-shift-2";
   let gid = Json.get_int g "id" in
-  Test.check "a group that isn't there" (Test.contains (refused (fun () -> R.save_group ~id:99999 ~name:"N" ~description:"" [] [])) "no such user group");
+  Test.check "a group that isn't there" (Test.contains (refused (fun () -> R.save_group ~id:99999 ~name:"N" ~description:"" [] [])) "User group #99999 not found.");
   (* what u1 has: the role their `role` names, and their groups' roles; once a request *)
   Test.inside (fun () ->
       Test.same (R.permissions ~id:"u1" ~role:"VIEWER") [ "c.x"; "reports.*" ];
@@ -56,6 +59,14 @@ let () = Test.case "groups, members, and what a user has" (fun () ->
       Test.same (R.permissions ~id:"u3" ~role:"") []);
   Test.same (List.map snd (R.roles_of ~id:"u2" ~role:"viewer")) [ "user role"; "group: Night shift" ];
   Test.same (List.map slug (R.groups_of "u1")) [ "night-shift" ];
+  Test.same_text (refused (fun () -> R.save_group ~id:gid ~name:"Other" ~description:"x" [ 99999 ] [ "u9" ])) "Role #99999 not found.";
+  Test.same (R.group gid) (Some g);
+  (* rows of a role and a group that are gone (by hand, or of an earlier version): not listed, and they give nothing *)
+  Sql.batch (Printf.sprintf "INSERT INTO lyn_rbac_group_roles VALUES (%d, 777), (778, %d); INSERT INTO lyn_rbac_role_permissions VALUES (777, 'ghost.see'); INSERT INTO lyn_rbac_group_members VALUES (778, 'u9')" gid rid);
+  Test.same (Option.get (R.group gid)) g;
+  Test.same (Json.get_array (Option.get (R.role rid)) "groupIds", Json.get_int (Option.get (R.role rid)) "groupCount") ([ Json.int gid ], 1);
+  Test.same (R.roles_of ~id:"u9" ~role:"", R.permissions ~id:"u1" ~role:"", R.groups_of "u9") ([], [ "c.x" ], []);
+  Sql.batch "DELETE FROM lyn_rbac_group_roles WHERE role_id = 777 OR group_id = 778; DELETE FROM lyn_rbac_role_permissions WHERE role_id = 777; DELETE FROM lyn_rbac_group_members WHERE group_id = 778";
   (* the group renamed, its members and roles replaced *)
   let g = R.save_group ~id:gid ~name:"Day shift" ~description:"" [ Json.get_int viewer "id" ] [ "u3" ] in
   Test.same (slug g, Json.get_array g "memberIds", Json.get_array g "effectivePermissions") ("day-shift", [ Json.Str "u3" ], [ Json.Str "reports.*" ]);

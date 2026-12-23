@@ -23,14 +23,17 @@ let tables () =
        CREATE TABLE IF NOT EXISTS lyn_tokens (hash TEXT PRIMARY KEY, user TEXT NOT NULL, name TEXT NOT NULL, created INTEGER NOT NULL, expires INTEGER NOT NULL)";
     ready := true)
 
+(** Whether they are there: reading makes none (localhost's cookies are those of every port, so another app's session comes
+    here too) *)
+let exist () = !ready || Sql.has_table "lyn_sessions" && Sql.has_table "lyn_tokens" && (ready := true; true)
+
 let now () = int_of_float (Unix.time ())
 let find id = match !finder with Some f -> f id | None -> None
 
 (** The session a request brings: its hash and the user's id *)
 let session (r : Http.Request.t) =
   match Http.Request.cookie r cookie with
-  | Some t when String.length t >= 20 && String.length t <= 200 ->
-      tables ();
+  | Some t when String.length t >= 20 && String.length t <= 200 && exist () ->
       let h = Crypto.sha256_hex t in
       let n = now () in
       (match Sql.one "SELECT user, seen FROM lyn_sessions WHERE hash = ? AND seen > ? AND created > ?" [ `Text h; `Int (n - idle); `Int (n - longest) ] (fun r -> (Sql.text r "user", Sql.int r "seen")) with
@@ -57,8 +60,8 @@ let current () =
         | None -> None
         | Some r -> (
             match bearer r with
+            | Some _ when not (exist ()) -> None
             | Some t ->
-                tables ();
                 Option.bind (Sql.one "SELECT user FROM lyn_tokens WHERE hash = ? AND expires > ?" [ `Text (Crypto.sha256_hex t); `Int (now ()) ] (fun r -> Sql.text r "user")) find
             | None -> Option.bind (session r) (fun (_, id) -> find id))
       in
@@ -71,7 +74,7 @@ let covers grant p =
 
 (** Every permission a user has: their own, their role's in lyn.json, and those the Admin Console's Access Control
     gives their role and groups *)
-let permissions_of u = u.permissions @ Option.value ~default:[] (List.assoc_opt u.role !roles) @ (try Rbac.permissions ~id:u.id ~role:u.role with _ -> [])
+let permissions_of u = u.permissions @ Option.value ~default:[] (List.assoc_opt u.role !roles) @ Rbac.permissions ~id:u.id ~role:u.role
 
 let may u p = p <> "" && List.exists (fun g -> covers g p) (permissions_of u)
 let allowed p = match current () with Some u -> may u p | None -> false
@@ -146,9 +149,9 @@ let accounts f = lister := Some f
 
 let user_json (u : user) : Json.t = Obj [ ("id", Str u.id); ("name", Str u.name); ("email", Str u.email); ("role", Str u.role) ]
 
-let has_table name = Sql.there () && try Sql.count "SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = ?" [ `Text name ] > 0 with _ -> false
-
-let columns table = if not (Sql.there ()) then [] else try Sql.all (Printf.sprintf "SELECT name FROM pragma_table_info('%s')" table) [] (fun r -> String.lowercase_ascii (Sql.text r "name")) with _ -> []
+(* a database that can't be read is an error, never "there is no such table": that would open the Admin Console *)
+let has_table = Sql.has_table
+let columns = Sql.column_names
 
 (** The rows of the users table, as accounts: id, name, email, role (never a password) *)
 let table_accounts n =
@@ -161,7 +164,7 @@ let table_accounts n =
     | Some _ ->
         let col l = match pick l with Some c -> Printf.sprintf "CAST(\"%s\" AS TEXT)" c | None -> "''" in
         Sql.all
-          (Printf.sprintf "SELECT CAST(id AS TEXT) AS id, %s AS name, %s AS email, %s AS role FROM users ORDER BY id LIMIT ?" (col [ "name"; "full_name"; "username"; "email" ]) (col [ "email" ]) (col [ "role" ]))
+          (Printf.sprintf "SELECT CAST(id AS TEXT) AS id, %s AS name, %s AS email, %s AS role FROM users WHERE id IS NOT NULL ORDER BY id LIMIT ?" (col [ "name"; "full_name"; "username"; "email" ]) (col [ "email" ]) (col [ "role" ]))
           [ `Int n ]
           (fun r -> let t k = match Sql.cell r k with Sqlite.Null -> "" | _ -> Sql.text r k in { id = t "id"; name = t "name"; email = t "email"; role = t "role"; permissions = [] })
 
@@ -181,7 +184,8 @@ let session_hash () =
 let impersonator () =
   match session_hash () with
   | None -> None
-  | Some h -> imp_tables (); Sql.one "SELECT by FROM lyn_impersonations WHERE hash = ?" [ `Text h ] (fun r -> Sql.text r "by")
+  | Some _ when not (!imp_ready || Sql.has_table "lyn_impersonations") -> None
+  | Some h -> Sql.one "SELECT by FROM lyn_impersonations WHERE hash = ?" [ `Text h ] (fun r -> Sql.text r "by")
 
 (** Signs in as the user with this id; the one signed in now is remembered, to go back to *)
 let impersonate id =

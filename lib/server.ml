@@ -58,7 +58,7 @@ let handle (r : Http.Request.t) : Http.Response.t =
           | None -> Null
       in
       let user () : Json.t = match Auth.current () with Some u -> Auth.user_json u | None -> Null in
-      let a = Profiler.around r ~user ~route (fun () -> Middleware.wrap (fun r -> Page.guarded r (r.meth ^ " " ^ r.path) (fun () -> dispatch r)) r) in
+      let a = Profiler.around r ~user ~impersonating:(fun () -> Auth.impersonator () <> None) ~route (fun () -> Middleware.wrap (fun r -> Page.guarded r (r.meth ^ " " ^ r.path) (fun () -> dispatch r)) r) in
       let a = List.fold_left (fun a (k, v) -> Http.Response.add_header k v a) a (List.rev c.headers) in
       let default k v a = if Http.Response.header a k = None then Http.Response.with_header k v a else a in
       let a = a |> default "X-Content-Type-Options" "nosniff" |> default "Referrer-Policy" "strict-origin-when-cross-origin" |> default "X-Frame-Options" "SAMEORIGIN" in
@@ -69,8 +69,21 @@ let handle (r : Http.Request.t) : Http.Response.t =
 let limits () : Http.limits =
   { head = 16 * 1024; body = Config.int ~default:(10 * 1024 * 1024) "MAX_BODY"; seconds = float_of_int (Config.int ~default:20 "REQUEST_SECONDS"); connections = Config.int ~default:256 "MAX_CONNECTIONS" }
 
+(** Whether somebody answers there. The system may allow a second server on a port when one of the two is on every
+    address (0.0.0.0) and the other on one of them: visitors would get either. *)
+let taken addr port =
+  let addr = if addr = Unix.inet_addr_any then Unix.inet_addr_loopback else if addr = Unix.inet6_addr_any then Unix.inet6_addr_loopback else addr in
+  let s = Unix.socket ~cloexec:true (Unix.domain_of_sockaddr (ADDR_INET (addr, port))) SOCK_STREAM 0 in
+  Fun.protect ~finally:(fun () -> Unix.close s) (fun () ->
+      Unix.set_nonblock s;
+      match Unix.connect s (ADDR_INET (addr, port)) with
+      | () -> true
+      | exception Unix.Unix_error ((EINPROGRESS | EWOULDBLOCK), _, _) -> ( match Unix.select [] [ s ] [] 0.3 with _, [ _ ], _ -> Unix.getsockopt_error s = None | _ -> false)
+      | exception Unix.Unix_error _ -> false)
+
 let listen host port =
   let addr = try Unix.inet_addr_of_string host with Failure _ -> failwith (Printf.sprintf "%S isn't an address to listen on: 127.0.0.1, or 0.0.0.0 for every one" host) in
+  if port <> 0 && taken addr port then failwith (Printf.sprintf "Port %d is in use: choose another one with --port" port);
   let s = Unix.socket ~cloexec:true (Unix.domain_of_sockaddr (ADDR_INET (addr, port))) SOCK_STREAM 0 in
   Unix.setsockopt s SO_REUSEADDR true;
   (try Unix.bind s (ADDR_INET (addr, port)) with Unix.Unix_error (EADDRINUSE, _, _) -> failwith (Printf.sprintf "Port %d is in use: choose another one with --port" port)
@@ -89,6 +102,9 @@ let start () =
   Sys.set_signal Sys.sigterm (Signal_handle stop);
   Sys.set_signal Sys.sigint (Signal_handle stop);
   if Page.development () then Profiler.start ();
+  Activity.start ();
+  (* `lyno serve` started it: Studio is in use here, and its Sent Mail keeps nothing older than a day *)
+  if Sys.getenv_opt "LYN_SOCKET" = Some "1" then (Activity.renew (); ignore (Activity.mails ()));
   Profiler.rpc_names := (fun n -> match Hashtbl.find_opt Rpc.all n with Some f -> f.names | None -> []);
   Queue.start ();
   Schedule.start ()
@@ -101,6 +117,14 @@ let main () =
     | [] -> ()
     | a :: _ -> failwith (Printf.sprintf "%s isn't understood. There are --port 8000 and --host 127.0.0.1" a)
   in
+  match !Task_process.task with
+  | Some (id, _) ->
+      ignore (Config.env ());
+      if Config.production () then ignore (Config.key ());
+      Printexc.record_backtrace true;
+      Activity.start ();
+      Schedule.main id
+  | None ->
   match Sys.getenv_opt "LYN_RENDER" with
   | Some path when path <> "" ->
       (* renders one page and prints it: Studio's component demos are made this way *)

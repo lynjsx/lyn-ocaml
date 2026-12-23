@@ -21,7 +21,9 @@ let enable ?guard:g ?(allowed_hosts = []) ?(production = false) () =
 (* ---- answers ---- *)
 
 let json ?(status = 200) (j : Json.t) = Http.Response.json ~status j |> Http.Response.with_header "Cache-Control" "no-store"
-let error status m = json ~status (Obj [ ("error", Str m) ])
+
+(** Every message goes through the one masking function: also a refusal can repeat an address with its password *)
+let error status m = json ~status (Obj [ ("error", Str (Mask.message m)) ])
 
 exception Answer of Http.Response.t
 
@@ -191,9 +193,7 @@ let attributes guards =
 
 let protected guards = List.exists (function Guard.Auth | Permission _ | Role _ -> true | _ -> false) guards
 
-let secret_key k =
-  let k = String.uppercase_ascii k in
-  List.exists (fun p -> Http.find k p 0 <> None) [ "SECRET"; "KEY"; "PASSWORD"; "PASS"; "TOKEN"; "AUTH"; "PRIVATE"; "CREDENTIAL"; "DSN"; "WEBHOOK" ]
+let secret_key = Mask.secret_key
 
 (** The ends of a value, by character, and its middle hidden; a short value hidden whole *)
 let mask_middle v =
@@ -220,6 +220,14 @@ let env_json () : Json.t =
 let connected () = !Sql.opened <> None || (match Sql.path () with ":memory:" -> false | p -> Sys.file_exists p)
 
 let tables () = if connected () then Sql.tables () else []
+
+let not_connected () = stop 400 "Database is not connected"
+let need_database () = if not (connected ()) then not_connected ()
+
+(** The connection that is asked for: there is one, "default" *)
+let connection = function
+  | "" | "default" -> ()
+  | name -> stop 404 (Printf.sprintf "No connection is called \"%s\"" (Mask.cut 100 (Json.sanitize_utf8 name)))
 
 let quote_ident s = "\"" ^ String.concat "\"\"" (String.split_on_char '"' s) ^ "\""
 
@@ -286,15 +294,19 @@ let overview () =
   let entries = Profiler.all () in
   let errors = List.length (List.filter (fun e -> Json.get_int e "status" >= 500 || (match Json.get e "error" with Some (Str _) -> true | _ -> false)) entries) in
   let pages = List.filter is_page !Page.routes in
-  let db = connected () in
+  (* the first thing the page asks for, and without it it shows nothing: a database that can't be reached is no error here *)
+  let there = connected () in
+  let count () = try Some (List.length (Sql.tables ())) with _ -> None in
+  (* (asked again when it is open all the same: what failed was a migration that runs as it opens) *)
+  let tables = if not there then None else match count () with None when !Sql.opened <> None -> count () | n -> n in
   json
     (Obj
        [ ("root", Str (Sys.getcwd ())); ("navigation", Str (if App.it.spa then "spa" else "mpa")); ("filesCount", Json.int (List.length (list d "files")));
          ("componentsCount", Json.int (List.length comps)); ("interactiveComponentsCount", Json.int interactive); ("staticComponentsCount", Json.int (List.length comps - interactive));
          ("pagesCount", Json.int (List.length pages)); ("endpointsCount", Json.int (List.length !Page.routes - List.length pages)); ("serverFunctionsCount", Json.int (Hashtbl.length Rpc.all));
-         ("dbConnected", Bool db); ("dbDriver", if db then Str "sqlite" else Null); ("tablesCount", Json.int (List.length (tables ()))); ("recentRequests", Json.int (List.length entries));
+         ("dbConnected", Bool (tables <> None)); ("dbDriver", if there then Str "sqlite" else Null); ("tablesCount", Json.int (Option.value ~default:0 tables)); ("recentRequests", Json.int (List.length entries));
          ("recentErrors", Json.int errors); ("lastCompile", field d "lastCompile"); ("refreshMs", Float (round2 refresh)); ("env", env_json ()); ("framework", Port_info.framework ());
-         ("features", strs Port_info.studio_features); ("text", Port_info.studio_text ()) ])
+         ("features", strs (Port_info.studio_features ())); ("text", Port_info.studio_text ()) ])
 
 let routes () =
   let d = data () in
@@ -377,7 +389,8 @@ let env_reveal r =
   | None -> error 404 "Unknown .env variable"
   | Some v -> json (Obj [ ("key", Str k); ("value", Str v) ])
 
-let db_tables () =
+let db_tables (r : Http.Request.t) =
+  connection (query r "connection");
   if not (connected ()) then json (Obj [ ("connected", Bool false); ("tables", Arr []) ])
   else
     json
@@ -389,12 +402,12 @@ let db_tables () =
                   (fun t ->
                     match (Sql.count ("SELECT count(*) FROM " ^ quote_ident t) [], columns t) with
                     | n, cols -> Json.Obj [ ("name", Str t); ("rows", Json.int n); ("columns", Arr cols) ]
-                    | exception Failure m -> Json.Obj [ ("name", Str t); ("rows", Null); ("columns", Arr []); ("error", Str m) ])
+                    | exception Failure m -> Json.Obj [ ("name", Str t); ("rows", Null); ("columns", Arr []); ("error", Str (Mask.message m)) ])
                   (tables ()))) ])
 
 let db_rows (r : Http.Request.t) =
-  if not (connected ()) then error 400 "Database is not connected"
-  else
+  connection (query r "connection");
+  need_database ();
     let t = query r "table" in
     if t = "" || not (List.mem t (tables ())) then error 404 "Unknown table"
     else
@@ -408,29 +421,57 @@ let db_rows (r : Http.Request.t) =
            [ ("items", Arr items); ("total", Json.int total); ("page", Json.int page); ("perPage", Json.int per); ("lastPage", Json.int last); ("hasMore", Bool (page < last));
              ("columns", Arr (columns t)) ])
 
+(** Where a statement's next word starts, after blanks and comments, and the word in capitals *)
+let rec word_at s i =
+  let n = String.length s in
+  if i >= n then (n, "")
+  else
+    match s.[i] with
+    | ' ' | '\t' .. '\r' | ';' -> word_at s (i + 1)
+    | '-' when i + 1 < n && s.[i + 1] = '-' -> word_at s (match String.index_from_opt s i '\n' with Some e -> e + 1 | None -> n)
+    | '/' when i + 1 < n && s.[i + 1] = '*' -> word_at s (match Http.find s "*/" (i + 2) with Some e -> e + 2 | None -> n)
+    | _ -> let rec stop j = if j < n && (match s.[j] with 'a' .. 'z' | 'A' .. 'Z' -> true | _ -> false) then stop (j + 1) else j in let e = stop i in (i, String.uppercase_ascii (String.sub s i (max 1 (e - i))))
+
+(** Why a statement doesn't count as one that only reads, by its first words. Before SQLite sees it: that carries out some
+    as it reads them (PRAGMA foreign_keys = 0), and calls others read-only (BEGIN, ATTACH). *)
+let rec not_a_read ?(explained = false) s i =
+  match word_at s i with
+  | _, "" -> Some "it has no statement"
+  | _, ("SELECT" | "WITH" | "VALUES") -> None
+  | i, "EXPLAIN" when not explained -> (
+      match word_at s (i + 7) with
+      | j, "QUERY" -> let k, w = word_at s (j + 5) in not_a_read ~explained:true s (if w = "PLAN" then k + 4 else k)
+      | j, _ -> not_a_read ~explained:true s j)
+  | _, ("INSERT" | "UPDATE" | "DELETE" | "REPLACE" | "CREATE" | "DROP" | "ALTER") -> Some "it changes the database"
+  | _ -> Some "it isn't a SELECT"
+
 (** SQL Runner: one statement that only reads runs at once; anything else only with "Allow write queries" *)
 let db_query r =
-  if not (connected ()) then error 400 "Database is not connected"
+  let b = body_json r in
+  let sql = arg_string b "sql" and allow = arg_bool b "allowWrite" in
+  connection (arg_string b "connection");
+  need_database ();
+  if sql = "" then error 400 "SQL query is required"
   else
-    let b = body_json r in
-    let sql = arg_string b "sql" and allow = arg_bool b "allowWrite" in
-    if sql = "" then error 400 "SQL query is required"
-    else
-      let db = Sql.db () in
-      let count, readonly = try Sqlite.inspect db sql with Failure m -> raise (Answer (error 400 m)) in
-      let problem = if count = 0 then Some "it has no statement" else if count > 1 then Some "it is more than one statement" else if not readonly then Some "it changes the database" else None in
-      let ms t0 = Json.Float (round2 ((Unix.gettimeofday () -. t0) *. 1000.)) in
-      match problem with
-      | Some p when not allow -> error 403 (Printf.sprintf "Not run, because %s. To run it anyway, enable \"Allow write queries\"" p)
-      | Some _ ->
-          let t0 = Unix.gettimeofday () in
-          let before = Sqlite.total_changes db in
-          (try Sql.batch sql with Failure m -> raise (Answer (error 400 m)));
-          json (Obj [ ("type", Str "statement"); ("affected", Json.int (Sqlite.total_changes db - before)); ("durationMs", ms t0) ])
-      | None ->
-          let t0 = Unix.gettimeofday () in
-          let rows = try Sql.all sql [] row_json with Failure m -> raise (Answer (error 400 m)) in
-          json (Obj [ ("type", Str "select"); ("rows", Arr (List.filteri (fun i _ -> i < 200) rows)); ("count", Json.int (List.length rows)); ("durationMs", ms t0) ])
+    let db = Sql.db () in
+    let problem =
+      match not_a_read sql 0 with
+      | Some p -> Some p
+      | None -> let count, readonly = Sqlite.inspect db sql in if count > 1 then Some "it is more than one statement" else if not readonly then Some "it changes the database" else None
+    in
+    let ms t0 = Json.Float (round2 ((Unix.gettimeofday () -. t0) *. 1000.)) in
+    match problem with
+    | Some p when not allow -> error 403 (Printf.sprintf "Not run, because %s. To run it anyway, enable \"Allow write queries\"" p)
+    | Some _ ->
+        let t0 = Unix.gettimeofday () in
+        let changed = ref 0 in
+        let run () = Sqlite.with_lock db (fun () -> let before = Sqlite.total_changes db in Sql.batch sql; changed := Sqlite.total_changes db - before) in
+        if snd (Sql.without_leftovers run) then error 422 "Nothing was kept: this began a transaction and didn't end it, so it was rolled back. End it with COMMIT"
+        else json (Obj [ ("type", Str "statement"); ("affected", Json.int !changed); ("durationMs", ms t0) ])
+    | None ->
+        let t0 = Unix.gettimeofday () in
+        let rows = Sql.all sql [] row_json in
+        json (Obj [ ("type", Str "select"); ("rows", Arr (List.filteri (fun i _ -> i < 200) rows)); ("count", Json.int (List.length rows)); ("durationMs", ms t0) ])
 
 (** The migrations of database/migrations, after those of Sql.migrate in the app's code *)
 let migration_list () : Json.t =
@@ -443,35 +484,35 @@ let migration_list () : Json.t =
   in
   Arr (coded @ files)
 
-let migrations () =
+let migrations (r : Http.Request.t) =
+  connection (query r "connection");
   if not (connected ()) then json (Obj [ ("connected", Bool false); ("migrations", Arr []) ])
-  else json (Obj [ ("connected", Bool true); ("directory", Str !Migrator.dir); ("migrations", migration_list ()) ])
+  else json (Obj [ ("connected", Bool true); ("directory", Str !Migrator.dir); ("runnable", Bool true); ("migrations", migration_list ()) ])
 
-let migrations_run () =
-  if not (connected ()) then error 400 "Database is not connected"
-  else let applied = Migrator.migrate () in json (Obj [ ("ok", Bool true); ("applied", strs applied); ("migrations", migration_list ()) ])
-
-let migrations_rollback () =
-  if not (connected ()) then error 400 "Database is not connected"
-  else let back = Migrator.rollback () in json (Obj [ ("ok", Bool true); ("rolledBack", strs back); ("migrations", migration_list ()) ])
+(** One of the two that change the tables; those that ran before one failed stay, and are in the list *)
+let migrate r key f =
+  connection (arg_string (body_json r) "connection");
+  need_database ();
+  let names = f () in
+  json (Obj [ ("ok", Bool true); (key, strs names); ("migrations", migration_list ()) ])
 
 let queue () =
   let empty = Json.Obj [ ("pending", Json.int 0); ("delayed", Json.int 0); ("reserved", Json.int 0); ("failed", Json.int 0); ("queues", Obj []) ] in
-  if not (connected ()) then json (Obj [ ("connected", Bool false); ("initialized", Bool false); ("stats", Null); ("jobs", Arr []); ("failed", Arr []); ("progress", Arr []) ])
-  else if not (List.mem "lyn_jobs" (Sql.tables ())) then json (Obj [ ("connected", Bool true); ("initialized", Bool false); ("stats", empty); ("jobs", Arr []); ("failed", Arr []); ("progress", Arr []) ])
-  else json (Obj [ ("connected", Bool true); ("initialized", Bool true); ("stats", Queue.stats ()); ("jobs", Queue.waiting 50); ("failed", Queue.failed 50); ("progress", Queue.progresses 25) ])
+  let answer connected initialized stats jobs failed progress = json (Obj [ ("connected", Bool connected); ("initialized", Bool initialized); ("stats", stats); ("jobs", jobs); ("failed", failed); ("progress", progress) ]) in
+  if not (connected ()) then answer false false Null (Arr []) (Arr []) (Arr [])
+  else if not (Queue.there ()) then answer true false empty (Arr []) (Arr []) (Arr [])
+  else answer true true (Queue.stats ()) (Queue.waiting 50) (Queue.failed 50) (Queue.progresses 25)
 
 let queue_work r =
-  if not (connected ()) then error 400 "Database is not connected"
-  else
-    let b = body_json r in
-    let queues = List.filter (( <> ) "") (List.map String.trim (String.split_on_char ',' (arg_string b "queue"))) in
-    let most = max 1 (min 100 (Option.value ~default:25 (arg_int b "maxJobs"))) in
-    let n = Queue.work_some ~queues most in
-    json (Obj [ ("ok", Bool true); ("processed", Json.int n); ("stats", Queue.stats ()) ])
+  let b = body_json r in
+  need_database ();
+  let queues = List.filter (( <> ) "") (List.map String.trim (String.split_on_char ',' (arg_string b "queue"))) in
+  let most = max 1 (min 100 (Option.value ~default:25 (arg_int b "maxJobs"))) in
+  let n = Queue.work_some ~queues most in
+  json (Obj [ ("ok", Bool true); ("processed", Json.int n); ("stats", Queue.stats ()) ])
 
-(** A job's id as it was sent, a number or a text, and as the text it is compared by *)
-let job_id b =
+(** An id as it was sent, a number or a text, and as the text it is compared by *)
+let sent_id b =
   match Json.get b "id" with
   | None | Some Null -> None
   | Some (Int i as j) -> Some (j, Int64.to_string i)
@@ -479,33 +520,76 @@ let job_id b =
   | Some (Str _) -> None
   | Some _ -> stop 422 "id: has to be a number or a text"
 
-let queue_retry r =
-  if not (connected ()) then error 400 "Database is not connected"
+(** Failed jobs, all of them or one *)
+let queue_failed r key ~all ~one =
+  let b = body_json r in
+  need_database ();
+  let done_ n more = json (Obj ([ ("ok", Json.Bool true); (key, Json.int n) ] @ more @ [ ("stats", Queue.stats ()) ])) in
+  if arg_bool b "all" then done_ (all ()) []
   else
-    let b = body_json r in
-    if arg_bool b "all" then json (Obj [ ("ok", Bool true); ("retried", Json.int (Queue.retry_all ())); ("stats", Queue.stats ()) ])
-    else
-      match job_id b with
-      | None -> error 400 "Specify a failed job id or all=true"
-      | Some (sent, id) ->
-          if not (Queue.retry_id id) then error 404 (Printf.sprintf "No failed job has the id %s" id)
-          else json (Obj [ ("ok", Bool true); ("retried", Json.int 1); ("jobId", sent); ("stats", Queue.stats ()) ])
+    match sent_id b with
+    | None -> error 400 "Specify a failed job id or all=true"
+    | Some (sent, id) -> if one id then done_ 1 (if key = "retried" then [ ("jobId", sent) ] else []) else error 404 (Printf.sprintf "No failed job has the id %s" id)
 
-let queue_forget r =
-  if not (connected ()) then error 400 "Database is not connected"
-  else
-    let b = body_json r in
-    if arg_bool b "all" then json (Obj [ ("ok", Bool true); ("removed", Json.int (Queue.forget_failed ())); ("stats", Queue.stats ()) ])
-    else
-      match job_id b with
-      | None -> error 400 "Specify a failed job id or all=true"
-      | Some (_, id) ->
-          if not (Queue.forget_id id) then error 404 (Printf.sprintf "No failed job has the id %s" id)
-          else json (Obj [ ("ok", Bool true); ("removed", Json.int 1); ("stats", Queue.stats ()) ])
+let queue_retry r = queue_failed r "retried" ~all:Queue.retry_all ~one:Queue.retry_id
+let queue_forget r = queue_failed r "removed" ~all:Queue.forget_failed ~one:Queue.forget_id
+
+(* ---- activity: what the app does when nobody looks at it ---- *)
+
+let rec first n = function x :: l when n > 0 -> x :: first (n - 1) l | _ -> []
+
+(** The channels something was sent on, and the last events: that is all the server keeps of them *)
+let live () =
+  let kept = Live.kept () in
+  let seen = Hashtbl.create 16 in
+  let names = List.filter_map (fun (e : Live.event) -> if Hashtbl.mem seen e.channel then None else (Hashtbl.replace seen e.channel (); Some e.channel)) kept in
+  json
+    (Obj
+       [ ("transport", Str "memory"); ("scope", Str "process"); ("history", Str "all"); ("payloads", Bool false); ("error", Null);
+         ("channels", Arr (List.map (fun c -> Json.Obj [ ("name", Str c); ("pattern", Bool false); ("subscribers", Null) ]) (first 200 names)));
+         ("events", Arr (List.map (fun (e : Live.event) -> Json.Obj [ ("id", Json.int e.id); ("channel", Str e.channel); ("event", Null); ("payload", Null); ("createdAt", Json.int (int_of_float e.at)) ]) (first 50 kept))) ])
+
+let live_send r =
+  let b = body_json r in
+  let channel = arg_string b "channel" and payload = arg_string b "payload" in
+  if channel = "" then error 400 "A channel is required"
+  else if payload <> "" then error 422 "Channels carry no payload here"
+  else (Live.send channel; json (Obj [ ("ok", Bool true); ("registered", Bool true) ]))
+
+let schedules () = json (Obj [ ("scope", Str "process"); ("tasks", Schedule.json ()) ])
+
+let schedules_run r =
+  match sent_id (body_json r) with
+  | None -> error 400 "An id is required"
+  | Some (_, id) -> (
+      match List.find_opt (fun (t : Schedule.task) -> t.id = id) !Schedule.tasks with
+      | None -> error 404 "No task has this id"
+      | Some t ->
+          let x = Schedule.run_now t in
+          json
+            (Obj
+               [ ("ok", Bool (x.status = "ran" || x.status = "running")); ("status", Str x.status); ("durationMs", match x.ms with Some ms -> Float (round2 ms) | None -> Null);
+                 ("error", match x.error with Some m -> Str m | None -> Null) ]))
+
+(** A mail for the list: without its texts *)
+let mail () =
+  let line (id, m) = Json.Obj (("id", Json.Str id) :: List.map (fun k -> (k, field m k)) [ "sentAt"; "to"; "recipients"; "subject"; "transport"; "status"; "error" ]) in
+  json (Obj [ ("scope", Str "shared"); ("messages", Arr (List.map line (Activity.mails ()))) ])
+
+let mail_message (r : Http.Request.t) =
+  match query r "id" with
+  | "" -> error 400 "An id is required"
+  | id -> (
+      (* compared with those there are, never made into a file's name *)
+      match List.assoc_opt id (Activity.mails ()) with
+      | Some (Obj l) -> json (Obj (("id", Str id) :: l))
+      | _ -> error 404 "This mail is no longer kept")
+
+let mail_clear () = Activity.clear_mails (); json (Obj [ ("ok", Bool true) ])
 
 (** The keys of the caches, never the values: those may be what one visitor saw *)
 let cache () =
-  let entries, err = match Cache.entries () with l -> (l, Json.Null) | exception e -> ([], Json.Str (Printexc.to_string e)) in
+  let entries, err = match Cache.entries () with l -> (l, Json.Null) | exception e -> ([], Json.Str (Mask.error e)) in
   json
     (Obj
        [ ("store", Str "memory"); ("listed", Bool true);
@@ -514,9 +598,25 @@ let cache () =
 
 let cache_forget r = match arg_string (body_json r) "key" with "" -> error 422 "Missing key" | k -> json (Obj [ ("ok", Bool (Cache.forget_entry k)) ])
 
+(** The problems, and how many each file has: every file that was read, and any other that a problem names *)
 let diagnostics () =
   let d = data () in
-  json (Obj [ ("files", Json.int (List.length (list d "files"))); ("problems", Arr (list d "problems")) ])
+  let problems = list d "problems" in
+  let files = List.filter_map Json.as_string (list d "files") in
+  let counts = Hashtbl.create 64 in
+  let name j = Json.get_string j "file" in
+  List.iter (fun f -> Hashtbl.replace counts f (0, 0)) files;
+  List.iter
+    (fun p ->
+      let e, w = Option.value ~default:(0, 0) (Hashtbl.find_opt counts (name p)) in
+      Hashtbl.replace counts (name p) (if Json.get p "severity" = Some (Str "warning") then (e, w + 1) else (e + 1, w)))
+    (List.filter (fun p -> name p <> "") problems);
+  let rows = List.sort (fun (f, (e, w)) (f', (e', w')) -> compare (-e, -w, f) (-e', -w', f')) (List.of_seq (Hashtbl.to_seq counts)) in
+  json
+    (Obj
+       ([ ("files", Json.int (List.length files)) ]
+       @ (if files = [] then [] (* it isn't known *) else [ ("checked", Json.Arr (List.map (fun (f, (e, w)) -> Json.Obj [ ("file", Str f); ("errors", Json.int e); ("warnings", Json.int w) ]) rows)) ])
+       @ [ ("problems", Json.Arr problems) ]))
 
 let services () = json (Obj [ ("self", Str (Mesh.self_name ())); ("services", Mesh.json ()) ])
 
@@ -619,6 +719,8 @@ let ui_install r =
 
 (* ---- the API ---- *)
 
+let has feature = List.mem feature (Port_info.studio_features ())
+
 let api action (r : Http.Request.t) =
   match action with
   | "overview" -> overview ()
@@ -631,16 +733,24 @@ let api action (r : Http.Request.t) =
   | "impersonation/stop" -> mutation r impersonate_stop
   (* a secret's whole value: a POST from Studio's own page only, so no other site can read it *)
   | "env/reveal" -> mutation r (fun () -> env_reveal r)
-  | "db/tables" -> db_tables ()
+  | "db/tables" -> db_tables r
   | "db/rows" -> db_rows r
   | "db/query" -> mutation r (fun () -> db_query r)
-  | "migrations" -> migrations ()
-  | "migrations/run" -> mutation r migrations_run
-  | "migrations/rollback" -> mutation r migrations_rollback
+  | "migrations" -> migrations r
+  | "migrations/run" -> mutation r (fun () -> migrate r "applied" Migrator.migrate)
+  | "migrations/rollback" -> mutation r (fun () -> migrate r "rolledBack" Migrator.rollback)
   | "queue" -> queue ()
   | "queue/work" -> mutation r (fun () -> queue_work r)
   | "queue/retry" -> mutation r (fun () -> queue_retry r)
   | "queue/forget" -> mutation r (fun () -> queue_forget r)
+  (* what the app sent to people: only for Studio's own page *)
+  | "live" -> studio_call r live
+  | "live/send" -> mutation r (fun () -> live_send r)
+  | "schedules" -> schedules ()
+  | "schedules/run" -> mutation r (fun () -> schedules_run r)
+  | "mail" when has "activity.mail" -> studio_call r mail
+  | "mail/message" when has "activity.mail" -> studio_call r (fun () -> mail_message r)
+  | "mail/clear" when has "activity.mail" -> mutation r mail_clear
   | "cache" -> cache ()
   | "cache/forget" -> mutation r (fun () -> cache_forget r)
   | "cache/flush" -> mutation r (fun () -> Cache.flush_all (); json (Obj [ ("ok", Bool true) ]))
@@ -679,12 +789,13 @@ let answer (r : Http.Request.t) =
         else
           let sub = String.sub r.path (String.length prefix) (String.length r.path - String.length prefix) in
           if sub = "" || sub = "/" then if r.meth = "GET" || r.meth = "HEAD" then page () else error 405 "Method Not Allowed" |> Http.Response.with_header "Allow" "GET, HEAD"
-          else if String.starts_with ~prefix:"/api/" sub then
+          else if String.starts_with ~prefix:"/api/" sub then (
+            (* somebody looks: what Studio keeps of mails and runs is kept for another day *)
+            Activity.renew ();
             match api (String.sub sub 5 (String.length sub - 5)) r with
             | a -> a
             | exception Answer a -> a
-            | exception Failure m -> error 500 m
-            | exception e -> error 500 (Printexc.to_string e)
+            | exception e -> error 500 (Mask.text_of e))
           else Http.Response.text ~status:404 "Not Found"
 
 let handle (r : Http.Request.t) =

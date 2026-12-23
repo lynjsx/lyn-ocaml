@@ -59,15 +59,26 @@ let () = Test.case "the database: not there, and SQL that only reads" (fun () ->
   Test.same (List.map (fun c -> Json.get_string c "type") cols) [ "INTEGER"; "TEXT"; "REAL"; "INTEGER"; "BLOB"; "" ];
   let q ?(allow = false) sql = post "db/query" (Json.to_string (Obj [ ("sql", Str sql); ("allowWrite", Bool allow) ])) in
   Test.same (status (q "")) 400;
-  Test.check "not SQL" (status (q "SELEC nothing") = 400);
+  Test.check "not SQL" (status (q "SELECT FROM") = 500 && says "isn't a SELECT" (q "SELEC nothing"));
   Test.check "nothing" (says "no statement" (q "-- just a comment"));
   Test.check "two" (says "more than one statement" (q "SELECT 1; SELECT 2"));
   Test.check "a write" (says "changes the database" (q "DELETE FROM inside_t"));
+  (* SQLite calls all of these read-only: they change the connection, or make a file *)
+  List.iter (fun sql -> Test.same (sql, status (q sql), says "isn't a SELECT" (q sql)) (sql, 403, true)) [ "BEGIN"; "ATTACH ':memory:' AS other"; "PRAGMA foreign_keys = 0"; "/* SELECT */ SAVEPOINT s"; "-- SELECT\nPRAGMA query_only = 1"; "EXPLAIN PRAGMA query_only = 1"; "EXPLAIN QUERY PLAN PRAGMA query_only = 1"; "EXPLAIN EXPLAIN SELECT 1" ];
+  Test.same (List.map (fun sql -> status (q sql)) [ " \n/* a */ -- b\nselect 1"; "WITH a AS (SELECT 1 AS x) SELECT x FROM a"; "VALUES (1)"; "EXPLAIN SELECT 1"; "explain query plan SELECT 1; -- end" ]) [ 200; 200; 200; 200; 200 ];
+  Test.same (List.map (fun (_, v) -> v) (List.hd (Lyn.Sqlite.query (Sql.db ()) "PRAGMA query_only" []))) [ Lyn.Sqlite.Int 0L ];
+  Test.check "the second one isn't even prepared" (says "more than one statement" (q "SELECT 1; PRAGMA query_only = 1") && Sql.run "UPDATE inside_t SET n = n" [] = 1);
+  (* a transaction that isn't ended isn't left to the app *)
+  let s, j = q ~allow:true "BEGIN; UPDATE inside_t SET name = 'left open'" in
+  Test.check "it says so" (s = 422 && Test.contains (Json.get_string j "error") "rolled back");
+  Test.same (Sql.one "SELECT name FROM inside_t" [] (fun r -> Sql.text r "name")) (Some "a");
+  Test.same (Sql.transaction (fun () -> 5)) 5;
+  Test.same (status (q ~allow:true "BEGIN; UPDATE inside_t SET name = 'a'; COMMIT")) 200;
   Test.same (Json.get_int (snd (q ~allow:true "UPDATE inside_t SET name = 'b'")) "affected") 1;
-  Test.check "a write that fails" (status (q ~allow:true "INSERT INTO nowhere VALUES (1)") = 400);
+  Test.check "a write that fails" (status (q ~allow:true "INSERT INTO nowhere VALUES (1)") = 500);
   Test.check "and one that fails as it runs" (says "UNIQUE" (q ~allow:true "INSERT INTO inside_t (id) SELECT id FROM inside_t"));
   Test.same (List.map (fun r -> Json.get r "b") (Json.get_array (snd (q "SELECT b FROM inside_t")) "rows")) [ Some (Json.Str "<2 bytes>") ];
-  Test.check "a read that fails as it runs" (status (q "SELECT abs(-9223372036854775808)") = 400);
+  Test.check "a read that fails as it runs" (status (q "SELECT abs(-9223372036854775808)") = 500);
   Test.same (status (api "db/rows?table=nope"), status (api "db/rows")) (404, 404);
   let rows = snd (api "db/rows?table=inside_t&page=0&perPage=1000") in
   Test.same (Json.get_int rows "page", Json.get_int rows "perPage", Json.get rows "hasMore") (1, 100, Some (Json.Bool false));
@@ -252,4 +263,4 @@ let () = Test.case "a cache that can't say its keys: Studio says why, and lists 
   C.caches := saved @ [ { C.name = "broken"; keys = (fun () -> failwith "no keys"); forget_key = (fun _ -> false); flush = (fun () -> ()) } ];
   Fun.protect ~finally:(fun () -> C.caches := saved) (fun () ->
       let j = snd (api "cache") in
-      Test.same (Json.get j "entries", Json.get j "error") (Some (Json.Arr []), Some (Json.Str {|Failure("no keys")|}))))
+      Test.same (Json.get j "entries", Json.get j "error") (Some (Json.Arr []), Some (Json.Str "no keys"))))

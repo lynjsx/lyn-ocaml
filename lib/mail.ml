@@ -32,7 +32,12 @@ let base64 s =
   go 0;
   Buffer.contents b
 
-let rec wrap s = if String.length s <= 76 then s else String.sub s 0 76 ^ "\n" ^ wrap (String.sub s 76 (String.length s - 76))
+let wrap s =
+  let n = String.length s in
+  let b = Buffer.create (n + (n / 76) + 1) in
+  let rec go i = if i < n then (if i > 0 then Buffer.add_char b '\n'; Buffer.add_substring b s i (min 76 (n - i)); go (i + 76)) in
+  go 0;
+  Buffer.contents b
 let word s = if String.for_all (fun c -> Char.code c < 127) s then s else
   (* pieces of at most 45 bytes that don't cut a character in two *)
   let rec go i acc = if i >= String.length s then List.rev acc else
@@ -40,13 +45,20 @@ let word s = if String.for_all (fun c -> Char.code c < 127) s then s else
     let e = cut (min (String.length s) (i + 45)) in go e (("=?UTF-8?B?" ^ base64 (String.sub s i (e - i)) ^ "?=") :: acc) in
   String.concat "\n " (go 0 [])
 
-(** The message as a mail program takes it. The texts are base64, so no line of theirs means something to it. *)
+(** The message as a mail program takes it, and its headers besides From, To and Subject. The texts are base64, so no
+    line of theirs means something to it. *)
 let source m =
-  let part kind s = Printf.sprintf "Content-Type: %s; charset=utf-8\nContent-Transfer-Encoding: base64\n\n%s\n" kind (wrap (base64 s)) in
-  let head = Printf.sprintf "From: %s\nTo: %s\nSubject: %s\nMIME-Version: 1.0\n" m.from m.to_ (word (line m.subject)) in
-  if m.html = "" then head ^ part "text/plain" m.text
-  else let b = "lyn-" ^ Crypto.random_hex 12 in
-    Printf.sprintf "%sContent-Type: multipart/alternative; boundary=\"%s\"\n\n--%s\n%s--%s\n%s--%s--\n" head b b (part "text/plain" m.text) b (part "text/html" m.html) b
+  let encoded = ("Content-Transfer-Encoding", "base64") in
+  let kind k = ("Content-Type", k ^ "; charset=utf-8") in
+  let lines l = String.concat "" (List.map (fun (k, v) -> k ^ ": " ^ v ^ "\n") l) in
+  let part k s = lines [ kind k; encoded ] ^ "\n" ^ wrap (base64 s) ^ "\n" in
+  let mime = ("MIME-Version", "1.0") in
+  let head more = lines ([ ("From", m.from); ("To", m.to_); ("Subject", word (line m.subject)) ] @ more) ^ "\n" in
+  if m.html = "" then let more = [ mime; kind "text/plain"; encoded ] in (head more ^ wrap (base64 m.text) ^ "\n", more)
+  else
+    let b = "lyn-" ^ Crypto.random_hex 12 in
+    let more = [ mime; ("Content-Type", Printf.sprintf "multipart/alternative; boundary=\"%s\"" b) ] in
+    (Printf.sprintf "%s--%s\n%s--%s\n%s--%s--\n" (head more) b (part "text/plain" m.text) b (part "text/html" m.html) b, more)
 
 let pipe command text =
   match List.filter (( <> ) "") (String.split_on_char ' ' command) with
@@ -65,13 +77,17 @@ let send ~to_ ?from ~subject ?(html = "") text =
   if not (is_address to_) then Fail.refuse "This isn't an e-mail address";
   if not (is_address from) then failwith (Printf.sprintf "MAIL_FROM isn't an address: %S" from);
   let m = { id = 0; to_; from; subject = line subject; text; html; at = int_of_float (Unix.time ()) } in
+  (* for Studio's Sent Mail, which development has: a failure before it goes on to the app *)
+  let keep ~headers ~transport status = Activity.add_mail ~from ~to_:[ to_ ] ~subject:m.subject ~text ~html ~headers ~transport status in
+  let handed ~headers ~transport ok f = match f () with () -> keep ~headers ~transport ok | exception e -> keep ~headers ~transport (Activity.Failed (Mask.text_of e)); raise e in
   match Config.string "MAIL_COMMAND" with
   | "" ->
       if Config.production () then failwith "MAIL_COMMAND isn't set, so no mail goes out";
-      tables ();
-      ignore (Sql.insert "INSERT INTO lyn_mail (receiver, sender, subject, text, html, at) VALUES (?, ?, ?, ?, ?, ?)" [ `Text to_; `Text from; `Text m.subject; `Text text; `Text html; `Int m.at ]);
-      ignore (Sql.run "DELETE FROM lyn_mail WHERE id <= (SELECT max(id) FROM lyn_mail) - 200" [])
-  | command -> pipe command (source m)
+      handed ~headers:[] ~transport:"log" Activity.Logged (fun () ->
+          tables ();
+          ignore (Sql.insert "INSERT INTO lyn_mail (receiver, sender, subject, text, html, at) VALUES (?, ?, ?, ?, ?, ?)" [ `Text to_; `Text from; `Text m.subject; `Text text; `Text html; `Int m.at ]);
+          ignore (Sql.run "DELETE FROM lyn_mail WHERE id <= (SELECT max(id) FROM lyn_mail) - 200" []))
+  | command -> let text, headers = source m in handed ~headers ~transport:"command" Activity.Sent (fun () -> pipe command text)
 
 (** What development kept, the newest first *)
 let sent () =

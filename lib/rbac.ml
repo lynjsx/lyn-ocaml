@@ -10,19 +10,13 @@ let tables_sql =
    CREATE TABLE IF NOT EXISTS lyn_rbac_group_roles (group_id INTEGER NOT NULL, role_id INTEGER NOT NULL, PRIMARY KEY (group_id, role_id));
    CREATE TABLE IF NOT EXISTS lyn_rbac_group_members (group_id INTEGER NOT NULL, user_id TEXT NOT NULL, PRIMARY KEY (group_id, user_id))"
 
-let present : bool option ref = ref None
+let present = ref false
 
-(** Whether the tables are there (asked of the database once) *)
-let exists () =
-  match !present with
-  | Some b -> b
-  | None when not (Sql.there ()) -> false
-  | None ->
-      let b = (try Sql.count "SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = 'lyn_rbac_roles'" [] > 0 with _ -> false) in
-      present := Some b;
-      b
+(** Whether the tables are there. Once they are, that isn't asked again; before, another process may make them. *)
+let exists () = !present || (Sql.has_table "lyn_rbac_group_members" && (present := true; true))
 
-let ensure () = if not (exists ()) then (Sql.batch tables_sql; present := Some true)
+(** Makes them: only a change does, never reading *)
+let ensure () = if not (exists ()) then (Sql.batch tables_sql; present := true)
 
 let covers grant p =
   grant = "*" || grant = p
@@ -55,9 +49,10 @@ let role_permissions id = Sql.all "SELECT permission FROM lyn_rbac_role_permissi
 let roles_of ~id ~role =
   if not (exists ()) then []
   else
+    (* (a role that is gone gives nobody anything: neither its rows nor a new role that gets its number) *)
     let own = Sql.all "SELECT id FROM lyn_rbac_roles WHERE slug = ?" [ `Text (String.lowercase_ascii role) ] (fun r -> (Sql.int r "id", "user role")) in
     let grouped =
-      Sql.all "SELECT gr.role_id, g.name FROM lyn_rbac_group_members m JOIN lyn_rbac_group_roles gr ON gr.group_id = m.group_id JOIN lyn_rbac_groups g ON g.id = m.group_id WHERE m.user_id = ?"
+      Sql.all "SELECT gr.role_id, g.name FROM lyn_rbac_group_members m JOIN lyn_rbac_group_roles gr ON gr.group_id = m.group_id JOIN lyn_rbac_groups g ON g.id = m.group_id JOIN lyn_rbac_roles r ON r.id = gr.role_id WHERE m.user_id = ?"
         [ `Text id ] (fun r -> (Sql.int r "role_id", "group: " ^ Sql.text r "name"))
     in
     own @ grouped
@@ -83,7 +78,7 @@ let custom_permissions () =
   if not (exists ()) then []
   else Sql.all "SELECT * FROM lyn_rbac_permissions ORDER BY key" [] (fun r -> (Sql.text r "key", Sql.text r "label", Sql.text r "category", Sql.text r "description"))
 
-let group_ids_of_role rid = Sql.all "SELECT group_id FROM lyn_rbac_group_roles WHERE role_id = ? ORDER BY group_id" [ `Int rid ] (fun r -> Sql.int r "group_id")
+let group_ids_of_role rid = Sql.all "SELECT gr.group_id FROM lyn_rbac_group_roles gr JOIN lyn_rbac_groups g ON g.id = gr.group_id WHERE gr.role_id = ? ORDER BY gr.group_id" [ `Int rid ] (fun r -> Sql.int r "group_id")
 
 let role_json r : Json.t =
   let id = Sql.int r "id" in
@@ -95,11 +90,11 @@ let role_json r : Json.t =
       ("groupCount", Json.int (List.length gids)) ]
 
 let roles () : Json.t list = if not (exists ()) then [] else Sql.all "SELECT * FROM lyn_rbac_roles ORDER BY name" [] role_json
-let role id = Sql.one "SELECT * FROM lyn_rbac_roles WHERE id = ?" [ `Int id ] role_json
+let role id = if not (exists ()) then None else Sql.one "SELECT * FROM lyn_rbac_roles WHERE id = ?" [ `Int id ] role_json
 
 let group_json r : Json.t =
   let id = Sql.int r "id" in
-  let rids = Sql.all "SELECT role_id FROM lyn_rbac_group_roles WHERE group_id = ? ORDER BY role_id" [ `Int id ] (fun r -> Sql.int r "role_id") in
+  let rids = Sql.all "SELECT gr.role_id FROM lyn_rbac_group_roles gr JOIN lyn_rbac_roles r ON r.id = gr.role_id WHERE gr.group_id = ? ORDER BY gr.role_id" [ `Int id ] (fun r -> Sql.int r "role_id") in
   let mids = Sql.all "SELECT user_id FROM lyn_rbac_group_members WHERE group_id = ? ORDER BY user_id" [ `Int id ] (fun r -> Sql.text r "user_id") in
   let role_objs = List.filter_map (fun rid -> Sql.one "SELECT * FROM lyn_rbac_roles WHERE id = ?" [ `Int rid ] (fun r -> Json.Obj [ ("id", Json.int rid); ("slug", Str (Sql.text r "slug")); ("name", Str (Sql.text r "name")); ("permissionCount", Json.int (List.length (role_permissions rid))) ])) rids in
   let eff = List.sort_uniq compare (List.concat_map role_permissions rids) in
@@ -109,7 +104,7 @@ let group_json r : Json.t =
       ("effectivePermissions", Arr (List.map (fun p -> Json.Str p) eff)) ]
 
 let groups () : Json.t list = if not (exists ()) then [] else Sql.all "SELECT * FROM lyn_rbac_groups ORDER BY name" [] group_json
-let group id = Sql.one "SELECT * FROM lyn_rbac_groups WHERE id = ?" [ `Int id ] group_json
+let group id = if not (exists ()) then None else Sql.one "SELECT * FROM lyn_rbac_groups WHERE id = ?" [ `Int id ] group_json
 
 let save_permission ~key ~label ~category ~description =
   let key = String.trim key in
@@ -133,17 +128,22 @@ let free_slug table wanted ~except =
   let rec go n = let s = if n = 1 then base else Printf.sprintf "%s-%d" base n in if taken s then go (n + 1) else s in
   go 1
 
+let has_role id = exists () && Sql.count "SELECT count(*) FROM lyn_rbac_roles WHERE id = ?" [ `Int id ] > 0
+let no_group id = refuse (Printf.sprintf "User group #%d not found." id)
+let no_role id = refuse (Printf.sprintf "Role #%d not found." id)
+
 let save_role ?id ~name ?slug ~description permissions =
   let name = String.trim name in
   if name = "" then raise (Invalid_argument "A role needs a name");
   List.iter (fun p -> if not (valid_key p) then refuse (Printf.sprintf "%S isn't a permission key" p)) permissions;
+  if not (exists ()) then Option.iter no_role id (* and no tables for a change that is refused *);
   ensure ();
   Sql.transaction (fun () ->
       let wanted = slugify (match slug with Some s when String.trim s <> "" -> s | _ -> name) in
       let id =
         match id with
         | Some id ->
-            if Sql.count "SELECT count(*) FROM lyn_rbac_roles WHERE id = ?" [ `Int id ] = 0 then raise (Invalid_argument "There is no such role");
+            if not (has_role id) then no_role id;
             let slug = free_slug "lyn_rbac_roles" wanted ~except:id in
             ignore (Sql.run "UPDATE lyn_rbac_roles SET name = ?, slug = ?, description = ? WHERE id = ?" [ `Text name; `Text slug; `Text (String.trim description); `Int id ]);
             id
@@ -163,20 +163,23 @@ let delete_role id =
 let save_group ?id ~name ?slug ~description role_ids member_ids =
   let name = String.trim name in
   if name = "" then raise (Invalid_argument "A user group needs a name");
+  if not (exists ()) then (Option.iter no_group id; List.iter no_role role_ids);
   ensure ();
   Sql.transaction (fun () ->
       let wanted = slugify (match slug with Some s when String.trim s <> "" -> s | _ -> name) in
       let id =
         match id with
         | Some id ->
-            if Sql.count "SELECT count(*) FROM lyn_rbac_groups WHERE id = ?" [ `Int id ] = 0 then raise (Invalid_argument "There is no such user group");
+            if Sql.count "SELECT count(*) FROM lyn_rbac_groups WHERE id = ?" [ `Int id ] = 0 then no_group id;
             ignore (Sql.run "UPDATE lyn_rbac_groups SET name = ?, slug = ?, description = ? WHERE id = ?" [ `Text name; `Text (free_slug "lyn_rbac_groups" wanted ~except:id); `Text (String.trim description); `Int id ]);
             id
         | None -> Sql.insert "INSERT INTO lyn_rbac_groups (slug, name, description) VALUES (?, ?, ?)" [ `Text (free_slug "lyn_rbac_groups" wanted ~except:0); `Text name; `Text (String.trim description) ]
       in
       ignore (Sql.run "DELETE FROM lyn_rbac_group_roles WHERE group_id = ?" [ `Int id ]);
       ignore (Sql.run "DELETE FROM lyn_rbac_group_members WHERE group_id = ?" [ `Int id ]);
-      List.iter (fun r -> if Sql.count "SELECT count(*) FROM lyn_rbac_roles WHERE id = ?" [ `Int r ] > 0 then ignore (Sql.run "INSERT OR IGNORE INTO lyn_rbac_group_roles VALUES (?, ?)" [ `Int id; `Int r ])) role_ids;
+      (* one that isn't there is refused, and with it everything above: the role that gets this number later would go to
+         the group unseen *)
+      List.iter (fun r -> if not (has_role r) then no_role r; ignore (Sql.run "INSERT OR IGNORE INTO lyn_rbac_group_roles VALUES (?, ?)" [ `Int id; `Int r ])) role_ids;
       List.iter (fun m -> if m <> "" then ignore (Sql.run "INSERT OR IGNORE INTO lyn_rbac_group_members VALUES (?, ?)" [ `Int id; `Text m ])) member_ids;
       Option.get (group id))
 

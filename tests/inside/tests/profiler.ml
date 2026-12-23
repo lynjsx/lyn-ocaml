@@ -5,8 +5,8 @@ module H = Lyn.Http
 
 let () = Test.case "names that hold secrets" (fun () ->
   Test.same
-    (List.map P.sensitive [ "password"; "PASSWORD"; "new_password"; "Api_Key"; "stripe_secret"; "csrf_token"; "cvv"; "ssn"; "passwordless"; "keyboard"; "monkey"; "name"; "" ])
-    [ true; true; true; true; true; true; true; true; false; false; false; false; false ])
+    (List.map P.sensitive [ "password"; "PASSWORD"; "new_password"; "Api_Key"; "stripe_secret"; "csrf_token"; "cvv"; "ssn"; "passwordless"; "apiKey"; "X-Auth-Token"; "card-number"; "user.ssn"; "session"; "className"; "keyboard"; "monkey"; "name"; "" ])
+    [ true; true; true; true; true; true; true; true; true; true; true; true; true; false; false; false; false; false; false ])
 
 let () = Test.case "what is kept of JSON: secrets masked, deep and long things cut" (fun () ->
   let deep = List.fold_left (fun j _ -> Json.Arr [ j ]) (Json.Str "bottom") (List.init 12 Fun.id) in
@@ -17,6 +17,7 @@ let () = Test.case "what is kept of JSON: secrets masked, deep and long things c
   Test.same (Option.bind (Json.get cleaned "nested") (fun n -> Json.get n "ok")) (Some (Json.Str "fine"));
   Test.same (String.length (Json.get_string cleaned "long")) (1000 + String.length "…");
   Test.same (List.length (Json.get_array cleaned "many")) 100;
+  Test.same (Json.get (P.clean (Json.Obj (List.init 103 (fun i -> (string_of_int i, Json.Null))))) "…") (Some (Json.Str "(3 more)"));
   Test.check "nothing deeper than eight" (Test.contains (Json.to_string cleaned) {|"…"|} && not (Test.contains (Json.to_string cleaned) "bottom"));
   Test.same (P.headers [ ("Cookie", "a=b"); ("Authorization", "Bearer x"); ("X-Api-Key", "k"); ("Accept", String.make 600 'a') ])
     (Json.Obj [ ("Cookie", Str P.mask); ("Authorization", Str P.mask); ("X-Api-Key", Str P.mask); ("Accept", Str (String.make 500 'a' ^ "…")) ]);
@@ -30,7 +31,12 @@ let () = Test.case "a server function's values, by the names of its parameters" 
   Test.same (P.rpc_args names (Json.Obj [ ("batch", Arr [ call "Accounts.sign_in" [ Str "x"; Str "y" ]; Str "junk" ]) ]))
     (Json.Obj [ ("batch", Arr [ call "Accounts.sign_in" [ Str "x"; Str P.mask ]; Str "junk" ]) ]);
   Test.same (P.rpc_args names (Json.Obj [ ("fn", Int 1L); ("token", Str "t") ])) (Json.Obj [ ("fn", Int 1L); ("token", Str P.mask) ]);
-  Test.same (List.sort compare (P.secrets_of (Json.Obj [ ("password", Str "a"); ("list", Arr [ Obj [ ("token", Str "b") ]; Str "c" ]); ("secret", Str ""); ("x_token", Arr [ Str "d" ]) ]))) [ "a"; "b"; "d" ])
+  (* a value that is secret in one place is in the others too *)
+  let secrets = Hashtbl.create 4 in
+  Test.same (P.rpc_args ~secrets names (call "Accounts.sign_in" [ Str "it is hunter2!"; Str "hunter2" ])) (call "Accounts.sign_in" [ Str ("it is " ^ P.mask ^ "!"); Str P.mask ]);
+  let kept = Hashtbl.create 4 in
+  P.collect kept (Json.Obj [ ("password", Str "a"); ("list", Arr [ Obj [ ("token", Str "b") ]; Str "c" ]); ("secret", Str ""); ("x_token", Arr [ Str "d"; Obj [ ("n", Int 12345L); ("k", Int 12L); ("f", Float 1.25); ("b", Bool true) ] ]) ]);
+  Test.same (List.sort compare (List.of_seq (Hashtbl.to_seq_keys kept))) [ "1.25"; "12345"; "a"; "b"; "d" ])
 
 let () = Test.case "a request, as the profiler keeps it" (fun () ->
   P.on := true;
@@ -43,7 +49,7 @@ let () = Test.case "a request, as the profiler keeps it" (fun () ->
   in
   let q sql bindings : P.query = { sql; bindings; rows = 1; ms = 0.5; at = 0. } in
   let e = keep ~path:"/login?token=abc&page=2" ~queries:[ q "SELECT ? , ?" [ Text "hunter2"; Text "ann" ] ] {|{"email":"ann","password":"hunter2"}|} in
-  Test.same_text (Json.get_string e "uri") ("/login?token=" ^ H.url_encode P.mask ^ "&page=2");
+  Test.same_text (Json.get_string e "uri") ("/login?token=" ^ P.mask ^ "&page=2");
   Test.check "the password is masked in the body, the query and the SQL values" (not (Test.contains (Json.to_string e) "hunter2") && not (Test.contains (Json.to_string e) "abc"));
   Test.check "the cookie too" (not (Test.contains (Json.to_string e) "s=1"));
   Test.check "the answer's token" (Test.contains (Json.to_string (Option.get (Json.get e "response"))) P.mask);

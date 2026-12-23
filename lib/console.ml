@@ -11,7 +11,13 @@ exception Answer of Http.Response.t
 (* ---- answers ---- *)
 
 let json ?(status = 200) (j : Json.t) = Http.Response.json ~status j
-let error ?(headers = []) status m = List.fold_left (fun a (k, v) -> Http.Response.with_header k v a) (json ~status (Obj [ ("ok", Bool false); ("error", Str m) ])) headers
+
+(** Its message goes through the one masking function, as Studio's do *)
+let error ?(headers = []) status m = List.fold_left (fun a (k, v) -> Http.Response.with_header k v a) (json ~status (Obj [ ("ok", Bool false); ("error", Str (Mask.message m)) ])) headers
+
+(** What went wrong here: the developer reads it, a visitor of the server doesn't *)
+let trouble e = Log.error "admin: %s" (Mask.error e); error 500 (if Page.development () then Mask.text_of e else "Internal Server Error")
+
 let not_allowed allow = error ~headers:[ ("Allow", allow) ] 405 "Method Not Allowed"
 
 let csp = "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'"
@@ -121,6 +127,9 @@ let tables () =
     Sql.batch "CREATE TABLE IF NOT EXISTS lyn_admin_sessions (hash TEXT PRIMARY KEY, user TEXT NOT NULL, kind TEXT NOT NULL, mark TEXT NOT NULL, created INTEGER NOT NULL, seen INTEGER NOT NULL)";
     ready := true)
 
+(** Whether it is there: reading makes none *)
+let exist () = !ready || (Sql.has_table "lyn_admin_sessions" && (ready := true; true))
+
 let now () = int_of_float (Unix.time ())
 let idle = 12 * 3600
 let longest = 7 * 24 * 3600
@@ -163,8 +172,7 @@ let set_cookie (r : Http.Request.t) ?(age = longest) v =
 
 let session (r : Http.Request.t) =
   match Http.Request.cookie r cookie with
-  | Some t when String.length t >= 20 && String.length t <= 200 -> (
-      tables ();
+  | Some t when String.length t >= 20 && String.length t <= 200 && exist () -> (
       let h = Crypto.sha256_hex t and n = now () in
       match
         Sql.one "SELECT * FROM lyn_admin_sessions WHERE hash = ? AND seen > ? AND created > ?" [ `Text h; `Int (n - idle); `Int (n - longest) ] (fun x ->
@@ -193,8 +201,9 @@ let start_session r ~kind ~mark (who : Json.t) =
   set_cookie r t
 
 let end_session r =
-  (match Http.Request.cookie r cookie with Some t -> (try tables (); ignore (Sql.run "DELETE FROM lyn_admin_sessions WHERE hash = ?" [ `Text (Crypto.sha256_hex t) ]) with _ -> ()) | None -> ());
-  set_cookie r ~age:0 ""
+  (* the browser forgets it, also when the table can't be written *)
+  set_cookie r ~age:0 "";
+  match Http.Request.cookie r cookie with Some t when exist () -> ignore (Sql.run "DELETE FROM lyn_admin_sessions WHERE hash = ?" [ `Text (Crypto.sha256_hex t) ]) | _ -> ()
 
 (** The account of a console session, as the app's Auth.user: the env account may do everything *)
 let user_of (s : session) : Auth.user option =
@@ -326,12 +335,12 @@ let api_logout (r : Http.Request.t) =
   if r.meth <> "POST" then not_allowed "POST"
   else (
     end_session r;
-    (try Auth.logout () with _ -> ());
+    Auth.logout ();
     json (Obj [ ("ok", Bool true) ]))
 
 let dev_accounts (r : Http.Request.t) =
   if not (quick_login r) then []
-  else try List.filter (fun (u : Auth.user) -> is_admin_role u.role) (Auth.all_accounts 50) with _ -> []
+  else List.filter (fun (u : Auth.user) -> is_admin_role u.role) (Auth.all_accounts 50)
 
 let api_dev_login (r : Http.Request.t) =
   if r.meth <> "POST" then not_allowed "POST"
@@ -505,7 +514,7 @@ let permissions_catalog () : Json.t list =
     List.iter (fun (p : Admin.panel) -> List.iter (function Guard.Permission x -> add x (attr ("[@permission] " ^ p.fn)) | _ -> ()) p.guards) !Admin.panels;
     List.iter (fun (role, ps) -> List.iter (fun p -> add p (Json.Obj [ ("kind", Str "lyn.json"); ("tag", Str ("role " ^ role)); ("file", Str "lyn.json") ])) ps) !Auth.roles);
   add rbac_ability (Json.Obj [ ("kind", Str "custom"); ("tag", Str "Admin Console: Access Control") ]);
-  let custom = try Rbac.custom_permissions () with _ -> [] in
+  let custom = Rbac.custom_permissions () in
   List.iter (fun (k, _, _, _) -> if not (List.mem_assoc k !found) then found := (k, []) :: !found) custom;
   let keys = List.sort compare (List.map fst !found) in
   List.map
@@ -526,7 +535,7 @@ let schema (r : Http.Request.t) =
   let found = groups_json items in
   let groups = List.map (fun (_, _, g) -> g) found and slugs = List.map (fun (k, s, _) -> (k, s)) found in
   let user = match who () with Some u -> summary u | None -> Null in
-  let count_roles = try List.length (Rbac.roles ()) with _ -> 0 and count_groups = try List.length (Rbac.groups ()) with _ -> 0 in
+  let count_roles = List.length (Rbac.roles ()) and count_groups = List.length (Rbac.groups ()) in
   json
     (Obj
        [ ("ok", Bool true); ("title", Str (title ())); ("prefix", Str prefix); ("rpcPath", Str "/_lyn/rpc"); ("studioUrl", studio_url ());
@@ -570,7 +579,7 @@ let invoke (r : Http.Request.t) =
                 let query = List.filter (fun (_, v) -> v <> "") query in
                 let t0 = Unix.gettimeofday () in
                 let ms () = Float.round ((Unix.gettimeofday () -. t0) *. 100000.) /. 100. in
-                let fail status m extra = json ~status (Json.Obj ([ ("ok", Json.Bool false); ("status", Json.int status); ("error", Json.Str m) ] @ extra @ [ ("durationMs", Json.Float (ms ())) ])) in
+                let fail status m extra = let m = Mask.message m in json ~status (Json.Obj ([ ("ok", Json.Bool false); ("status", Json.int status); ("error", Json.Str m) ] @ extra @ [ ("durationMs", Json.Float (ms ())) ])) in
                 let missing = List.filter (fun (x : Admin.param) -> x.required && not (List.mem_assoc x.pname query)) p.params in
                 match Guard.check p.fn p.guards with
                 | exception Fail.Denied (st, m) -> fail st m []
@@ -581,12 +590,12 @@ let invoke (r : Http.Request.t) =
                 else
                 match p.run { r with params = []; query } with
                 | v -> json (Obj [ ("ok", Bool true); ("status", Json.int 200); ("result", Admin.to_json v); ("durationMs", Float (ms ())) ])
-                | exception Fail.Refused m -> fail 422 m [ ("errors", field_errors m) ]
+                | exception Fail.Refused m -> fail 422 m [ ("errors", field_errors (Mask.message m)) ]
                 | exception Fail.Not_found_page -> fail 422 "A field is missing, or isn't the value it should be" [ ("errors", Obj []) ]
                 | exception Fail.Denied (s, m) -> fail s m []
                 | exception e ->
                     Log.error "admin %s: %s" p.fn (Printexc.to_string e);
-                    fail 500 (if Page.development () then Printexc.to_string e else "Internal Server Error") []))
+                    fail 500 (if Page.development () then Mask.text_of e else "Internal Server Error") []))
 
 (* ---- Access Control ---- *)
 
@@ -628,17 +637,14 @@ let delete_id (r : Http.Request.t) =
 let role_perms id = match Rbac.role id with Some j -> strs j "permissions" | None -> []
 let group_perms id = match Rbac.group id with Some j -> strs j "effectivePermissions" | None -> []
 
-let rbac_users () = List.map (fun (u : Auth.user) -> Json.Obj [ ("id", Str u.id); ("name", Str (if u.name = "" then (if u.email = "" then "#" ^ u.id else u.email) else u.name)); ("email", Str u.email); ("role", Str u.role) ]) (try Auth.all_accounts 200 with _ -> [])
+let rbac_users () = List.map (fun (u : Auth.user) -> Json.Obj [ ("id", Str u.id); ("name", Str (if u.name = "" then (if u.email = "" then "#" ^ u.id else u.email) else u.name)); ("email", Str u.email); ("role", Str u.role) ]) (Auth.all_accounts 200)
 
 let rbac_state (r : Http.Request.t) =
   if r.meth <> "GET" then not_allowed "GET"
   else (
-    let db = db_available () in
-    (* its tables, where there is a database already: looking doesn't make one *)
-    if db && Sql.there () then (try Rbac.ensure () with _ -> ());
     json
       (Obj
-         [ ("ok", Bool true); ("dbAvailable", Bool db); ("permissions", Arr (permissions_catalog ())); ("roles", Arr (try Rbac.roles () with _ -> [])); ("groups", Arr (try Rbac.groups () with _ -> []));
+         [ ("ok", Bool true); ("dbAvailable", Bool (db_available ())); ("permissions", Arr (permissions_catalog ())); ("roles", Arr (Rbac.roles ())); ("groups", Arr (Rbac.groups ()));
            ("users", Arr (rbac_users ())) ]))
 
 let need_body r = match body_json r with Some b -> b | None -> raise (Answer (error 400 "JSON payload required"))
@@ -649,7 +655,6 @@ let rbac_permissions (r : Http.Request.t) =
       let b = need_body r in
       let key = scalar b "key" in
       grantable [ key ];
-      Rbac.ensure ();
       let p = Rbac.save_permission ~key ~label:(scalar b "label") ~category:(scalar b "category") ~description:(scalar b "description") in
       json (Obj [ ("ok", Bool true); ("permission", p) ])
   | "DELETE" ->
@@ -667,7 +672,6 @@ let rbac_roles (r : Http.Request.t) =
       let id = id_of b in
       let perms = scalars b "permissions" in
       grantable (perms @ match id with Some i -> role_perms i | None -> []);
-      Rbac.ensure ();
       let slug = match scalar b "slug" with "" -> None | s -> Some s in
       json (Obj [ ("ok", Bool true); ("role", Rbac.save_role ?id ~name:(scalar b "name") ?slug ~description:(scalar b "description") perms) ])
   | "DELETE" -> (
@@ -684,7 +688,6 @@ let rbac_groups (r : Http.Request.t) =
       let id = id_of b in
       let role_ids = ints b "roleIds" in
       grantable (List.concat_map role_perms role_ids @ match id with Some i -> group_perms i | None -> []);
-      Rbac.ensure ();
       let slug = match scalar b "slug" with "" -> None | s -> Some s in
       json (Obj [ ("ok", Bool true); ("group", Rbac.save_group ?id ~name:(scalar b "name") ?slug ~description:(scalar b "description") role_ids (scalars b "memberIds")) ])
   | "DELETE" -> (
@@ -703,9 +706,9 @@ let rbac_inspect (r : Http.Request.t) =
       let u =
         match Auth.find uid with
         | Some u -> u
-        | None -> ( match List.find_opt (fun (u : Auth.user) -> u.id = uid) (try Auth.all_accounts 100_000 with _ -> []) with Some u -> u | None -> raise (Answer (error 404 ("No user has the id " ^ uid))))
+        | None -> ( match List.find_opt (fun (u : Auth.user) -> u.id = uid) (Auth.all_accounts 100_000) with Some u -> u | None -> raise (Answer (error 404 ("No user has the id " ^ uid))))
       in
-      let sources = try Rbac.roles_of ~id:u.id ~role:u.role with _ -> [] in
+      let sources = Rbac.roles_of ~id:u.id ~role:u.role in
       let ids = List.sort_uniq compare (List.map fst sources) in
       let roles =
         List.filter_map
@@ -721,7 +724,7 @@ let rbac_inspect (r : Http.Request.t) =
       let check = String.trim (Option.value ~default:"" (List.assoc_opt "check" r.query)) in
       json
         (Obj
-           ([ ("ok", Json.Bool true); ("user", summary u); ("groups", Json.Arr (try Rbac.groups_of u.id with _ -> [])); ("roles", Json.Arr roles); ("permissions", Json.Arr (List.map (fun p -> Json.Str p) perms)) ]
+           ([ ("ok", Json.Bool true); ("user", summary u); ("groups", Json.Arr (Rbac.groups_of u.id)); ("roles", Json.Arr roles); ("permissions", Json.Arr (List.map (fun p -> Json.Str p) perms)) ]
            @ if check = "" then [] else [ ("check", Obj [ ("key", Str check); ("allowed", Bool (Auth.may u check)) ]) ]))
 
 let api action (r : Http.Request.t) =
@@ -740,36 +743,38 @@ let api action (r : Http.Request.t) =
   with
   | Answer a -> a
   | Invalid_argument m -> error 422 m
-  | e -> error 500 (if Page.development () then Printexc.to_string e else "Internal Server Error")
+  | e -> trouble e
 
 (** Signs the console's own session in for this request, so panels' guards see its account *)
 let adopt (r : Http.Request.t) =
-  match (try session r with _ -> None) with
+  match session r with
   | Some s -> ( match user_of s with Some u when (match Auth.current () with Some c -> c.id <> u.id | None -> true) -> Auth.Slot.set (Some u) | _ -> ())
   | None -> ()
 
-let handle (r : Http.Request.t) =
+let answer (r : Http.Request.t) =
   let sub = String.sub r.path (String.length prefix) (String.length r.path - String.length prefix) in
   let api_call = String.starts_with ~prefix:"/api/" sub in
-  secured
-    (if Studio.unreadable r then error 403 Studio.unreadable_error
-    else
+  if Studio.unreadable r then error 403 Studio.unreadable_error
+  else
     match Studio.refused_host ~env:"LYN_ADMIN_HOSTS" ~guarded:(not (host_checked ())) ~extra:!Admin.hosts r with
     | Some shown -> error 403 (Printf.sprintf "Lyn Admin does not answer to Host '%s'. Add LYN_ADMIN_HOSTS=%s to .env, or pass it to Admin.allow_hosts." shown shown)
-    | None ->
-        (match not_local r with
+    | None -> (
+        match not_local r with
         | Some e -> e
         | None ->
-            if sub = "/login" then (if r.meth = "GET" || r.meth = "HEAD" then login_page r else not_allowed "GET, HEAD")
+            if sub = "/login" then if r.meth = "GET" || r.meth = "HEAD" then login_page r else not_allowed "GET, HEAD"
             else if sub = "/api/login" || sub = "/api/logout" || sub = "/api/dev-login" then
               match admin_call r with
               | Some e -> e
-              | None -> (try (match sub with "/api/login" -> api_login r | "/api/dev-login" -> api_dev_login r | _ -> api_logout r) with Answer a -> a | e -> error 500 (if Page.development () then Printexc.to_string e else "Internal Server Error"))
+              | None -> (match sub with "/api/login" -> api_login r | "/api/dev-login" -> api_dev_login r | _ -> api_logout r)
             else (
               adopt r;
               match access_error r ~api:api_call with
               | Some e -> e
               | None ->
-                  if sub = "" || sub = "/" then (if r.meth = "GET" || r.meth = "HEAD" then html r (fill Shared_ui.admin (page_vars ())) else not_allowed "GET, HEAD")
+                  if sub = "" || sub = "/" then if r.meth = "GET" || r.meth = "HEAD" then html r (fill Shared_ui.admin (page_vars ())) else not_allowed "GET, HEAD"
                   else if api_call then match admin_call r with Some e -> e | None -> api (String.sub sub 5 (String.length sub - 5)) r
-                  else Http.Response.text ~status:404 "Not Found")))
+                  else Http.Response.text ~status:404 "Not Found"))
+
+(** Whether somebody has to sign in, and who has, are questions to the database: when it doesn't answer, nobody is let in *)
+let handle r = secured (match answer r with a -> a | exception Answer a -> a | exception e -> trouble e)

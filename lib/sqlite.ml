@@ -18,6 +18,7 @@ external c_last_insert_rowid : raw_db -> int64 = "lyn_sqlite_last_insert_rowid"
 external c_query : raw_db -> string -> sql_val array -> string array * sql_val array list = "lyn_sqlite_query"
 external c_inspect : raw_db -> string -> int * bool = "lyn_sqlite_inspect"
 external c_total_changes : raw_db -> int = "lyn_sqlite_total_changes"
+external c_in_transaction : raw_db -> bool = "lyn_sqlite_in_transaction"
 
 type row = (string * sql_val) list
 
@@ -174,7 +175,12 @@ let tables conn =
   query conn "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name" []
   |> List.map (fun r -> row_str r "name")
 
-(** How many statements sql holds, and whether all of them only read. Nothing runs. *)
+(** How many statements sql holds (2: more than one), and whether the first only reads *)
 let inspect conn sql = with_lock conn (fun () -> c_inspect conn.db sql)
+
+(** Whether SQL of the app's (Sql.batch "BEGIN") has a transaction open, rather than [transaction] *)
+let left_open conn = with_lock conn (fun () -> conn.tx_depth = 0 && c_in_transaction conn.db)
+
+let roll_back conn = with_lock conn (fun () -> c_exec_batch conn.db "ROLLBACK")
 
 let total_changes conn = with_lock conn (fun () -> c_total_changes conn.db)
