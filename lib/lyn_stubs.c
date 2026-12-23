@@ -71,21 +71,57 @@ static struct custom_operations db_ops = {
     custom_fixed_length_default
 };
 
+/* What went wrong, whole (its text can be longer than any buffer, and cut in the middle of a character) */
+CAMLnoreturn_start static void db_fail(const char *what, const char *why) CAMLnoreturn_end;
+static void db_fail(const char *what, const char *why) {
+    caml_failwith_value(caml_alloc_sprintf("%s: %s", what, why));
+}
+
+/* A copy of an OCaml text for SQLite, freed by the caller: SQLite can wait in the middle of reading it (busy, below),
+   and then OCaml may move the original. A NUL would end the statement or the path there without a word. */
+static char *c_text(value v, const char *what) {
+    mlsize_t n = caml_string_length(v);
+    if (n > 1000000000) db_fail(what, "it is longer than SQLite takes");
+    if (!caml_string_is_c_safe(v)) db_fail(what, "it holds a NUL character");
+    char *s = malloc(n + 1);
+    if (!s) caml_raise_out_of_memory();
+    memcpy(s, String_val(v), n + 1);
+    return s;
+}
+
+/* Another process holds the database: wait up to 5 s, and let the other threads go on with their requests. (No OCaml
+   value is in SQLite's hands while it waits: statements are copies, values are bound as copies.) */
+static int busy(void *nothing, int times) {
+    static const int waits[] = { 1, 2, 5, 10, 15, 20, 25, 25, 25, 50, 50 };
+    int waited = 0, ms = 100;
+    (void)nothing;
+    for (int i = 0; i < times; i++) waited += i < 11 ? waits[i] : 100;
+    if (waited >= 5000) return 0;
+    if (times < 11) ms = waits[times];
+    caml_enter_blocking_section();
+    sqlite3_sleep(ms);
+    caml_leave_blocking_section();
+    return 1;
+}
+
 CAMLprim value lyn_sqlite_open(value v_path) {
     CAMLparam1(v_path);
     CAMLlocal1(v_db);
-    const char *path = String_val(v_path);
+    char *path = c_text(v_path, "SQLite open error");
     sqlite3 *db = NULL;
     int rc = sqlite3_open_v2(path, &db, SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_FULLMUTEX, NULL);
-    if (rc != SQLITE_OK) {
-        const char *msg = db ? sqlite3_errmsg(db) : "sqlite3_open_v2 failed";
-        char buf[512];
-        snprintf(buf, sizeof(buf), "SQLite open error: %s", msg);
-        if (db) sqlite3_close_v2(db);
-        caml_failwith(buf);
+    free(path);
+    if (rc == SQLITE_OK) {
+        sqlite3_busy_handler(db, busy, NULL);
+        sqlite3_exec(db, "PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON;", NULL, NULL, NULL);
+        /* a file that isn't a database opens too: only reading it tells */
+        rc = sqlite3_exec(db, "SELECT count(*) FROM sqlite_master", NULL, NULL, NULL);
     }
-    sqlite3_busy_timeout(db, 5000);
-    sqlite3_exec(db, "PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON;", NULL, NULL, NULL);
+    if (rc != SQLITE_OK) {
+        value why = caml_copy_string(db ? sqlite3_errmsg(db) : "sqlite3_open_v2 failed");
+        if (db) sqlite3_close_v2(db);
+        caml_failwith_value(caml_alloc_sprintf("SQLite open error: %s", String_val(why)));
+    }
     v_db = caml_alloc_custom(&db_ops, sizeof(sqlite3 *), 0, 1);
     Db_val(v_db) = db;
     CAMLreturn(v_db);
@@ -129,12 +165,12 @@ static int bind_params(sqlite3_stmt *stmt, value v_params) {
                     break;
                 case 2: /* Text of string */ {
                     value s = Field(p, 0);
-                    rc = sqlite3_bind_text(stmt, idx, String_val(s), (int)caml_string_length(s), SQLITE_TRANSIENT);
+                    rc = sqlite3_bind_text64(stmt, idx, String_val(s), caml_string_length(s), SQLITE_TRANSIENT, SQLITE_UTF8);
                     break;
                 }
                 case 3: /* Blob of string */ {
                     value s = Field(p, 0);
-                    rc = sqlite3_bind_blob(stmt, idx, String_val(s), (int)caml_string_length(s), SQLITE_TRANSIENT);
+                    rc = sqlite3_bind_blob64(stmt, idx, String_val(s), caml_string_length(s), SQLITE_TRANSIENT);
                     break;
                 }
                 default:
@@ -147,18 +183,38 @@ static int bind_params(sqlite3_stmt *stmt, value v_params) {
     return SQLITE_OK;
 }
 
+/* One statement with its values, or a Failure */
+static sqlite3_stmt *prepare(sqlite3 *db, value v_sql, value v_params) {
+    CAMLparam2(v_sql, v_params);
+    sqlite3_stmt *stmt = NULL;
+    const char *tail = NULL;
+    char *sql = c_text(v_sql, "SQLite prepare error");
+    int rc = sqlite3_prepare_v2(db, sql, -1, &stmt, &tail);
+    while (tail && (*tail == ' ' || *tail == '\n' || *tail == '\t' || *tail == '\r' || *tail == ';')) tail++;
+    int more = tail && *tail;
+    free(sql);
+    if (rc != SQLITE_OK) db_fail("SQLite prepare error", sqlite3_errmsg(db));
+    if (stmt == NULL || more) {
+        sqlite3_finalize(stmt);
+        caml_failwith("SQLite: one statement at a time here");
+    }
+    rc = bind_params(stmt, v_params);
+    if (rc != SQLITE_OK) {
+        sqlite3_finalize(stmt);
+        caml_failwith(rc == SQLITE_RANGE ? "SQLite: the number of values differs from the number of ? in the statement"
+                      : rc == SQLITE_TOOBIG ? "SQLite: a value is too long" : "SQLite bind error");
+    }
+    CAMLreturnT(sqlite3_stmt *, stmt);
+}
+
 CAMLprim value lyn_sqlite_exec_batch(value v_db, value v_sql) {
     CAMLparam2(v_db, v_sql);
     sqlite3 *db = Db_val(v_db);
     if (!db) caml_failwith("SQLite database is closed");
-    char *errmsg = NULL;
-    int rc = sqlite3_exec(db, String_val(v_sql), NULL, NULL, &errmsg);
-    if (rc != SQLITE_OK) {
-        char buf[512];
-        snprintf(buf, sizeof(buf), "SQLite exec error: %s", errmsg ? errmsg : sqlite3_errmsg(db));
-        if (errmsg) sqlite3_free(errmsg);
-        caml_failwith(buf);
-    }
+    char *sql = c_text(v_sql, "SQLite exec error");
+    int rc = sqlite3_exec(db, sql, NULL, NULL, NULL);
+    free(sql);
+    if (rc != SQLITE_OK) db_fail("SQLite exec error", sqlite3_errmsg(db));
     CAMLreturn(Val_unit);
 }
 
@@ -166,31 +222,13 @@ CAMLprim value lyn_sqlite_execute(value v_db, value v_sql, value v_params) {
     CAMLparam3(v_db, v_sql, v_params);
     sqlite3 *db = Db_val(v_db);
     if (!db) caml_failwith("SQLite database is closed");
-    sqlite3_stmt *stmt = NULL;
-    const char *tail = NULL;
-    int rc = sqlite3_prepare_v2(db, String_val(v_sql), (int)caml_string_length(v_sql), &stmt, &tail);
-    if (rc != SQLITE_OK) {
-        char buf[512];
-        snprintf(buf, sizeof(buf), "SQLite prepare error: %s", sqlite3_errmsg(db));
-        caml_failwith(buf);
-    }
-    while (tail && (*tail == ' ' || *tail == '\n' || *tail == '\t' || *tail == '\r' || *tail == ';')) tail++;
-    if (stmt == NULL || (tail && *tail)) {
-        sqlite3_finalize(stmt);
-        caml_failwith("SQLite: one statement at a time here");
-    }
-    rc = bind_params(stmt, v_params);
-    if (rc != SQLITE_OK) {
-        sqlite3_finalize(stmt);
-        caml_failwith(rc == SQLITE_RANGE ? "SQLite: the number of values differs from the number of ? in the statement" : "SQLite bind error");
-    }
+    sqlite3_stmt *stmt = prepare(db, v_sql, v_params);
+    int rc;
     rc = sqlite3_step(stmt);
     int changes = sqlite3_changes(db);
     sqlite3_finalize(stmt);
     if (rc != SQLITE_DONE && rc != SQLITE_ROW) {
-        char buf[512];
-        snprintf(buf, sizeof(buf), "SQLite step error: %s", sqlite3_errmsg(db));
-        caml_failwith(buf);
+        db_fail("SQLite step error", sqlite3_errmsg(db));
     }
     CAMLreturn(Val_int(changes));
 }
@@ -210,24 +248,8 @@ CAMLprim value lyn_sqlite_query(value v_db, value v_sql, value v_params) {
 
     sqlite3 *db = Db_val(v_db);
     if (!db) caml_failwith("SQLite database is closed");
-    sqlite3_stmt *stmt = NULL;
-    const char *tail = NULL;
-    int rc = sqlite3_prepare_v2(db, String_val(v_sql), (int)caml_string_length(v_sql), &stmt, &tail);
-    if (rc != SQLITE_OK) {
-        char buf[512];
-        snprintf(buf, sizeof(buf), "SQLite prepare error: %s", sqlite3_errmsg(db));
-        caml_failwith(buf);
-    }
-    while (tail && (*tail == ' ' || *tail == '\n' || *tail == '\t' || *tail == '\r' || *tail == ';')) tail++;
-    if (stmt == NULL || (tail && *tail)) {
-        sqlite3_finalize(stmt);
-        caml_failwith("SQLite: one statement at a time here");
-    }
-    rc = bind_params(stmt, v_params);
-    if (rc != SQLITE_OK) {
-        sqlite3_finalize(stmt);
-        caml_failwith(rc == SQLITE_RANGE ? "SQLite: the number of values differs from the number of ? in the statement" : "SQLite bind error");
-    }
+    sqlite3_stmt *stmt = prepare(db, v_sql, v_params);
+    int rc;
 
     int ncols = sqlite3_column_count(stmt);
     v_cols = caml_alloc((mlsize_t)ncols, 0);
@@ -288,9 +310,7 @@ CAMLprim value lyn_sqlite_query(value v_db, value v_sql, value v_params) {
 
     sqlite3_finalize(stmt);
     if (rc != SQLITE_DONE) {
-        char buf[512];
-        snprintf(buf, sizeof(buf), "SQLite query error: %s", sqlite3_errmsg(db));
-        caml_failwith(buf);
+        db_fail("SQLite query error", sqlite3_errmsg(db));
     }
 
     v_pair = caml_alloc(2, 0);
@@ -401,18 +421,16 @@ CAMLprim value lyn_sqlite_inspect(value v_db, value v_sql) {
     CAMLlocal1(res);
     sqlite3 *db = Db_val(v_db);
     if (!db) caml_failwith("SQLite database is closed");
-    const char *sql = String_val(v_sql);
-    const char *end = sql + caml_string_length(v_sql);
+    char *whole = c_text(v_sql, "SQLite prepare error");
+    const char *sql = whole;
     int count = 0, readonly = 1;
-    while (sql < end) {
+    while (*sql) {
         sqlite3_stmt *stmt = NULL;
         const char *tail = NULL;
-        int rc = sqlite3_prepare_v2(db, sql, (int)(end - sql), &stmt, &tail);
+        int rc = sqlite3_prepare_v2(db, sql, -1, &stmt, &tail);
         if (rc != SQLITE_OK) {
-            char buf[512];
-            snprintf(buf, sizeof(buf), "%s", sqlite3_errmsg(db));
-            if (stmt) sqlite3_finalize(stmt);
-            caml_failwith(buf);
+            free(whole);
+            caml_failwith(sqlite3_errmsg(db));
         }
         if (stmt) {
             count++;
@@ -422,6 +440,7 @@ CAMLprim value lyn_sqlite_inspect(value v_db, value v_sql) {
         if (!tail || tail <= sql) break;
         sql = tail;
     }
+    free(whole);
     res = caml_alloc_tuple(2);
     Store_field(res, 0, Val_int(count));
     Store_field(res, 1, Val_bool(readonly));
@@ -499,4 +518,18 @@ CAMLprim value lyn_spawn(value v_argv, value v_env, value v_cwd, value v_fds, va
     free(cwd);
     if (pid < 0) caml_failwith(strerror(why));
     CAMLreturn(Val_int(pid));
+}
+
+/* A lock on an open file that the system gives back when its last descriptor closes, also when the process dies
+   (flock, not Unix.lockf: that one is lost as soon as the process closes any other descriptor of the file). Never
+   waits: false when another holds it. */
+#include <sys/file.h>
+CAMLprim value lyn_flock(value v_fd, value v_exclusive) {
+    return Val_bool(flock(Int_val(v_fd), (Bool_val(v_exclusive) ? LOCK_EX : LOCK_SH) | LOCK_NB) == 0);
+}
+
+/* Whether a transaction is open on the connection */
+CAMLprim value lyn_sqlite_in_transaction(value v_db) {
+    sqlite3 *db = Db_val(v_db);
+    return Val_bool(db && !sqlite3_get_autocommit(db));
 }

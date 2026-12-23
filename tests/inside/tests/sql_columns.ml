@@ -1,0 +1,138 @@
+(* Which column each value of a statement belongs to (lib/sql_columns.ml): the profiler hides by it. The cases are
+   lyn-php's (tests/ProfilerTest.php), those of other databases too: what isn't SQLite's is read all the same. *)
+
+module C = Lyn.Sql_columns
+
+let marks sql = List.length (String.split_on_char '?' sql) - 1
+
+(* the columns of each value, joined; lyn-php's order inside one value isn't ours *)
+let told sql = match (try C.read sql with C.Too_much -> None) with
+  | None -> "nothing"
+  | Some l -> String.concat " " (List.map (fun c -> String.concat "+" (List.sort compare c)) (Array.to_list l))
+let sorted want = String.concat " " (List.map (fun c -> String.concat "+" (List.sort compare (String.split_on_char '+' c))) (String.split_on_char ' ' want))
+let is (sql, want) = Test.check (Printf.sprintf "%s: %S, not %S" sql (told sql) (sorted want)) (told sql = sorted want)
+
+let cases =
+  [
+    ({q|INSERT INTO t (a, secret, b) VALUES (1, ?, ?)|q}, {q|secret b|q});
+    ({q|INSERT INTO t (a, secret, b) VALUES ('x, (?', ?, NULL), (?, 'it''s', ?)|q}, {q|secret a b|q});
+    ({q|INSERT INTO t (a, secret, b) VALUES (COALESCE(?, 1, 2), LOWER(?), ?)|q}, {q|a secret b|q});
+    ({q|INSERT INTO t (a, b, secret) VALUES (?, -1.5e3, ?),(?,?,?)|q}, {q|a secret a b secret|q});
+    ({q|INSERT INTO t (a, secret) VALUES (/* , ? */ 1, -- , ?
+ ?)|q}, {q|secret|q});
+    ({q|INSERT INTO t (a, tags, secret) VALUES (1, ARRAY[?, ?], ?)|q}, {q|tags tags secret|q});
+    ({q|INSERT INTO t (a, secret) VALUES (CASE WHEN ? THEN 1 ELSE 2 END, ?)|q}, {q|a secret|q});
+    ({q|INSERT INTO t (a, owner) VALUES (?, (SELECT id FROM u WHERE token = ?))|q}, {q|a owner+token|q});
+    ({q|INSERT INTO "my db"."my (t)" ("a, b", "secret"" (x)") VALUES (1, ?)|q}, {q|secret" (x)|q});
+    ({q|INSERT INTO `s`.`t` (`a`, `VALUES`, `secret`) VALUES (1, 2, ?)|q}, {q|secret|q});
+    ({q|INSERT INTO [dbo].[my t] ([a], [secret (x)]) OUTPUT inserted.id VALUES (1, ?)|q}, {q|secret (x)|q});
+    ({q|insert
+ into	t(a,secret)values(1,?)|q}, {q|secret|q});
+    ({q|INSERT INTO t ("ключ", пароль) VALUES (1, ?)|q}, {q|пароль|q});
+    ({q|INSERT OR REPLACE INTO t (a, secret) VALUES (1, ?)|q}, {q|secret|q});
+    ({q|INSERT IGNORE INTO t (a, secret) VALUE (1, ?)|q}, {q|secret|q});
+    ({q|REPLACE INTO t (a, secret) VALUES (1, ?)|q}, {q|secret|q});
+    ({q|INSERT INTO t AS x (a, secret) OVERRIDING SYSTEM VALUE VALUES (1, ?)|q}, {q|secret|q});
+    ({q|INSERT INTO t (a, secret) VALUES (1, ?) ON CONFLICT (a) DO UPDATE SET b = ?, secret = excluded.secret, c = ? RETURNING id|q}, {q|secret b c|q});
+    ({q|INSERT INTO t (a, secret) VALUES (1, ?) ON DUPLICATE KEY UPDATE a = VALUES(a), secret = ?, b = ?|q}, {q|secret secret b|q});
+    ({q|INSERT INTO t SET a = ?, secret = ?|q}, {q|a secret|q});
+    ({q|INSERT INTO t (a, secret, b) SELECT 1, ?, ? FROM u WHERE id = ? UNION ALL SELECT ?, ?, 3|q}, {q|secret b id a secret|q});
+    ({q|INSERT INTO t (a, secret) (SELECT 1, ? FROM u WHERE id = ?)|q}, {q|secret id|q});
+    ({q|WITH u AS (SELECT id FROM v WHERE n = ?) INSERT INTO t (a, secret) SELECT id, ? FROM u|q}, {q|n secret|q});
+    ({q|INSERT INTO t (a, secret) WITH u AS (SELECT 1 WHERE n = ?) SELECT 1, ? FROM u|q}, {q|n secret|q});
+    ({q|INSERT INTO a (x, y) VALUES (?, ?); UPDATE b SET z = ?|q}, {q|x y z|q});
+    ({q|INSERT INTO t DEFAULT VALUES|q}, {q||q});
+    ({q|INSERT INTO t VALUES (1, ?, ?)|q}, {q|? ?|q});
+    ({q|INSERT INTO t SELECT ?, ? FROM u WHERE id = ?|q}, {q|? ? id|q});
+    ({q|INSERT INTO t (a) VALUES (?, ?)|q}, {q|a ?|q});
+    ({q|INSERT INTO t|q}, {q||q});
+    ({q|INSERT|q}, {q||q});
+    ({q|MERGE INTO t USING (SELECT ? AS [a], ? AS [secret]) AS [s] ON (t.a = s.a) WHEN NOT MATCHED THEN INSERT ([a], [secret]) VALUES ([s].[a], ?);|q}, {q|a secret secret|q});
+    ({q|MERGE INTO t USING (VALUES (1, ?, ?), (?, ?, ?)) AS s (a, secret, b) ON t.a = s.a|q}, {q|secret b a secret b|q});
+    ({q|SELECT * FROM (VALUES (?, ?)) v|q}, {q|? ?|q});
+    ({q|SELECT * FROM (VALUES ROW(?, 1), ROW(2, ?)) AS v (a, secret)|q}, {q|a+? secret+?|q});
+    ({q|SELECT * FROM t WHERE a = 1 AND "t"."secret" = ? OR b <> ? LIMIT ? OFFSET ?|q}, {q|secret b  |q});
+    ({q|SELECT * FROM t WHERE secret IN (?, ?) AND b NOT IN (?) AND c NOT LIKE ? AND ? < d|q}, {q|secret secret b c d|q});
+    ({q|SELECT * FROM t WHERE secret BETWEEN ? AND ? AND ? = b|q}, {q|secret secret b|q});
+    ({q|UPDATE t SET a = a + ?, secret = COALESCE(?, secret), b = CASE WHEN c = ? THEN ? ELSE b END WHERE LOWER(d) = ?|q}, {q|a secret b+c b d|q});
+    ({q|UPDATE t SET a = REPLACE(a, ?, ?), b = INSERT(b, 1, 2, ?), secret = ?|q}, {q|a a b secret|q});
+    ({q|SELECT * FROM t WHERE LOWER(?) = secret|q}, {q|secret|q});
+    ({q|SELECT * FROM t WHERE CAST(? AS TEXT) = secret|q}, {q|secret+TEXT|q});
+    ({q|SELECT * FROM t WHERE (secret, a) = (?, ?) AND b = ?|q}, {q|secret+a secret+a b|q});
+    ({q|SELECT * FROM t WHERE (a, secret) IN ((?, ?), (?, ?))|q}, {q|a+secret a+secret a+secret a+secret|q});
+    ({q|UPDATE t SET (secret, a) = ROW(?, ?), b = ?|q}, {q|secret+a secret+a b|q});
+    ({q|SELECT * FROM t WHERE COALESCE(secret, '') = ? AND ? = COALESCE(b, secret, 'x')|q}, {q|secret b+secret|q});
+    ({q|SELECT * FROM t WHERE ? = LOWER(t.secret) OR ? = b|q}, {q|secret b|q});
+    ({q|SELECT * FROM t WHERE secret || a = ? AND ? IN (b, secret)|q}, {q|secret+a b+secret|q});
+    ({q|SELECT * FROM t WHERE (a = ? OR secret = ?) AND NOT (secret = 1 AND a = 2) AND b = ?|q}, {q|a secret b|q});
+    ({q|SELECT * FROM t WHERE secret IS NOT DISTINCT FROM ? AND SUBSTRING(secret FROM ? FOR 2) = b|q}, {q|secret b+secret|q});
+    ({q|SELECT * FROM t WHERE ? = (SELECT secret FROM u WHERE id = ? LIMIT 1) AND a = ?::text|q}, {q|secret id a|q});
+    ({q|SELECT ARRAY[?], b FROM t WHERE secret && ARRAY[?] AND ARRAY[?, 1] = a AND secret = ANY(ARRAY[?])|q}, {q| secret a secret|q});
+    ({q|UPDATE t SET a = ARRAY[?], secret = ARRAY[b, ?]|q}, {q|a secret+b|q});
+    ({q|SELECT * FROM t WHERE CASE secret WHEN ? THEN 1 WHEN ? THEN ? ELSE ? END = b|q}, {q|b+secret b+secret b b|q});
+    ({q|SELECT * FROM t WHERE CASE ? WHEN 1 THEN 2 WHEN secret THEN a END = b|q}, {q|b+secret|q});
+    ({q|SELECT CASE WHEN secret = ? AND c = ? THEN b WHEN c = ? THEN ? END, CASE a WHEN 1 THEN 2 WHEN ? END FROM t|q}, {q|secret c c  a|q});
+    ({q|INSERT INTO t (a, secret) SELECT ?, ? UNION SELECT ?, ? INTERSECT SELECT ?, ?|q}, {q|a secret a secret a secret|q});
+    ({q|INSERT INTO t (a, secret) (SELECT ?, ?) UNION ALL ((SELECT ?, ?)) ORDER BY 1 LIMIT ?|q}, {q|a secret a secret |q});
+    ({q|INSERT INTO t (a, secret) SELECT u.*, ? FROM u|q}, {q|?|q});
+    ({q|INSERT INTO t (a, secret) SELECT 1, 2 * ? FROM u ON CONFLICT (a) DO UPDATE SET b = ?|q}, {q|secret b|q});
+    ({q|INSERT INTO t (a, secret) (VALUES (?, ?))|q}, {q|a secret|q});
+    ({q|INSERT INTO t (a, secret) WITH u AS (SELECT ? AS x, ? AS y WHERE n = ?), v AS (SELECT 1) SELECT x, ? FROM u|q}, {q|?+x ?+y n secret|q});
+    ({q|INSERT INTO t (a, secret) WITH u (x, secret) AS (VALUES (?, 1)) VALUES (?, ?)|q}, {q|x+secret+? a secret|q});
+    ({q|UPDATE t SET secret = v.x FROM (SELECT ? AS x FROM w WHERE n = ?) v WHERE t.id = ?|q}, {q|?+x n id|q});
+    ({q|SELECT COUNT(*) FROM (SELECT * FROM t WHERE a = ? AND secret = ?) AS s JOIN unnest(?) AS token ON b = ?|q}, {q|a secret token b|q});
+    ({q|WITH secrets AS (INSERT INTO t (a, secret) VALUES (?, ?) RETURNING id), d AS (UPDATE t SET a = ?, secret = ? WHERE b = ?) SELECT 1|q}, {q|a secret a secret b|q});
+    ({q|MERGE INTO t USING (SELECT 1 AS b, ?) AS s ON (t.a = s.a) WHEN MATCHED THEN UPDATE SET c = ?|q}, {q|? c|q}) ]
+
+let () = Test.case "the columns of placeholders" (fun () ->
+  List.iter is cases;
+  is ("SELECT 1 WHERE " ^ String.concat " || " (List.init 60 (fun i -> Printf.sprintf "c%d" (i + 1))) ^ " = ?", String.concat "+" (List.init 50 (fun i -> Printf.sprintf "c%d" (i + 1))) ^ "+?");
+  (* a sign that is only SQLite's: ' is doubled and never escaped *)
+  is ({q|UPDATE t SET a = 'x\', secret = ?|q}, "secret");
+  is ({q|SELECT 'it''s ?' = a, "a""?" = ? FROM t WHERE b ISNULL AND c = ?|q}, {q|a"? c|q});
+  is ({q|SELECT 1 FROM t WHERE b IS ? /* ? ' */ -- ? '|q}, "b");
+  is (")) ] END , ? (", ""))
+
+let () = Test.case "numbers and names count, not the order in the text" (fun () ->
+  List.iter is
+    [ ("INSERT INTO t (a, secret) VALUES (?2, ?1)", "secret a"); ("INSERT INTO t (a, secret) VALUES (?2, ?)", "? a secret"); ("SELECT 1 WHERE a = ?1 AND secret = ?1 AND b = ?2", "a+secret b");
+      ("SELECT 1 WHERE a = ?3", "? ? a"); ("INSERT INTO t (a, secret) VALUES (:v, ?) ON CONFLICT DO UPDATE SET n = :v", "a+n secret"); ("UPDATE t SET a = @x, secret = $y, b = :x WHERE c = @x", "a+c secret b");
+      ("UPDATE t SET a = :a, b = ?, secret = :a", "a+secret b"); ("SELECT 1 WHERE secret = ?1 OR ?1 = b OR c = ?", "b+secret c") ];
+  (* a number no statement has *)
+  Test.same (told "SELECT ?0") "nothing";
+  Test.same (told "SELECT ?99999999") "nothing";
+  Test.same (told "SELECT ?99999999999999999999") "nothing")
+
+let () = Test.case "when unsure, nothing is told" (fun () ->
+  (* another number of values than the statement has *)
+  Test.same (C.of_values "SELECT 1 WHERE a = ?" 3) [| [ "?" ]; [ "?" ]; [ "?" ] |];
+  Test.same (C.of_values "SELECT 1 WHERE a = ?" 1) [| [ "a" ] |];
+  List.iter (fun sql -> Test.same (C.of_values sql 1) [| [ "?" ] |])
+    [ "SELECT 1 WHERE a = ? AND b = 'x"; "SELECT 1 WHERE \"a = ?"; "SELECT 1 WHERE `a = ?"; "SELECT (SELECT * FROM t) = ?"; "SELECT (SELECT t.* FROM t) = ?"; 
+      "UPDATE t SET a = '" ^ String.make 200_000 'x' ^ "', secret = ?"; "UPDATE t SET " ^ String.make 600 'a' ^ " = ?"; String.make 600 '(' ^ "a = ?" ];
+  Test.check "(TABLE t)" (List.mem "?" (C.of_values "SELECT 1 WHERE (TABLE t) = ?" 1).(0)))
+
+(* The time of the processor: that of the clock depends on what else the computer does. Under make coverage each step
+   is noted, so there it is only looked whether they end. *)
+let soon what f =
+  let t = Sys.time () in
+  f ();
+  let took = Sys.time () -. t in
+  Test.check (Printf.sprintf "%s took %.2f s" what took) (took < 1. || Sys.getenv_opt "BISECT_FILE" <> None)
+
+let () = Test.case "long statements are read in under a second" (fun () ->
+  let repeat n s = String.concat "" (List.init n (fun _ -> s)) in
+  let length = 190_000 in
+  soon "16,383 rows" (fun () ->
+      let l = C.of_values ("INSERT INTO t (a, secret) VALUES " ^ repeat 16_382 "(?,?)," ^ "(?,?)") 32_766 in
+      Test.same (l.(32_764), l.(32_765)) ([ "a" ], [ "secret" ]));
+  List.iter
+    (fun (part, start) ->
+      let sql = start ^ repeat (length / String.length part) part in
+      soon (String.sub (sql ^ String.make 40 ' ') 0 40) (fun () -> ignore (C.of_values sql (marks sql))))
+    [ ("(", ""); ("CASE ", ""); ("[x", ""); ("? ", ""); ("? a ", ""); (":a", ""); ("INSERT(", ""); ("INSERT(a ", ""); ("REPLACE(a,", ""); ("INSERT INTO t OUTPUT a ", ""); ("$a ", ""); ("(?)", ""); ("a=?1 OR ", "");
+      ("VALUES (?),", ""); ("(VALUES (?)) AS s (a) ", ""); ("CASE a WHEN ? END ", ""); ("UNION SELECT ?, ? ", "INSERT INTO t (a, b) SELECT 1, 2 "); ("?,", repeat 490 "a = ("); ("b", repeat 40_000 "? "); ("it''s ", "UPDATE t SET a = '");
+      ("/*", ""); ("\"", ""); ("- ", ""); ("a+", "SELECT ? = ") ];
+  let names = String.concat "," (List.init 20_000 (fun i -> Printf.sprintf "b%d=?" i)) in
+  let sql = String.concat "" (List.init 490 (fun i -> Printf.sprintf "a%d = (" i)) ^ names in
+  soon "nested names" (fun () -> ignore (C.of_values sql 20_000)))
