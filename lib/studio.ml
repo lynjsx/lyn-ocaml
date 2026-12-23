@@ -465,7 +465,7 @@ let db_query r =
         let t0 = Unix.gettimeofday () in
         let changed = ref 0 in
         let run () = Sql.using (fun db -> let before = Sqlite.total_changes db in Sqlite.limited db !query_seconds (fun () -> Sql.batch sql); changed := Sqlite.total_changes db - before) in
-        if (try snd (Sql.without_leftovers run) with Sqlite.Too_long -> too_long ()) then error 422 "Nothing was kept: this began a transaction and didn't end it, so it was rolled back. End it with COMMIT"
+        if (try snd (Sql.without_leftovers run) with Sqlite.Too_long -> too_long ()) then error 422 "This began a transaction and didn't end it, so what it did since then was rolled back. End it with COMMIT"
         else json (Obj [ ("type", Str "statement"); ("affected", Json.int !changed); ("durationMs", ms t0) ])
     | None ->
         let t0 = Unix.gettimeofday () in
