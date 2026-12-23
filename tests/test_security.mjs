@@ -66,6 +66,10 @@ let Index ?(q = "") () =
 [@route "GET", "/orders"] [@permission "orders.edit"] let Orders () = <p>orders</p>
 [@route "GET", "/sign-in"] let Sign_in () = <p>sign in</p>
 [@route "GET", "/broken"] let Broken () = failwith "hunter2"
+[@route "GET", "/go"] let Go ~next () = Page.redirect next; <p>gone</p>
+[@route "GET", "/form"] let Form ?(q = "") () =
+  <form><textarea value={q} name="a" /><textarea value={true} name="b" /><textarea value={(None : string option)} name="c">old</textarea><textarea value={5} name="d" />
+    <select value={q} name="e"><option value="x" selected>X</option><option value={"\n<y>"}>Y</option><option value={"\n<y>"}>Y2</option></select></form>
 [@route "GET", "/n/:id"] let N ~(id : int) () = <p>{id}</p>
 [@route "GET", "/slow/:name"] let Slow ~name () = Page.title name; Thread.delay 0.05; <p>{name} {who ()}</p>
 
@@ -205,8 +209,17 @@ for (const u of ['/n/1%0a', '/n/0x10', '/n/1e3', '/n/99999999999999999999', '/n/
 same((await get('/n/12')).status, 200, '/n/12 is');
 
 // ---- addresses, files ----
-for (const u of ['//evil.example', 'https://evil.example', '/\\evil.example', 'javascript:alert(1)', '/%09/evil.example']) { const r = await get('/api/away?next=' + encodeURIComponent(decodeURIComponent(u))); check(r.status === 500 && !r.headers.location, `no redirect to ${u}`, r.headers.location); }
-same((await get('/api/away?next=/mine')).headers.location, '/mine', 'one within the site works');
+// (as the address is sent: a character that a server leaves out of a header would make another address of what was checked)
+const elsewhere = ['//evil.example', 'https://evil.example', 'http:/evil.example', 'http:evil.example', '/\\evil.example', '\\\\evil.example', 'javascript:alert(1)', '', 'evil.example', ' //evil.example', ' /mine', '/mine evil',
+  ...['\t', '\n', '\r', '\r\n', '\0', '\x01', '\x0b', '\x1f', '\x7f'].flatMap(c => [`/${c}/evil.example`, `${c}//evil.example`, `/mine${c}`, `/${c}\\evil.example`])];
+for (const at of ['/api/away', '/go']) for (const u of elsewhere) { const r = await get(`${at}?next=${encodeURIComponent(u)}`); check(r.status === 500 && !r.headers.location, `${at}: no redirect to ${JSON.stringify(u)}`, [r.status, r.headers.location]); }
+for (const at of ['/api/away', '/go']) for (const u of ['/mine', '/', '/a?b=//evil.example&c=http://x', '/a//b', '/@evil.example', '/%09/evil.example']) same((await get(`${at}?next=${encodeURIComponent(u)}`)).headers.location, u, `${at}: ${u} is within the site`);
+// a form as it is served, without any script: what a browser's parser makes of it is what was asked for
+const area = (page, name) => page.match(new RegExp(`<textarea name="${name}">([^]*?)</textarea>`))?.[1].replace(/\r\n?/g, '\n').replace(/^\n/, '').replaceAll('&lt;', '<').replaceAll('&gt;', '>');
+const form = (await get('/form?q=' + encodeURIComponent('\n<y>'))).text;
+same(['a', 'b', 'c', 'd'].map(n => area(form, n)), ['\n<y>', '1', '', '5'], 'the text of a <textarea value={...}>, its first line break too');
+same([...form.matchAll(/<option[^>]*?( selected[^>]*)?>([^<]*)/g)].filter(m => m[1]).map(m => m[2]), ['Y'], '<select value={...}>: that option, once, and no other');
+same([area((await get('/form')).text, 'a'), area((await get('/form?q=%0D%0Aa')).text, 'a')], ['', '\na'], 'an empty one, and a Windows line break');
 const split = await get('/api/header?v=' + encodeURIComponent('a\r\nSet-Cookie: x=1')); check(!split.headers['set-cookie'] && split.status === 500, 'a header can\'t be two');
 const csv = await get('/api/csv');
 same(csv.text, `'=1+1,-5,'@x,"a,b","say ""x"""\r\n`, 'CSV: no formulas, numbers stay numbers');

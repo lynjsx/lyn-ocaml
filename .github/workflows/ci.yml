@@ -30,6 +30,8 @@ jobs:
       - if: runner.os == 'macOS'
         run: brew install ocaml dune
       - run: ocamlfind ocamlopt -version || ocamlopt -version
+      - run: npm ci --ignore-scripts
+        working-directory: tests/pages
       - run: make
       - run: make check-demos
       - run: make test
@@ -54,6 +56,8 @@ jobs:
           opam init --bare --disable-sandboxing --no-setup -y
           opam switch create cov ocaml-system -y
           opam install --switch=cov -y dune ocamlfind bisect_ppx
+      - run: npm ci --ignore-scripts
+        working-directory: tests/pages
       - run: opam exec --switch=cov -- make coverage
         env:
           # points, just under what was measured (90.40 % of the library, 99.47 % of the changed code at 33ee53b)
