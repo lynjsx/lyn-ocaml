@@ -166,6 +166,32 @@ let () = Test.case "a mail's long lines" (fun () ->
   Test.same (List.map w [ 0; 1; 76; 77; 152; 153 ]) [ [ 0 ]; [ 1 ]; [ 76 ]; [ 76; 1 ]; [ 76; 76 ]; [ 76; 76; 1 ] ];
   Test.same (List.length (soon "2 MB" (fun () -> w 2_000_000))) 26_316)
 
+let () = Test.case "a job that another worker takes between the look and the claim isn't taken twice" (fun () ->
+  let module Q = Lyn.Queue in
+  let opened = !Sql.opened and was = !Q.ready and trace = !Sql.trace and ran = ref [] in
+  Q.register "inside contested" ~queue:"inside" ~tries:3 (fun _ -> ran := Q.current () :: !ran);
+  Fun.protect
+    ~finally:(fun () -> Sql.opened := opened; Q.ready := was; Sql.trace := trace; Hashtbl.remove Q.defs "inside contested")
+    (fun () ->
+      (* what runs when others comes right after each time that a job was read to be claimed; and the rows then *)
+      let claims n others =
+        Sql.opened := Some (Lyn.Sqlite.open_memory ()); Q.ready := false; ran := [];
+        for _ = 1 to n do ignore (Q.push { name = "inside contested"; args = [] }) done;
+        Sql.trace := Some (fun sql _ rows _ -> if rows = 1 && Test.contains sql "SELECT * FROM lyn_jobs WHERE status = 'waiting'" then others (Sql.count "SELECT min(id) FROM lyn_jobs WHERE status = 'waiting'" []));
+        let found = Fun.protect ~finally:(fun () -> Sql.trace := trace) Q.work in
+        (found, List.rev !ran, Sql.all "SELECT * FROM lyn_jobs ORDER BY id" [] (fun r -> Printf.sprintf "%s %d" (Sql.text r "status") (Sql.int r "tries"))) in
+      let take id = ignore (Sql.run "UPDATE lyn_jobs SET status = 'running', tries = tries + 1, owner = 1 WHERE id = ?" [ `Int id ]) in
+      let set what id = ignore (Sql.run ("UPDATE lyn_jobs SET " ^ what ^ " WHERE id = ?") [ `Int id ]) in
+      Test.same (claims 2 ignore) (2, [ 1; 2 ], [ "done 1"; "done 1" ]);
+      Test.same (claims 1 take) (0, [], [ "running 1" ]);
+      Test.same (claims 3 (fun id -> if id = 1 then take id)) (2, [ 2; 3 ], [ "running 1"; "done 1"; "done 1" ]);
+      Test.same (claims 3 take) (0, [], [ "running 1"; "running 1"; "running 1" ]);
+      Test.same (claims 1 (set "due = due + 60")) (0, [], [ "waiting 0" ]);
+      Test.same (claims 1 (fun id -> ignore (Sql.run "DELETE FROM lyn_jobs WHERE id = ?" [ `Int id ]))) (0, [], []);
+      (* others are always faster: it gives up, and looks again later *)
+      let n, ids, _ = claims 101 (fun id -> if id <= 100 then take id) in
+      Test.same (n, ids) (0, [])))
+
 let () = Test.case "a job that leaves a transaction open has failed, and what it wrote is gone" (fun () ->
   let module Q = Lyn.Queue in
   Q.register "inside leaves" ~queue:"inside" ~tries:1 (fun _ -> Sql.batch "BEGIN"; Sql.batch "CREATE TABLE inside_left (a)");

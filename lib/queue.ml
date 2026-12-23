@@ -123,12 +123,17 @@ let work_one ?(queues = []) () =
   write_rest ();
   let number = my_number () in
   let only = if queues = [] then "" else " AND queue IN (" ^ String.concat ", " (List.map (fun _ -> "?") queues) ^ ")" in
-  let next =
-    Sql.transaction (fun () ->
-        match Sql.one ("SELECT * FROM lyn_jobs WHERE status = 'waiting' AND due <= ?" ^ only ^ " ORDER BY due, id LIMIT 1") (`Float (Unix.gettimeofday ()) :: List.map (fun q -> `Text q) queues) (fun r -> (entry r, Sql.text r "args")) with
-        | Some (e, args) -> ignore (Sql.run "UPDATE lyn_jobs SET status = 'running', tries = tries + 1, owner = ? WHERE id = ?" [ `Int number; `Int e.id ]); Some (e, args)
-        | None -> None)
+  let now = `Float (Unix.gettimeofday ()) in
+  (* (taken only while it still waits: another worker may have it since it was read, and then the next one is looked for) *)
+  let rec take tries =
+    match Sql.one ("SELECT * FROM lyn_jobs WHERE status = 'waiting' AND due <= ?" ^ only ^ " ORDER BY due, id LIMIT 1") (now :: List.map (fun q -> `Text q) queues) (fun r -> (entry r, Sql.text r "args")) with
+    | None -> None
+    | Some (e, _) as job ->
+        if Sql.run "UPDATE lyn_jobs SET status = 'running', tries = tries + 1, owner = ? WHERE id = ? AND status = 'waiting' AND due <= ?" [ `Int number; `Int e.id; now ] = 1 then job
+        else if tries > 1 then take (tries - 1)
+        else None
   in
+  let next = Sql.transaction (fun () -> take 100) in
   match next with
   | None -> false
   | Some (e, args) ->
