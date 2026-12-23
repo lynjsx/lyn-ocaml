@@ -53,10 +53,12 @@ type upload = { name : string; kind : string; bytes : string }
 let safe_name raw =
   let base = match String.rindex_opt (String.map (fun c -> if c = '\\' then '/' else c) raw) '/' with Some i -> String.sub raw (i + 1) (String.length raw - i - 1) | None -> raw in
   let s = String.map (fun c -> match c with 'a' .. 'z' | 'A' .. 'Z' | '0' .. '9' | '-' | '_' | '.' -> c | _ -> '_') base in
-  let rec strip s = if s <> "" && s.[0] = '.' then strip (String.sub s 1 (String.length s - 1)) else s in
+  (* the dots it begins with, all at once: a visitor can send a million *)
+  let strip s = let n = String.length s in let rec dots i = if i < n && s.[i] = '.' then dots (i + 1) else i in let i = dots 0 in String.sub s i (n - i) in
   let s = strip s in
   let n = String.length s in
-  if s = "" then "file" else if n > 120 then String.sub s (n - 120) 120 |> strip else s
+  let s = if n > 120 then strip (String.sub s (n - 120) 120) else s in
+  if s = "" then "file" else s
 
 let sniff name bytes =
   let has p = String.starts_with ~prefix:p bytes in

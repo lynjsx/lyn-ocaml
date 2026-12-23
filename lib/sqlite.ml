@@ -124,7 +124,7 @@ let scalar_string ?(default = "") conn sql params =
 
 let on_commit conn fn =
   with_lock conn (fun () ->
-    if conn.tx_depth > 0 then conn.commit_hooks <- conn.commit_hooks @ [ fn ]
+    if conn.tx_depth > 0 then conn.commit_hooks <- fn :: conn.commit_hooks
     else fn ())
 
 let transaction conn f =
@@ -146,7 +146,7 @@ let transaction conn f =
                (try c_exec_batch conn.db "ROLLBACK" with _ -> ());
                conn.commit_hooks <- [];
                raise exn);
-            hooks_to_run := conn.commit_hooks;
+            hooks_to_run := List.rev conn.commit_hooks;
             conn.commit_hooks <- [])
           else c_exec_batch conn.db ("RELEASE SAVEPOINT " ^ sp);
           v

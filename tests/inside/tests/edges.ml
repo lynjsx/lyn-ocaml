@@ -52,6 +52,34 @@ let () = Test.case "more events than are kept: a page that missed some asks for 
   let missed = ask first and seen = ask a in
   Test.same (has missed "inside a", has missed "inside b", has seen "inside a", has seen "inside b") (true, true, false, true))
 
+(* the time of the processor; under make coverage only whether they end *)
+let soon what f =
+  let t = Sys.time () in
+  let x = f () in
+  let took = Sys.time () -. t in
+  Test.check (Printf.sprintf "%s took %.2f s" what took) (took < 1. || Sys.getenv_opt "BISECT_FILE" <> None);
+  x
+
+let () = Test.case "a file's name of a million dots, and what it is without them" (fun () ->
+  let sent name =
+    let body = "--b\r\nContent-Disposition: form-data; name=\"f\"; filename=\"" ^ name ^ "\"\r\n\r\nx\r\n--b--" in
+    match H.Request.form (H.Request.make ~headers:[ ("Content-Type", "multipart/form-data; boundary=b") ] ~body "POST" "/") with _, [ ("f", f) ] -> f.name | _ -> "no file"
+  in
+  let dots = String.make 1_000_000 '.' in
+  Test.same (soon "a million dots" (fun () -> List.map sent [ dots; dots ^ "tea.txt"; "a" ^ dots ])) [ "file"; "tea.txt"; "file" ];
+  Test.same (List.map H.safe_name [ ""; "."; "..a"; "a."; "../.."; "../.b"; "C:\\x\\.c d"; String.make 130 'a' ^ ".txt"; "a" ^ String.make 100 '.' ^ String.make 100 'b' ]) [ "file"; "file"; "a"; "a."; "file"; "b"; "c_d"; String.make 116 'a' ^ ".txt"; String.make 100 'b' ])
+
+let () = Test.case "what waits for the end of a transaction: in order, thousands of them, and nothing after a rollback" (fun () ->
+  let said = ref [] in
+  let say i = Sql.after_commit (fun () -> said := i :: !said) in
+  soon "50,000" (fun () -> Sql.transaction (fun () -> for i = 1 to 50_000 do say i done; Test.same !said []));
+  Test.same (List.length !said, List.rev !said = List.init 50_000 (fun i -> i + 1)) (50_000, true);
+  said := [];
+  (try Sql.transaction (fun () -> say 1; failwith "no") with Failure _ -> ());
+  Sql.transaction (fun () -> say 2; Sql.transaction (fun () -> say 3); say 4);
+  say 5;
+  Test.same (List.rev !said) [ 2; 3; 4; 5 ])
+
 let () = Test.case "a mail's long lines" (fun () ->
   let w n = List.map String.length (String.split_on_char '\n' (Lyn.Mail.wrap (String.make n 'a'))) in
   Test.same (List.map w [ 0; 1; 76; 77; 152; 153 ]) [ [ 0 ]; [ 1 ]; [ 76 ]; [ 76; 1 ]; [ 76; 76 ]; [ 76; 76; 1 ] ])
