@@ -27,7 +27,7 @@ let in_tmp f =
   R.fetcher := fake;
   Hashtbl.reset answers;
   Hashtbl.reset R.commits;
-  Fun.protect ~finally:(fun () -> Sys.chdir here; R.fetcher := before) (fun () -> f dir)
+  Fun.protect ~finally:(fun () -> Sys.chdir here; R.fetcher := before; R.remove dir) (fun () -> f dir)
 
 let () = Test.case "repositories, branches and files it accepts" (fun () ->
   Test.same (List.map (fun r -> refused (fun () -> R.check_repo r) = "") [ "o/r"; "O-1/r.x_y"; ".o/r"; "o/.r"; "o"; "o/r/x"; "o/"; "/r"; "ö/r"; "o r/x" ]) [ true; true; false; false; false; false; false; false; false; false ];

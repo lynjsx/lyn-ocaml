@@ -188,7 +188,7 @@ let () = Test.case "the permissions Studio's data names, and data that isn't wha
   let dir = Filename.concat (Filename.get_temp_dir_name ()) (Printf.sprintf "lyn-perms-%d" (Unix.getpid ())) in
   Sql.mkdir dir;
   let put text = let f = Filename.concat dir "studio.json" in Out_channel.with_open_bin f (fun oc -> output_string oc text); f in
-  Fun.protect ~finally:(fun () -> Unix.putenv "LYN_STUDIO_DATA" "") (fun () ->
+  Fun.protect ~finally:(fun () -> Unix.putenv "LYN_STUDIO_DATA" ""; Lyn.Remote.remove dir) (fun () ->
       Unix.putenv "LYN_STUDIO_DATA" (put {|{"permissions":[{"key":"a.b","sources":[{"kind":"x"}]},{"key":3},{"sources":[]}]}|});
       Test.same (C.studio_permissions ()) [ ("a.b", [ Json.Obj [ ("kind", Str "x") ] ]) ];
       Unix.putenv "LYN_STUDIO_DATA" (put "[1, 2]");

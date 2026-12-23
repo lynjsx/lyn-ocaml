@@ -109,7 +109,8 @@ let () = Test.case "a database file that isn't one is an error, never an empty d
       Sql.opened := opened;
       Lyn.Rbac.present := present;
       Hashtbl.remove Lyn.Config.file "DATABASE";
-      Sys.remove file)
+      (* (macOS's SQLite leaves the last two) *)
+      List.iter (fun s -> Lyn.Remote.remove (file ^ s)) [ ""; "-wal"; "-shm" ])
     (fun () ->
       let failure f = match f () with _ -> "no failure" | exception Failure m -> m in
       let junk = "SQLite open error: file is not a database" in
@@ -196,10 +197,18 @@ let () = Test.case "whether somebody answers at a port" (fun () ->
   listen s 9;
   let answers = List.map (fun a -> Lyn.Server.taken a port) [ inet_addr_loopback; inet_addr_any ] in
   close s;
-  Test.same_text (String.concat " " (List.map string_of_bool (quiet :: answers))) "false true true")
+  Test.same_text (String.concat " " (List.map string_of_bool (quiet :: answers))) "false true true";
+  (* IPv6, where this computer has it *)
+  match let s = socket ~cloexec:true PF_INET6 SOCK_STREAM 0 in (try bind s (ADDR_INET (inet6_addr_loopback, 0)); listen s 9; s with e -> close s; raise e) with
+  | exception Unix_error _ -> ()
+  | s ->
+      let port = match getsockname s with ADDR_INET (_, p) -> p | ADDR_UNIX _ -> 0 in
+      let l = List.map (fun a -> Lyn.Server.taken a port) [ inet6_addr_loopback; inet6_addr_any ] in
+      close s;
+      Test.same l [ true; true ])
 
 let () = Test.case "JSON's \\u: pairs, half a pair, and what isn't one" (fun () ->
   let module J = Lyn.Json in
   let read s = match J.parse ("\"" ^ s ^ "\"") with Ok (Str t) -> t | Ok _ -> "?" | Error _ -> "wrong" in
-  Test.same_text (String.concat "|" (List.map read [ {|\ud83d\ude00|}; {|\ud800|}; {|\udc00x|}; {|\ud800\u0041|}; {|\ud800\ud83d\ude00|}; {|\ud800\ud800|}; {|\ud800x|}; {|\ud800\n|}; {|\u00e9|}; {|\u1_23|}; {|\u12|}; {|\uzzzz|}; {|\ud800\u12|}; {|\udbff\udfff|} ]))
-    "😀|�|�x|�A|�😀|��|�x|�\n|é|wrong|wrong|wrong|wrong|\u{10FFFF}")
+  Test.same_text (String.concat "|" (List.map read [ {|\ud83d\ude00|}; {|\ud800|}; {|\udc00x|}; {|\ud800\u0041|}; {|\ud800\ud83d\ude00|}; {|\ud800\ud800|}; {|\ud800x|}; {|\ud800\n|}; {|\u00e9|}; {|\u1_23|}; {|\u12|}; {|\uzzzz|}; {|\ud800\ue000|}; {|\ud800\u12|}; {|\udbff\udfff|} ]))
+    "😀|�|�x|�A|�😀|��|�x|�\n|é|wrong|wrong|wrong|�\u{E000}|wrong|\u{10FFFF}")

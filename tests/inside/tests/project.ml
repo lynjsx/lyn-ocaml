@@ -13,7 +13,7 @@ let in_tmp name f =
   (try Unix.mkdir dir 0o755 with Unix.Unix_error (EEXIST, _, _) -> ());
   let here = Sys.getcwd () in
   Sys.chdir dir;
-  Fun.protect ~finally:(fun () -> Sys.chdir here) (fun () -> f dir)
+  Fun.protect ~finally:(fun () -> Sys.chdir here; Lyn.Remote.remove dir) (fun () -> f dir)
 
 let write p text = Sql.mkdir (Filename.dirname p); Out_channel.with_open_bin p (fun oc -> output_string oc text)
 

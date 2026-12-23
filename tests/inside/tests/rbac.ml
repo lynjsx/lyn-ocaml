@@ -113,4 +113,6 @@ let () = Test.case "no tables yet: nothing is there, and a change that is refuse
   Test.check "a role that isn't there" (Test.contains (refused (fun () -> R.save_group ~name:"y" ~description:"" [ Json.get_int r "id"; 99 ] [])) "Role #99 not found");
   Test.same (R.groups ()) [];
   Test.check "a role by its id" (Test.contains (refused (fun () -> R.save_role ~id:99 ~name:"x" ~description:"" [])) "Role #99 not found");
+  Test.check "a group by its id" (Test.contains (refused (fun () -> R.save_group ~id:99 ~name:"y" ~description:"" [] [])) "User group #99 not found");
+  Test.same (List.length (R.roles ()), R.groups ()) (1, []);
   ignore (R.delete_role (Json.get_int r "id")))

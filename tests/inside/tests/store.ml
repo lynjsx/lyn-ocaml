@@ -143,6 +143,17 @@ let () = Test.case "runs: one that ended without a word, a task that is gone, a 
           Test.check "taken" (A.flock lock true);
           A.run_ended (A.run_started "a") ~tasks:[ "a" ] ~ms:1. None);
       Test.same_text (error "a") "it";
+      (* Studio isn't open any more when it ends: nothing is noted, and its file goes *)
+      let r = A.run_started "a" in
+      Unix.putenv "LYN_ENV" "production";
+      A.run_ended r ~tasks:[ "a" ] ~ms:1. (Some "in production");
+      Unix.putenv "LYN_ENV" "development";
+      Test.same_text (error "a") "it";
+      Test.same (List.map Filename.basename (A.files dir ".run")) [ A.stamp 5. ^ "0a0b0c0e-" ^ A.key "c" ^ ".run"; "other.run" ];
+      if Unix.geteuid () <> 0 then (
+        Unix.chmod dir 0o500;
+        Test.same (A.run_started "a" = None) true;
+        Unix.chmod dir 0o700);
       Lyn.Remote.remove dir;
       write dir "a file";
       Test.same (A.run_started "a" = None) true))

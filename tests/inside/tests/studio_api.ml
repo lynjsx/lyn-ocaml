@@ -94,7 +94,8 @@ let () = Test.case "a table SQLite lists but can't count: that table says why, t
       Option.iter Lyn.Sqlite.close !Sql.opened;
       Sql.opened := opened;
       Hashtbl.remove Lyn.Config.file "DATABASE";
-      Sys.remove file)
+      (* (macOS's SQLite leaves the last two) *)
+      List.iter (fun s -> Lyn.Remote.remove (file ^ s)) [ ""; "-wal"; "-shm" ])
     (fun () ->
       (* a full-text table whose rows are in a table that isn't there: SQLite lists it, and counting it fails *)
       Sql.batch "CREATE TABLE plain (x); CREATE VIRTUAL TABLE shapes USING fts5(x, content='missing');";
@@ -253,7 +254,7 @@ let () = Test.case "numbers past 2^53 and the smallest one, the overview's error
   Sql.mkdir dir;
   let f = Filename.concat dir "studio.json" in
   Out_channel.with_open_bin f (fun oc -> output_string oc {|{"files":["ui/pages/index.lyno",3,null]}|});
-  Fun.protect ~finally:(fun () -> Unix.putenv "LYN_STUDIO_DATA" "") (fun () ->
+  Fun.protect ~finally:(fun () -> Unix.putenv "LYN_STUDIO_DATA" ""; Lyn.Remote.remove dir) (fun () ->
       Unix.putenv "LYN_STUDIO_DATA" f;
       Test.same (S.project_files ()) [ "ui/pages/index.lyno" ]))
 

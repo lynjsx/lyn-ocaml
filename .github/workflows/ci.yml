@@ -80,6 +80,7 @@ jobs:
         working-directory: tests/pages
       - run: opam exec --switch=cov -- make coverage
         env:
-          # points, just under what was measured (90.40 % of the library, 99.47 % of the changed code at 33ee53b)
-          COVERAGE_MIN_LIBRARY: '90'
-          COVERAGE_MIN_CHANGED: '99'
+          # points, just under what was measured. What can't be: a live demo's page is drawn by a program that may write
+          # no file, also none of bisect_ppx's, and macOS's half of what confines it runs on macOS only
+          COVERAGE_MIN_LIBRARY: '91'
+          COVERAGE_MIN_CHANGED: '98'

@@ -43,5 +43,7 @@ let () = Test.case "the option of a select" (fun () ->
   Test.same (chosen (Str "g") [ el "optgroup" [ ("label", Str "G") ] [ frag [ Marked ("0", option (Some "g") "in a group") ] ] ]) [ "in a group" ];
   Test.same (chosen (Str "q") [ Plain (component "O", option (Some "q") "of a component"); Island (component "P", option (Some "q") "of another") ]) [ "of a component" ];
   Test.same (chosen (Str "xy") [ el "option" [] [ frag [ text "x"; Marked ("1", text "y") ] ] ]) [ "x" ];
+  Test.same (chosen (Str "xz") [ text "\n"; el "option" [] [ el "b" [] [ text "x" ]; text "z" ]; option (Some "xz") "again" ]) [ "" ];
+  Test.same (chosen (Str "") [ option (Some "a") "A"; el "option" [ ("value", Bool true) ] [ text "any" ] ]) [ "any" ];
   (* without value={...} nothing is changed *)
   Test.same (html (el "select" [] [ option ~more:[ ("selected", Bool true) ] (Some "z") "Z" ])) "<select><option value=\"z\" selected=\"\">Z</option></select>")

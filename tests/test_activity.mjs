@@ -26,6 +26,7 @@ const call = async (fn, args = [null]) => (await rpc(s, 'Ui.Pages.Index.' + fn, 
 const dir = app('activity', {
   'work.lyno': `
 let () = Sql.migrate [ ("runs_001", "CREATE TABLE runs (id INTEGER PRIMARY KEY, name TEXT NOT NULL, note TEXT NOT NULL)") ]
+let () = if Sys.file_exists "broken" then exit 4
 let ran ?(note = "") name = ignore (Sql.insert "INSERT INTO runs (name, note) VALUES (?, ?)" [ \`Text name; \`Text note ])
 let runs name = Sql.count "SELECT count(*) FROM runs WHERE name = ?" [ \`Text name ]
 
@@ -56,7 +57,7 @@ let asks () =
 let never () = ran "never"
 
 [@schedule "0 0 29 2 *"]
-let leap () = ran "leap"
+let leap () = at_exit (fun () -> Live.send "as it ends"); ran "leap"
 
 [@schedule "0 4 * * *"]
 let leaves () = Sql.batch "BEGIN"; ran "leaves"
@@ -187,6 +188,13 @@ try {
   same(await go('Work.tells'), [200, true, 'ran', null], 'one that sends an event and a mail');
   same([(await get('live')).json.events[0].channel, (await sent()).map(m => m.subject)], ['from the task', ['From the task']], 'both are there, though it ran in another process');
 
+  same(await go('Work.leap'), [200, true, 'ran', null], 'one that has something to say as it ends');
+  await until('that comes too, after its result', async () => (await get('live')).json.events.some(e => e.channel === 'as it ends'));
+  fs.writeFileSync(path.join(dir, 'broken'), '');
+  same(await go('Work.sweep'), [200, false, 'failed', 'The task ended its process (exit code 4)'], 'a program that ends before it comes to its task');
+  same([(await task('Work.sweep')).lastRun.status, (await task('Work.sweep')).lastRun.error], ['failed', 'The task ended its process (exit code 4)'], 'is a run that failed too');
+  fs.rmSync(path.join(dir, 'broken'));
+
   // twice at once: one effect; two different ones run beside each other
   const slow = Promise.allSettled([post('schedules/run', { id: 'Work.slow' }), post('schedules/run', { id: 'Work.slow' })]); // the server that they ask is replaced meanwhile
   await until('it runs', async () => (await task('Work.slow')).running && (await call('runs', ['slow'])).result);
@@ -284,6 +292,8 @@ const mailed = async to => { const r = await call('send', [to, 'x', '', 1]); sam
 const day = Math.round(Date.now() / 1000) + 86400;
 fs.writeFileSync(keep, JSON.stringify({ machine: os.hostname(), until: day }), { mode: 0o600 });
 await alone({ LYN_ENV: 'production' }, async () => { await mailed('a@example.com'); });
+const nobody = await run([], { bin: path.join(dir, 'dist/app'), cwd: dir, env: { LYN_ENV: 'production', APP_KEY: '0123456789abcdef0123456789abcdef', LYN_RUN_TASK: 'nobody' } });
+same([nobody.code, /there is no scheduled task nobody/.test(nobody.out)], [1, true], 'a task that isn\'t there any more');
 same(mailFiles(), 0, 'in production nothing is kept, although on.json is there');
 await alone({}, async () => { await mailed('a@example.com'); });
 same(mailFiles(), 0, 'nor by a program that isn\'t told where it is (that is production)');
@@ -320,8 +330,9 @@ const down = app('activity-down', {
   'work.lyno': '[@schedule "0 3 * * *"]\nlet sweep () = ignore @@ Sql.run "INSERT INTO runs (name) VALUES (?)" [ `Text "x" ]\n[@job]\nlet work (name : string) = Log.info "%s" name\n',
   'ui/pages/index.lyno': `
 [@server] [@public] let send to_ = Mail.send ~to_ ~subject:"x" "y"
+[@server] [@public] let later name = ignore (Queue.push (Work.work_job name))
 [@route "GET", "/"]
-let Index () = <main><button onClick={fun _ -> send "a"}>x</button></main>
+let Index () = <main><button onClick={fun _ -> send "a"}>x</button><button onClick={fun _ -> later "a"}>y</button></main>
 `,
 }, { name: 'Down' });
 same((await run(['build', down])).code, 0, 'lyno build');
@@ -341,6 +352,9 @@ await alone({ LYN_ENV: 'development', DATABASE: junk, MAIL_COMMAND: '' }, async 
   fs.rmSync(junk);
   await run(['-batch', junk, 'CREATE TABLE back (x)'], { bin: 'sqlite3' });
   same([(await get('overview')).json.dbConnected, (await get('db/tables')).json.tables.map(t => t.name)], [true, ['back']], 'once it is back, so is Studio');
+  same((await call('later', ['tea'])).ok, true, 'a job is taken');
+  await until('the queue works too, without a restart', () => /\btea\b/.test(s.log));
+  same((await get('queue')).json.stats.pending, 0, 'and has nothing more to do');
   // a listed table that can't be read
   same((await post('db/query', { sql: "CREATE VIRTUAL TABLE broken USING fts5(x, content='missing')", allowWrite: true })).status, 200, 'a table over one that isn\'t there');
   const r = await get('db/rows?table=broken');

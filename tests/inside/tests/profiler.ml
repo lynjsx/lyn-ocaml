@@ -38,10 +38,15 @@ let () = Test.case "a server function's values, by the names of its parameters" 
   P.collect kept (Json.Obj [ ("password", Str "a"); ("list", Arr [ Obj [ ("token", Str "b") ]; Str "c" ]); ("secret", Str ""); ("x_token", Arr [ Str "d"; Obj [ ("n", Int 12345L); ("k", Int 12L); ("f", Float 1.25); ("b", Bool true) ] ]) ]);
   Test.same (List.sort compare (List.of_seq (Hashtbl.to_seq_keys kept))) [ "1.25"; "12345"; "a"; "b"; "d" ])
 
-let () = Test.case "a request, as the profiler keeps it" (fun () ->
+(* with a file of its own, and as it was afterwards *)
+let recording f =
+  let dir = Filename.concat (Filename.get_temp_dir_name ()) (Printf.sprintf "lyn-inside-profiler-%d" (Unix.getpid ())) and file = !P.file in
+  P.file := Filename.concat dir "profiler.json";
+  Fun.protect ~finally:(fun () -> P.on := false; Lyn.Sql.trace := None; P.file := file; Lyn.Remote.remove dir) f
+
+let () = Test.case "a request, as the profiler keeps it" (fun () -> recording @@ fun () ->
   P.on := true;
   P.entries := [];
-  P.file := Filename.concat (Filename.get_temp_dir_name ()) (Printf.sprintf "lyn-inside-%d/profiler.json" (Unix.getpid ()));
   let keep ?(path = "/x") ?(meth = "POST") ?(kind = "application/json") ?(answer = H.Response.json (Json.Obj [ ("token", Str "t"); ("ok", Bool true) ])) ?(queries = []) ?(error = None) body =
     let r = H.Request.make ~headers:[ ("Content-Type", kind); ("Cookie", "s=1") ] ~body meth path in
     P.record r answer ~route:(Json.Str "route") ~ms:1.234 ~queries ~error ~user:Json.Null;
@@ -83,10 +88,9 @@ let () = Test.case "a request, as the profiler keeps it" (fun () ->
   P.save ();
   Test.same (P.all ()) [])
 
-let () = Test.case "which requests are kept, and an answer that fails" (fun () ->
+let () = Test.case "which requests are kept, and an answer that fails" (fun () -> recording @@ fun () ->
   P.on := true;
   P.entries := [];
-  P.file := Filename.concat (Filename.get_temp_dir_name ()) (Printf.sprintf "lyn-inside-%d/profiler.json" (Unix.getpid ()));
   let r p = H.Request.make "GET" p in
   Test.same
     (List.map (fun p -> P.wanted (r p)) [ "/"; "/_lyn/studio"; "/_lyn/studio/api/overview"; "/_lyn/studioX"; "/_lyn/hmr"; "/_lyn/live/x"; "/_lyn/health"; "/_lyn/admin/api/schema"; "/_lyn/admin/api/invoke"; "/_lyn/lyn.js"; "/app.js" ])

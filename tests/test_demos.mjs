@@ -11,7 +11,7 @@ const make = (source, more = {}) => app('demo-source', { 'ui/pages/demo.lyno': s
 const build = async (source, more) => { n++; const dir = make(source, more); return { dir, ...await run(['demo', dir]) }; };
 /** The program as Studio starts it: its page and what it says, through pipes */
 const draw = (dir, env = {}) => {
-  const p = spawnSync(path.join(dir, 'dist/app'), [], { cwd: dir, env: { PATH: process.env.PATH, HOME: dir, LYN_DEMO: '1', LYN_RENDER: '/', LYN_ROOT: dir, DATABASE: ':memory:', ...(process.env.BISECT_FILE ? { BISECT_FILE: process.env.BISECT_FILE } : {}), ...env }, timeout: 60000 });
+  const p = spawnSync(path.join(dir, 'dist/app'), [], { cwd: dir, env: { PATH: process.env.PATH, HOME: dir, LYN_DEMO: '1', LYN_RENDER: '/', LYN_ROOT: dir, DATABASE: ':memory:', ...(process.env.BISECT_FILE ? { BISECT_FILE: process.env.BISECT_FILE, BISECT_SILENT: 'YES' } : {}), ...env }, timeout: 60000 });
   return { code: p.status, out: String(p.stdout), err: String(p.stderr) };
 };
 
@@ -44,6 +44,7 @@ const refused = [
   ['memory without a look at where', 'let Demo () = <p>{String.make 1 (String.unsafe_get "a" 9)}</p>', [1], 'String.unsafe_get doesn\'t look'],
   ['... opened', 'open Bytes\nlet Demo () = <p>{String.make 1 (unsafe_get (create 1) 9)}</p>', [1, 2], 'unsafe_get isn\'t'],
   ['a type', 'type t = { fd : Unix.file_descr }\nlet Demo () = <p>x</p>', [1], 'Unix isn\'t'],
+  ['a type two modules down', 'let f (x : Stdlib.Sys.signal_behavior) = ignore x\nlet Demo () = <p>x</p>', [1], 'Stdlib isn\'t'],
   ['the type of a value', 'let f (x : Unix.tm) = ()\nlet Demo () = <p>x</p>', [1], 'Unix isn\'t'],
   ['the type of a labelled value', 'let f ~(x : Unix.tm) () = ignore x\nlet Demo () = <p>x</p>', [1], 'Unix isn\'t'],
   ['the type of an optional value', 'let f ?(x : Unix.tm option) () = ignore x\nlet Demo () = <p>x</p>', [1], 'Unix isn\'t'],

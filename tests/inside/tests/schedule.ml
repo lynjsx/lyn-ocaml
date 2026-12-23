@@ -49,6 +49,12 @@ let () = Test.case "a task that still runs is left out" (fun () ->
       S.run t;
       Test.same !ran 1))
 
+let () = Test.case "Run now of a task that fails, with a database in memory" (fun () ->
+  alone (fun () ->
+      S.add "inside fails" "0 0 1 1 *" (fun () -> failwith "no tea");
+      let x = S.run_now (List.hd !S.tasks) in
+      Test.same (x.status, x.ms <> None, x.error) ("failed", true, Some "no tea")))
+
 let () = Test.case "how a process ended, in words" (fun () ->
   Test.same (List.map S.ended_itself [ WEXITED 0; WSIGNALED Sys.sigsegv; WSIGNALED Sys.sigkill; WSIGNALED Sys.sigabrt; WSIGNALED Sys.sigterm; WSTOPPED (-1000) ])
     (List.map (Printf.sprintf "The task ended its process (%s)") [ "exit code 0"; "it crashed"; "it was killed"; "it was aborted"; "signal " ^ string_of_int (abs Sys.sigterm); "signal 1000" ]))

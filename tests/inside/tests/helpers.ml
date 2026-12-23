@@ -84,11 +84,11 @@ let () = Test.case "the arguments of Studio's calls" (fun () ->
   Test.same (S.query (Lyn.Http.Request.make "GET" "/?q=%20a%20&e=") "q", S.query (Lyn.Http.Request.make "GET" "/") "q") ("a", ""))
 
 let () = Test.case "what lyno serve wrote, when it isn't there or isn't right" (fun () ->
-  let dir = Filename.concat (Filename.get_temp_dir_name ()) ("lyn-inside-" ^ string_of_int (Unix.getpid ())) in
+  let dir = Filename.concat (Filename.get_temp_dir_name ()) ("lyn-inside-data-" ^ string_of_int (Unix.getpid ())) in
   (try Unix.mkdir dir 0o755 with Unix.Unix_error (EEXIST, _, _) -> ());
   let put name text = let p = Filename.concat dir name in Out_channel.with_open_bin p (fun oc -> output_string oc text); p in
   let env k v = Unix.putenv k v in
-  Fun.protect ~finally:(fun () -> env "LYN_STUDIO_DATA" ""; env "LYN_GRAPH" "") (fun () ->
+  Fun.protect ~finally:(fun () -> env "LYN_STUDIO_DATA" ""; env "LYN_GRAPH" ""; Lyn.Remote.remove dir) (fun () ->
       env "LYN_STUDIO_DATA" "";
       Test.same (S.data ()) (Json.Obj []);
       env "LYN_STUDIO_DATA" (Filename.concat dir "missing.json");
