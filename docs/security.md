@@ -33,7 +33,8 @@ on this computer too, and connects from 127.0.0.1 for a visitor anywhere. So a r
   `X-Cluster-Client-IP`, `Fly-Client-IP` and `Forwarded` (`for=`) is one of those too, in every line of them and under
   every spelling (`X_Forwarded_For`, `X.Forwarded.For`); `unknown`, a hidden name or anything that isn't an address
   counts as elsewhere, and
-- `X-Forwarded-Host`, when it is sent, is a name of this computer or the `Host` itself.
+- `X-Forwarded-Host`, when it is sent, is a name of this computer or the `Host` itself, and `host=` in `Forwarded` too, and
+- a proxy that says it passed the request on (`Via`, `X-Forwarded-Proto` and the like) also says for which address.
 
 A proxy on this computer that passes on only loopback addresses (`X-Forwarded-For: 127.0.0.1`) is fine. The refusal says
 which header gave the visitor away.

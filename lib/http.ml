@@ -39,13 +39,19 @@ let url_encode s =
 
 let max_fields = 1000
 
+(** The fields of a=1&b=2, the first [max_fields] of them. What comes after isn't looked at: 10 MB of & would be ten
+    million pieces *)
 let parse_query q =
-  if q = "" then []
-  else
-    List.filteri (fun i _ -> i < max_fields) (String.split_on_char '&' q)
-    |> List.filter_map (fun p ->
-           if p = "" then None
-           else match String.index_opt p '=' with Some i -> Some (url_decode (String.sub p 0 i), url_decode (String.sub p (i + 1) (String.length p - i - 1))) | None -> Some (url_decode p, ""))
+  let n = String.length q in
+  let rec go from count acc =
+    if from > n || count = max_fields then List.rev acc
+    else
+      let e = Option.value ~default:n (String.index_from_opt q from '&') in
+      let p = String.sub q from (e - from) in
+      let field () = match String.index_opt p '=' with Some i -> (url_decode (String.sub p 0 i), url_decode (String.sub p (i + 1) (String.length p - i - 1))) | None -> (url_decode p, "") in
+      go (e + 1) (count + 1) (if p = "" then acc else field () :: acc)
+  in
+  go 0 0 []
 
 (** A file someone sent: its name is only letters, digits and - _ . and what it is was read from its first bytes *)
 type upload = { name : string; kind : string; bytes : string }

@@ -210,6 +210,15 @@ let () = Test.case "whether somebody answers at a port" (fun () ->
       close s;
       Test.same l [ true; true ])
 
+let () = Test.case "JSON's numbers, and what isn't one" (fun () ->
+  let module J = Lyn.Json in
+  let read s = match J.parse s with Ok (Int i) -> Int64.to_string i | Ok (Float f) -> Printf.sprintf "%h" f | Ok j -> J.to_string j | Error _ -> "wrong" in
+  let all l = String.concat " " (List.map read l) in
+  Test.same_text (all [ "0"; "-0"; "10"; "[0,-1]"; "9223372036854775807"; "-9223372036854775808" ]) "0 0 10 [0,-1] 9223372036854775807 -9223372036854775808";
+  Test.same_text (all [ "9223372036854775808"; "0.5"; "-1.50"; "1e2"; "0E+0"; "25e-1"; "1e400" ]) "0x1p+63 0x1p-1 -0x1.8p+0 0x1.9p+6 0x0p+0 0x1.4p+1 infinity";
+  let wrong = [ "01"; "-01"; "00"; "[01]"; "1."; "1.e2"; ".5"; "-"; "-.5"; "+1"; "1e"; "1e+"; "1ex"; "1.5.5"; "0x1"; "1_0"; "1 0"; "NaN"; "-Infinity" ] in
+  Test.same (List.filter (fun s -> read s <> "wrong") wrong) [])
+
 let () = Test.case "JSON's \\u: pairs, half a pair, and what isn't one" (fun () ->
   let module J = Lyn.Json in
   let read s = match J.parse ("\"" ^ s ^ "\"") with Ok (Str t) -> t | Ok _ -> "?" | Error _ -> "wrong" in

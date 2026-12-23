@@ -78,6 +78,10 @@ let cases =
     ({q|INSERT INTO t (a, secret) (SELECT ?, ?) UNION ALL ((SELECT ?, ?)) ORDER BY 1 LIMIT ?|q}, {q|a secret a secret |q});
     ({q|INSERT INTO t (a, secret) SELECT u.*, ? FROM u|q}, {q|?|q});
     ({q|INSERT INTO t (a, secret) SELECT 1, 2 * ? FROM u ON CONFLICT (a) DO UPDATE SET b = ?|q}, {q|secret b|q});
+    (* a value is stored in the column, also when the column is named in the same bracket or CASE *)
+    ({q|INSERT INTO t (a, secret) SELECT 1, CASE WHEN b = ? THEN secret ELSE ? END FROM u|q}, {q|b+secret secret|q});
+    ({q|INSERT INTO t (secret) VALUES (?), (CASE WHEN ? < ? THEN secret WHEN ? <> 1 THEN secret END)|q}, {q|secret secret secret secret|q});
+    ({q|INSERT INTO t (id, a) VALUES (?, ?), ((? <> id OR ? = b), CASE c WHEN ? THEN a ELSE ? END)|q}, {q|id a id id+b a+c a|q});
     ({q|INSERT INTO t (a, secret) (VALUES (?, ?))|q}, {q|a secret|q});
     ({q|INSERT INTO t (a, secret) WITH u AS (SELECT ? AS x, ? AS y WHERE n = ?), v AS (SELECT 1) SELECT x, ? FROM u|q}, {q|?+x ?+y n secret|q});
     ({q|INSERT INTO t (a, secret) WITH u (x, secret) AS (VALUES (?, 1)) VALUES (?, ?)|q}, {q|x+secret+? a secret|q});
@@ -91,6 +95,8 @@ let cases =
     ({q|WITH u AS (SELECT LOWER(secret) AS s, b AS c FROM t AS b) SELECT * FROM u WHERE s = ? AND C = ?|q}, {q|s+secret C+b|q});
     ({q|SELECT x AS y, CAST(b AS y) FROM (SELECT secret AS X FROM t) AS u WHERE y = ? AND b = ?|q}, {q|y+x+secret b|q});
     ({q|SELECT 1 FROM t WHERE (SELECT * FROM u) = ? AND a = ?|q}, {q|? a|q});
+    ({q|SELECT 1 FROM (SELECT (SELECT * FROM u) = ? AS b FROM t) AS s WHERE a = ?|q}, {q|?+b a|q});
+    ({q|SELECT 1 FROM (SELECT (SELECT * FROM u WHERE ? = 'x') FROM t) AS s WHERE a = ?|q}, {q|? a|q});
     ({q|SELECT 1 FROM t WHERE ? IN (SELECT u.* FROM u) AND ? = (SELECT COUNT(*) FROM u)|q}, {q|? |q});
     ({q|SELECT 1 FROM t WHERE ? IN (SELECT a, * FROM u) OR ? IN (SELECT DISTINCT * FROM u) OR ? IN (TABLE u) OR 2 * ? = b|q}, {q|a+? ? ?+TABLE+u b|q});
     ({q|UPDATE t SET secret = u.s FROM unnest(?, ?) AS u (id, s) WHERE t.id = u.id AND b = ?|q}, {q|id+s+? id+s+? b|q});

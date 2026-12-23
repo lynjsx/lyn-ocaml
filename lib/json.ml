@@ -242,27 +242,19 @@ let parse_string p =
 
 let parse_number p =
   let start = p.pos in
-  if p.pos < p.len && p.src.[p.pos] = '-' then p.pos <- p.pos + 1;
-  let is_float = ref false in
-  while p.pos < p.len && p.src.[p.pos] >= '0' && p.src.[p.pos] <= '9' do p.pos <- p.pos + 1 done;
-  if p.pos < p.len && p.src.[p.pos] = '.' then (
-    is_float := true;
-    p.pos <- p.pos + 1;
-    while p.pos < p.len && p.src.[p.pos] >= '0' && p.src.[p.pos] <= '9' do p.pos <- p.pos + 1 done);
-  if p.pos < p.len && (p.src.[p.pos] = 'e' || p.src.[p.pos] = 'E') then (
-    is_float := true;
-    p.pos <- p.pos + 1;
-    if p.pos < p.len && (p.src.[p.pos] = '+' || p.src.[p.pos] = '-') then p.pos <- p.pos + 1;
-    while p.pos < p.len && p.src.[p.pos] >= '0' && p.src.[p.pos] <= '9' do p.pos <- p.pos + 1 done);
+  let at c = p.pos < p.len && p.src.[p.pos] = c and skip () = p.pos <- p.pos + 1 in
+  let digits () = (* whether there is one at least *)
+    let from = p.pos in
+    while p.pos < p.len && p.src.[p.pos] >= '0' && p.src.[p.pos] <= '9' do skip () done;
+    p.pos > from
+  in
+  if at '-' then skip ();
+  let whole = if at '0' then (skip (); true) else digits () in (* 01 isn't a number *)
+  let fraction = (not (at '.')) || (skip (); digits ()) in
+  let exponent = (not (at 'e' || at 'E')) || (skip (); if at '+' || at '-' then skip (); digits ()) in
   let sub = String.sub p.src start (p.pos - start) in
-  if not !is_float then
-    match Int64.of_string_opt sub with
-    | Some i -> Ok (Int i)
-    | None -> (match Float.of_string_opt sub with Some f -> Ok (Float f) | None -> Error ("Invalid number: " ^ sub))
-  else
-    match Float.of_string_opt sub with
-    | Some f -> Ok (Float f)
-    | None -> Error ("Invalid float: " ^ sub)
+  if not (whole && fraction && exponent) then Error ("Invalid number: " ^ sub)
+  else match Int64.of_string_opt sub with Some i -> Ok (Int i) | None -> Ok (Float (float_of_string sub))
 
 let rec parse_value p depth =
   if depth > max_depth then Error "JSON maximum nesting depth (64) exceeded"

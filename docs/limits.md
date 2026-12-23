@@ -7,7 +7,9 @@
 - OCaml runs one thread at a time here: pages, jobs and passwords share one processor. A check of a password takes a part of
   a second on purpose.
 - 256 connections at once, if `MAX_CONNECTIONS` doesn't say more. A request is read into memory as a whole, so `MAX_BODY`
-  times that is what it can take.
+  times that is what it can take. JSON can take fifty times its size while it is read: without large files to receive, set
+  `MAX_BODY` lower.
+- A form has at most 1,000 fields, and 100 parts when it comes with files. The rest is left out.
 
 ## Not there
 

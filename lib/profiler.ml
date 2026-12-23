@@ -59,32 +59,63 @@ let scan text step =
   Buffer.contents b
 
 let rec skip s f i = if i < String.length s && f s.[i] then skip s f (i + 1) else i
+let at text s i = i + String.length s <= String.length text && String.sub text i (String.length s) = s
 
-(** Where the quoted text that begins at i (after its quote) ends: at its closing quote, or the end *)
-let rec closing s i = if i >= String.length s then i else match s.[i] with '"' -> i | '\\' -> closing s (min (String.length s) (i + 2)) | _ -> closing s (i + 1)
+(** What f says about each place of a text, given what it said about those behind it. Looked up this way, what comes after a
+    name is read once, not once for each name in front of it. *)
+let from_back text ~last f =
+  let a = Array.make (String.length text + 2) last in
+  for i = String.length text - 1 downto 0 do a.(i) <- f a i done;
+  a
+
+(** Where, from a place on, the first character comes that isn't f *)
+let after f text = from_back text ~last:(String.length text) (fun a i -> if f text.[i] then a.(i + 1) else i)
+
+(** Where the quoted text that begins at a place (after its quote) ends: at its closing quote, or the end *)
+let closing text = from_back text ~last:(String.length text) (fun a i -> match text.[i] with '"' -> i | '\\' -> a.(i + 2) | _ -> a.(i + 1))
+
+(** Whether the name before a value is a secret's, also as it stands in an address (pass%77ord). One of more than 200
+    characters isn't read, and counts as one. *)
+let secret_name k = String.length k > 200 || sensitive (Http.url_decode ~plus:false k)
+
+(** The name in the quotes at i, when a colon comes after it, and where what is behind that begins *)
+let key text ends =
+  let next = after is_space text in
+  fun i ->
+    if text.[i] <> '"' then None
+    else
+      let e = ends.(i + 1) in
+      let colon = next.(e + 1) in
+      if at text ":" colon then Some (String.sub text (i + 1) (min 201 (e - i - 1)), next.(colon + 1)) else None
 
 (** The value after "password":, also one that is cut off. The end of a list or an object isn't known in broken JSON, and arguments go by
-    position: all that follows is hidden then. *)
+    position: all that follows is hidden then. Such lists are looked for on their own, from the first quotation mark: one
+    that is missing before them turns names into what is between names. *)
 let redact_json text =
-  let n = String.length text in
-  scan text (fun i b ->
-      if text.[i] <> '"' then None
-      else
-        let e = closing text (i + 1) in
-        let colon = skip text is_space (e + 1) in
-        if e >= n || colon >= n || text.[colon] <> ':' then None
-        else
-          let key = String.sub text (i + 1) (e - i - 1) in
-          let v = skip text is_space (colon + 1) in
-          let secret = sensitive key in
-          if v < n && (text.[v] = '[' || text.[v] = '{') then
-            if secret || key = "args" then (Buffer.add_string b (String.sub text i (v + 1 - i)); Buffer.add_string b mask; Some n)
-            else (Buffer.add_string b (String.sub text i (v + 1 - i)); Some (v + 1))
-          else
-            let stop = if v < n && text.[v] = '"' then min n (closing text (v + 1) + 1) else skip text (fun c -> not (is_space c || String.contains ",}]\"[{" c)) v in
-            Buffer.add_string b (String.sub text i (v - i));
-            Buffer.add_string b (if secret && stop > v then mask else String.sub text v (stop - v));
-            Some stop)
+  let text =
+    let n = String.length text and ends = closing text in
+    let key = key text ends in
+    scan text (fun i b ->
+        match key i with
+        | None -> None
+        | Some (name, v) ->
+            let stop = if at text "\"" v then min n (ends.(v + 1) + 1) else skip text (fun c -> not (is_space c || String.contains ",}]\"[{" c)) v in
+            if stop = v then None
+            else (
+              Buffer.add_string b (String.sub text i (v - i));
+              Buffer.add_string b (if secret_name name then mask else String.sub text v (stop - v));
+              Some stop))
+  in
+  let key = key text (closing text) in
+  let rec list i =
+    match String.index_from_opt text i '"' with
+    | None -> text
+    | Some i -> (
+        match key i with
+        | Some (name, v) when at text "[" v || at text "{" v -> if name = "args" || secret_name name then String.sub text 0 (v + 1) ^ mask else list (v + 1)
+        | _ -> list (i + 1))
+  in
+  list 0
 
 (** token=..., in a form or an address *)
 let redact_pairs text =
@@ -93,58 +124,53 @@ let redact_pairs text =
       if not (i = 0 || text.[i - 1] = '?' || text.[i - 1] = '&' || text.[i - 1] = ';' || is_space text.[i - 1]) then None
       else
         let e = skip text (fun c -> not (c = '=' || c = '?' || ends c)) i in
-        if e = i || e - i > 200 || e >= String.length text || text.[e] <> '=' then None
+        if e = i || e - i > 200 || not (at text "=" e && secret_name (String.sub text i (e - i))) then None
         else
           let stop = skip text (fun c -> not (ends c)) (e + 1) in
-          if stop > e + 1 && sensitive (Http.url_decode (String.sub text i (e - i))) then (Buffer.add_string b (String.sub text i (e + 1 - i)); Buffer.add_string b mask; Some stop) else None)
+          if stop > e + 1 then (Buffer.add_string b (String.sub text i (e + 1 - i)); Buffer.add_string b mask; Some stop) else None)
 
 (** name="password" and then its value: in a part of a multipart body (after an empty line), or of a field in a page *)
 let redact_fields text =
   let n = String.length text in
-  let at s i = i + String.length s <= n && String.sub text i (String.length s) = s in
+  let at = at text in
   let word c = is_letter c || is_digit c || c = '_' in
-  let field from = (* the next value or content attribute in the same tag *)
-    let rec go i =
-      if i >= n || text.[i] = '<' || text.[i] = '>' then None
-      else if is_space text.[i] && at "value=\"" (i + 1) then Some (i + 8)
-      else if is_space text.[i] && at "content=\"" (i + 1) then Some (i + 10)
-      else go (i + 1)
-    in
-    Option.map (fun v -> (v, match String.index_from_opt text v '"' with Some e -> e | None -> n)) (go from)
+  (* the next value or content attribute in the same tag *)
+  let field =
+    from_back text ~last:None (fun a i ->
+        if text.[i] = '<' || text.[i] = '>' then None
+        else if is_space text.[i] && at "value=\"" (i + 1) then Some (i + 8)
+        else if is_space text.[i] && at "content=\"" (i + 1) then Some (i + 10)
+        else a.(i + 1))
   in
-  let part from =
-    let line i = match String.index_from_opt text (min i n) '\n' with Some e -> e + 1 | None -> n in
-    let rec headers i = if i >= n then None else if at "\r\n" i then Some (i + 2) else if at "\n" i then Some (i + 1) else headers (line i) in
-    let rec stop i = if i >= n then n else if at "\r\n--" i || at "\n--" i then i else stop (i + 1) in
-    Option.map (fun v -> (v, stop v)) (headers (line from))
-  in
+  (* what comes after the next empty line *)
+  let part = from_back text ~last:None (fun a i -> if text.[i] = '\n' && at "\r\n" (i + 1) then Some (i + 3) else if text.[i] = '\n' && at "\n" (i + 1) then Some (i + 2) else a.(i + 1)) in
+  let rec boundary i = if i >= n || at "\r\n--" i || at "\n--" i then i else boundary (i + 1) in
   scan text (fun i b ->
       if not (text.[i] = 'n' && at "name=\"" i && (i = 0 || not (word text.[i - 1]))) then None
       else
         match String.index_from_opt text (i + 6) '"' with
-        | None -> None
-        | Some e when not (sensitive (String.sub text (i + 6) (e - i - 6))) -> None
-        | Some e -> (
-            match (match field (e + 1) with Some f -> Some f | None -> part (e + 1)) with
+        | Some e when secret_name (String.sub text (i + 6) (e - i - 6)) -> (
+            let value = match field.(e + 1) with Some v -> Some (v, Option.value ~default:n (String.index_from_opt text v '"')) | None -> Option.map (fun v -> (v, boundary v)) part.(e + 1) in
+            match value with
             | Some (v, stop) when stop > v -> Buffer.add_string b (String.sub text i (v - i)); Buffer.add_string b mask; Some stop
-            | _ -> None))
+            | _ -> None)
+        | _ -> None)
 
 let hashes = [ "$2a$"; "$2b$"; "$2x$"; "$2y$"; "$argon2i$"; "$argon2id$"; "$argon2d$"; "$scrypt$"; "$lyn$pbkdf2" ]
 let looks_hashed s = List.exists (fun p -> String.starts_with ~prefix:p s) hashes
 
 (** Password hashes, and signed tokens (JWT) *)
 let redact_tokens text =
-  let n = String.length text in
-  let at s i = i + String.length s <= n && String.sub text i (String.length s) = s in
+  let at = at text in
   let word c = is_letter c || is_digit c || c = '_' in
-  let id c = word c || c = '-' in
+  let part = after (fun c -> word c || c = '-') text in
   scan text (fun i b ->
       let hidden stop = Buffer.add_string b mask; Some stop in
       if text.[i] = '$' then
         match List.find_opt (fun p -> at p i) hashes with Some p -> hidden (skip text (fun c -> not (is_space c || String.contains "\"'<>&" c)) (i + String.length p)) | None -> None
       else if at "eyJ" i && (i = 0 || not (word text.[i - 1])) then
-        let a = skip text id (i + 3) in
-        if a > i + 3 && a < n && text.[a] = '.' then let c = skip text id (a + 1) in if c > a + 1 && c < n && text.[c] = '.' then hidden (skip text id (c + 1)) else None else None
+        let a = part.(i + 3) in
+        if a > i + 3 && at "." a then let c = part.(a + 1) in if c > a + 1 && at "." c then hidden part.(c + 1) else None else None
       else None)
 
 let redact_text s text = forget s text |> redact_json |> redact_pairs |> redact_fields |> redact_tokens

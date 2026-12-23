@@ -19,16 +19,16 @@ Before 1.0 a version may change how something is written. This page will say wha
 
 ## Next
 
-Nothing has to change. Studio and the Admin Console are the pages every Lyn port shares, with all their tabs. Studio's
+In most apps nothing has to change. Studio and the Admin Console are the pages every Lyn port shares, with all their tabs. Studio's
 Schedules and Mail are in [**Activity**](studio.md#activity-what-the-app-does-when-nobody-looks), so in development the last 50
 mails and each task's last run are kept for a day in `.lyn-cache/studio`. The Admin Console
 asks who is there when the app has accounts, and answers 403, not 404, to somebody who may use none of its panels.
 
-Studio, the Admin Console without a password and its quick sign-in look harder at who is on [this
-computer](security.md#this-computer): a tunnel or proxy that names the visitor in any of eight headers, or another host in
-`X-Forwarded-Host`, is refused; a proxy that names only 127.0.0.1 isn't, and `Via` alone no longer counts. In development,
-an app whose only sign-in is its users table opens the console only on this computer; set `LYN_ADMIN_PASSWORD` to sign in
-from elsewhere. Quick sign-in sessions from before end once.
+The Admin Console without a password and its quick sign-in are as strict as Studio now about who is on [this
+computer](security.md#this-computer): they refuse a tunnel or proxy that names a visitor elsewhere or another host, and
+one that says nothing of the visitor's address (it sends only `Via` or `X-Forwarded-Proto`, for example). A proxy that names
+only 127.0.0.1 is let in. In development, an app whose only sign-in is its users table opens the console only on this
+computer; set `LYN_ADMIN_PASSWORD` to sign in from elsewhere. Quick sign-in sessions from before end once.
 
 The Admin Console checks the host name as lyn-php does: in development also with `LYN_ADMIN_PASSWORD`, and on a server
 whose only sign-in is the users table. A console you open under a name of your own (`shop.example`, a tunnel's name) needs
@@ -50,6 +50,14 @@ from the start. `<textarea value={...}>` keeps its text when the page has loaded
 and `<select value={...}>` marks one option.
 
 **Two states in one `let ... and ...`** crashed `lyno`; now it is a mistake with its line. Give each a `let` of its own.
+
+**Schedules follow cron in two more cases.** A day that begins with `*`, such as `*/2`, beside a weekday (or the other way
+round) has to match together with it: `0 3 */2 * 1` is each Monday whose date is odd. Until now either was enough, so it
+also ran on all other odd dates. And on the day the clocks change, a task at a fixed time runs once. Until now one in the hour
+that changes ran twice in autumn, and not at all in spring. Steps are digits: `*/5`, not `*/+5` or `*/0x5`.
+
+**JSON is read as strictly as others read it.** `01` and `1.` aren't numbers, and `"\ud800"`, half of a character, no longer
+takes the next one with it.
 
 **A database that can't be opened when the app starts** no longer stops an app with jobs: the queue tries again every two
 seconds.

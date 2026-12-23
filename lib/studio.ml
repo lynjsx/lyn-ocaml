@@ -31,9 +31,7 @@ let stop status m = raise (Answer (error status m))
 
 (* ---- guards ---- *)
 
-(** A Host's name without its port and brackets, None when that leaves nothing. All of it is read, so
-    localhost:80@evil.test and [::1].evil.test are names of their own. *)
-let host_name raw = match Local_visitor.bare (String.lowercase_ascii (String.trim raw)) with "" -> None | h -> Some h
+let host_name = Local_visitor.host_name
 
 let is_ipv4 h =
   match String.split_on_char '.' h with

@@ -21,9 +21,13 @@ let () = Test.case "secrets at the edges of a text" (fun () ->
   let h = M.hidden and m = P.mask in
   Test.same (List.map M.address [ ":secret@host"; "a:@h"; ":@h"; "@h"; "a:b:@h" ]) [ h ^ "@host"; "a:@h"; ":@h"; "@h"; h ^ "@h" ];
   Test.same (List.map M.assignments [ "password=abc def"; "password=abc,x"; "password=abc)"; "password=" ]) [ "password=" ^ h ^ " def"; "password=" ^ h ^ ",x"; "password=" ^ h ^ ")"; "password=" ];
+  Test.same (List.map M.assignments [ "“password=abc” x"; "\u{A0}pwd=abc"; "épassword = 'a b'"; "my_password=abc"; "9pwd=abc" ]) [ "“password=" ^ h ^ " x"; "\u{A0}pwd=" ^ h; "épassword = " ^ h; "my_password=abc"; "9pwd=abc" ];
   (* bytes that aren't text grow as they are made text: more than fits, though there were fewer *)
   Test.same (M.start 4 "\xff\xff", M.start 6 "\xff\xff") (("\u{FFFD}…", true), ("\u{FFFD}\u{FFFD}", false));
   Test.same (List.map P.redact_json [ {|"token": 12 |}; {|"token":12"|}; {|"token":tr[|} ]) [ {|"token": |} ^ m ^ " "; {|"token":|} ^ m ^ {|"|}; {|"token":|} ^ m ^ "[" ];
+  (* a quotation mark that is missing: a list's name is found all the same, and a name as an address has it *)
+  Test.same (List.map P.redact_json [ {|"a":"1;"tokens":["x","y"]|}; {|{"a":"b"c":[1],"d":"e"args" : {"f":"x"}|}; {|"a":"b"c":[{"d":[1]},"e"]|}; {|"pass%77ord":"x","my%5Ftoken":[1]|}; {|"token":,"token":|} ])
+    [ {|"a":"1;"tokens":[|} ^ m; {|{"a":"b"c":[1],"d":"e"args" : {|} ^ m; {|"a":"b"c":[{"d":[1]},"e"]|}; {|"pass%77ord":|} ^ m ^ {|,"my%5Ftoken":[|} ^ m; {|"token":,"token":|} ];
   Test.same (P.redact_fields {|<input name="api_token" value="abc"|}) ({|<input name="api_token" value="|} ^ m ^ {|"|});
   Test.same (List.map P.redact_fields [ {|name="token"> value="x"|}; {|name="token"<b value="x"|} ]) [ {|name="token"> value="x"|}; {|name="token"<b value="x"|} ];
   Test.same (P.redact_tokens "eyJa_b.c_d.e_f/") (m ^ "/");
@@ -52,6 +56,28 @@ let () = Test.case "more events than are kept: a page that missed some asks for 
   let missed = ask first and seen = ask a in
   Test.same (has missed "inside a", has missed "inside b", has seen "inside a", has seen "inside b") (true, true, false, true))
 
+let () = Test.case "an event's number: the clock's milliseconds or more, and each a new one" (fun () ->
+  let module L = Lyn.Live in
+  let clock = L.clock () in
+  L.send "inside a";
+  Test.check "not below the clock" (L.now () >= clock);
+  for _ = 1 to 200 do L.send "inside a" done;
+  let l = List.map (fun (e : L.event) -> e.id) (L.kept ()) in
+  Test.same (List.hd l, l) (L.now (), List.rev (List.sort_uniq compare l)))
+
+let () = Test.case "a page that asks with a higher number than was ever given here is told once, and after each event" (fun () ->
+  let module L = Lyn.Live in
+  let ask ?(since = L.now () + 60_000) tag = L.answer (H.Request.make ~headers:[ ("If-None-Match", tag) ] "GET" (Printf.sprintf "/_lyn/live?channels=%s&since=%d" (L.name "inside a") since)) in
+  let tag r = Option.get (H.Response.header r "ETag") in
+  let told (r : H.Response.t) = (r.status, Test.contains r.body (L.name "inside a")) in
+  let first = ask "\"1\"" in
+  let second = ask (tag first) in
+  L.send "inside a";
+  let third = ask (tag second) in
+  Test.same (List.map told [ first; second; third; ask (tag third) ]) [ (200, true); (304, false); (200, true); (304, false) ];
+  (* the newest tag says nothing about a number from before *)
+  Test.same (told (ask ~since:(L.now () - 1) (tag third))) (200, true))
+
 (* the time of the processor; under make coverage only whether they end *)
 let soon what f =
   let t = Sys.time () in
@@ -69,6 +95,28 @@ let () = Test.case "a file's name of a million dots, and what it is without them
   Test.same (soon "a million dots" (fun () -> List.map sent [ dots; dots ^ "tea.txt"; "a" ^ dots ])) [ "file"; "tea.txt"; "file" ];
   Test.same (List.map H.safe_name [ ""; "."; "..a"; "a."; "../.."; "../.b"; "C:\\x\\.c d"; String.make 130 'a' ^ ".txt"; "a" ^ String.make 100 '.' ^ String.make 100 'b' ]) [ "file"; "file"; "a"; "a."; "file"; "b"; "c_d"; String.make 116 'a' ^ ".txt"; String.make 100 'b' ])
 
+let () = Test.case "headers and pages the profiler can't parse: read once, however many names are in them" (fun () ->
+  let module P = Lyn.Profiler in
+  let long piece = String.concat "" (List.init (400_000 / String.length piece) (fun _ -> piece)) in
+  List.iter
+    (fun (what, read, text) -> Test.same (soon what (fun () -> read text)) text)
+    [ ("quotation marks after backslashes", P.redact_json, "\"" ^ long "\\\""); ("and then spaces", P.redact_json, "\"" ^ long "\\\"a" ^ "\"" ^ String.make 100_000 ' ' ^ "x");
+      ("addresses in addresses", P.redact_pairs, long "=?,"); ("names of fields", P.redact_fields, long ";name=\"token"); ("fields in a part", P.redact_fields, long "\nname=\"token\"");
+      ("halves of tokens", P.redact_tokens, long "a-eyJ"); ("other halves", P.redact_tokens, long "a-eyJ" ^ "." ^ String.make 100_000 'a') ];
+  let list name = "{\"" ^ name ^ "\": [\"x\", 1" in
+  Test.same (P.redact_json (list (String.make 200 'a')), P.redact_json (list (String.make 201 'a'))) (list (String.make 200 'a'), "{\"" ^ String.make 201 'a' ^ "\": [" ^ P.mask))
+
+let () = Test.case "a form's fields: the first thousand, and the rest isn't looked at" (fun () ->
+  Test.same (List.map H.parse_query [ ""; "&"; "a=1"; "a=1&&b&=c&d=1=2&%65=%41+b&" ]) [ []; []; [ ("a", "1") ]; [ ("a", "1"); ("b", ""); ("", "c"); ("d", "1=2"); ("e", "A b") ] ];
+  let fields n = List.map snd (H.parse_query (String.concat "&" (List.init n (fun i -> "a=" ^ string_of_int i)))) in
+  Test.same (List.map (fun n -> let l = fields n in (List.length l, List.nth l (List.length l - 1))) [ 999; 1000; 1001 ]) [ (999, "998"); (1000, "999"); (1000, "999") ];
+  let body = String.make 10_000_000 '&' in
+  let before = Gc.allocated_bytes () in
+  let l = H.parse_query body in
+  let took = Gc.allocated_bytes () -. before in
+  Test.same l [];
+  Test.check (Printf.sprintf "10 MB of & took %.0f bytes" took) (took < 1e6))
+
 let () = Test.case "what waits for the end of a transaction: in order, thousands of them, and nothing after a rollback" (fun () ->
   let said = ref [] in
   let say i = Sql.after_commit (fun () -> said := i :: !said) in
@@ -82,7 +130,8 @@ let () = Test.case "what waits for the end of a transaction: in order, thousands
 
 let () = Test.case "a mail's long lines" (fun () ->
   let w n = List.map String.length (String.split_on_char '\n' (Lyn.Mail.wrap (String.make n 'a'))) in
-  Test.same (List.map w [ 0; 1; 76; 77; 152; 153 ]) [ [ 0 ]; [ 1 ]; [ 76 ]; [ 76; 1 ]; [ 76; 76 ]; [ 76; 76; 1 ] ])
+  Test.same (List.map w [ 0; 1; 76; 77; 152; 153 ]) [ [ 0 ]; [ 1 ]; [ 76 ]; [ 76; 1 ]; [ 76; 76 ]; [ 76; 76; 1 ] ];
+  Test.same (List.length (soon "2 MB" (fun () -> w 2_000_000))) 26_316)
 
 let () = Test.case "a job that leaves a transaction open has failed, and what it wrote is gone" (fun () ->
   let module Q = Lyn.Queue in

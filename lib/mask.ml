@@ -145,7 +145,8 @@ let assignments s =
   let n = String.length s in
   let low = String.lowercase_ascii s in
   let b = Buffer.create n in
-  let word c = match c with 'a' .. 'z' | '0' .. '9' | '_' -> true | c -> c >= '\128' in
+  (* (not a letter of another alphabet, nor a sign such as a quotation mark: “password=…”) *)
+  let word c = is_letter c || is_digit c || c = '_' in
   let rec skip f i = if i < n && f s.[i] then skip f (i + 1) else i in
   let value i = (* where the value that starts here ends *)
     if i >= n then i

@@ -96,8 +96,9 @@ or more). `LYN_SERVICE_NAME` names this one. Studio's Overview lists them.
 A tunnel (ngrok, cloudflared) or a proxy on your computer connects from `127.0.0.1` too, for visitors anywhere. Lyn reads
 in its headers for whom: `X-Forwarded-For`, `Forwarded`, `X-Real-IP`, `CF-Connecting-IP`, `True-Client-IP`,
 `X-Client-IP`, `X-Cluster-Client-IP`, `Fly-Client-IP` and `X-Forwarded-Host`. Studio and hot reloading answer only when
-every address and name in them is this computer's, and Studio says why when it refuses. A visitor through a tunnel gets
-your pages, and loads them again by hand after a change.
+every address and name in them is this computer's, and not when a proxy sends only `Via` or `X-Forwarded-Proto`, without an
+address. Studio says why when it refuses. A visitor through a tunnel gets your pages, and loads them again by hand after a
+change.
 
 **What Lyn can't see:** anything that passes on no address looks like your own browser, and its visitors get Studio. Don't
 let others reach `lyno serve` through one of these:

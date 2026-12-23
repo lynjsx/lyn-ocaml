@@ -69,12 +69,18 @@ let forwarded v =
   in
   pairs [] 0
 
-(** Whether a Host header names this computer: localhost, *.localhost, 127.0.0.1 or [::1], with any port, and nothing
-    more (localhost:80@evil.test and [::1].evil.test are other names) *)
-let is_local_host h =
-  let n = String.lowercase_ascii (bare (String.trim h)) in
-  let letter c = match c with 'a' .. 'z' | '0' .. '9' | '-' | '.' | '_' -> true | _ -> false in
-  n = "localhost" || (String.ends_with ~suffix:".localhost" n && String.for_all letter n && n.[0] <> '.') || is_loopback n
+(** The name in a Host header, in small letters, without its port or an IPv6 address's brackets. None when all of it isn't
+    a name, maybe with a port: localhost:80@evil.test, [::1].evil.test and [localhost] name nothing. *)
+let host_name h =
+  let h = String.lowercase_ascii (String.trim h) in
+  let n = bare h in
+  let letter c = match c with 'a' .. 'z' | '0' .. '9' | '-' | '_' | '.' -> true | c -> c >= '\128' in
+  let address = String.contains n ':' && String.for_all (fun c -> match c with '0' .. '9' | 'a' .. 'f' | ':' | '.' -> true | _ -> false) n
+    && match Unix.inet_addr_of_string n with _ -> true | exception Failure _ -> false in
+  if address || (n <> "" && n.[0] <> '.' && h.[0] <> '[' && String.for_all letter n) then Some n else None
+
+(** Whether a Host header names this computer: localhost, *.localhost, 127.0.0.1 or [::1], with any port *)
+let is_local_host h = match host_name h with Some n -> n = "localhost" || String.ends_with ~suffix:".localhost" n || is_loopback n | None -> false
 
 (** Some why, when the request isn't from this computer or nothing says that it is *)
 let elsewhere (r : Http.Request.t) =
@@ -84,9 +90,9 @@ let elsewhere (r : Http.Request.t) =
   let names_address k = List.exists (fun suffix -> String.ends_with ~suffix k) [ "forwarded-for"; "real-ip"; "connecting-ip"; "client-ip" ] in
   let said name v = List.filter_map (fun (n, v) -> if n = name then Some v else None) (Option.value ~default:[ ("for", "") ] (forwarded v)) in
   let addresses (k, v) = if k = "forwarded" then said "for" v else if names_address k then parts v else [] in
-  let host = Option.map (fun h -> String.lowercase_ascii (bare h)) (Http.Request.header r "host") in
+  let host = Option.bind (Http.Request.header r "host") host_name in
   (* a tunnel that asks for localhost says here which name the visitor used *)
-  let other_name n = not (is_local_host n || Some (String.lowercase_ascii (bare n)) = host) in
+  let other_name n = not (is_local_host n || (host <> None && host_name n = host)) in
   let names (k, v) = if k = "forwarded" then said "host" v else if k = "x-forwarded-host" then parts v else [] in
   let remote h = List.exists (fun a -> not (is_loopback (bare a))) (addresses h) || List.exists other_name (names h) in
   let passed_on (k, _) = k = "via" || k = "forwarded" || String.starts_with ~prefix:"x-forwarded-" k || names_address k in

@@ -213,15 +213,14 @@ let read sql =
           (* A value of a query that is one of the tables of another: where that puts it isn't followed. MERGE's USING
              calls its values what the table does *)
           let value = t.source <> "" && t.query && (t.list <> Nothing || t.gives) in
-          let first name = if List.mem_assoc name t.names then t.names else (name, 0) :: t.names in
-          let its = if value && (t.source <> "USING" || (t.names = [] && t.list = Nothing)) then first unknown else t.names in
+          let its = if value && (t.source <> "USING" || (t.names = [] && t.list = Nothing)) then (unknown, 0) :: t.names else t.names in
           (* FROM unnest(?, ?) AS new (id, t) *)
           let its = if t.tables <> "" && t.at >= 0 then List.remove_assoc unknown its @ [ (unknown, 0) ] else its in
           let its =
             match t.list with
             | Nothing -> its
             | Later k -> (Printf.sprintf "\000%d %d" k t.item, 0) :: its
-            | Columns c -> let name = if t.item < Array.length c then c.(t.item) else unknown in if List.mem_assoc name its then its else (name, 0) :: its
+            | Columns c -> ((if t.item < Array.length c then c.(t.item) else unknown), 0) :: its
           in
           let inside = if t.source <> "" && t.query && not value then -1 else t.inside_of in
           let e = { its; inside; bracket = (if t.given = [] && t.is <> "CASE" then 0 else t.number); all = not value } in

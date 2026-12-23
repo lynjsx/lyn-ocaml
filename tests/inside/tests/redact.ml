@@ -50,4 +50,4 @@ let () = Test.case "names and values with secrets, one at a time" (fun () ->
   Test.same (List.map (M.cut 3) [ "abc"; "abcd"; "é☕😀"; "é☕😀x" ]) [ "abc"; "abc…"; "é☕😀"; "é☕😀…" ];
   each M.message
     [ ("A:b@c", M.hidden ^ "@c"); ("pwd='a b';x", "pwd=" ^ M.hidden ^ ";x"); ("PWD=\"a\" b", "PWD=" ^ M.hidden ^ " b"); ("pwd=a)b", "pwd=" ^ M.hidden ^ ")b") ];
-  stays M.message [ "épwd=x"; "9pwd=x"; "_pwd=x"; "pwd"; "pwd ="; "p"; "x@"; "a:b"; "'x'@y" ])
+  stays M.message [ "9pwd=x"; "_pwd=x"; "pwd"; "pwd ="; "p"; "x@"; "a:b"; "'x'@y" ])

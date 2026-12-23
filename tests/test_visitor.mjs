@@ -59,20 +59,22 @@ let () = Test.case "Forwarded" (fun () ->
 let () = Test.case "a Host of this computer, read whole" (fun () ->
   List.iter (fun h -> Test.check h (V.is_local_host h)) [ "localhost"; "LOCALHOST:8080"; "a.localhost"; "127.0.0.1:80"; "[::1]"; "[::1]:80"; "::1"; " localhost " ];
   List.iter (fun h -> Test.check ("'" ^ h ^ "' isn't") (not (V.is_local_host h)))
-    [ ""; ":80"; "[]"; "[::1"; "[::1].evil.example"; "[::1]:80@evil.test"; "localhost:80@evil.test"; "evil@localhost"; "evil.test/.localhost"; ".localhost"; "localhost:"; "localhost.evil.test"; "evillocalhost"; "192.168.1.5"; "0.0.0.0" ];
+    [ ""; ":80"; "[]"; "[::1"; "[::1].evil.example"; "[::1]:80@evil.test"; "localhost:80@evil.test"; "evil@localhost"; "evil.test/.localhost"; ".localhost"; "localhost:"; "localhost.evil.test"; "evillocalhost"; "192.168.1.5"; "0.0.0.0"; "[localhost]"; "[127.0.0.1]:80"; "[app.localhost]"; "evil test.localhost" ];
   Test.same (List.map (fun h -> V.asks_for_this_computer (req h)) [ [ ("Host", "  ") ]; []; [ ("Host", "example.com") ]; [ ("Host", "app.localhost:8080") ] ]) [ true; true; false; true ];
   Test.same (V.reason (req [])) "";
   Test.check "why, for a refusal" (Test.contains (V.reason (req [ ("X-Real-IP", "203.0.113.9") ])) ": a proxy or tunnel passed it on for a visitor elsewhere (x-real-ip: 203.0.113.9)"))
 
 let () = Test.case "X-Forwarded-Host" (fun () ->
   let here = ("X-Forwarded-For", "127.0.0.1") in
-  all false (List.map (fun v -> [ here; ("X-Forwarded-Host", v) ]) [ "abc.example-tunnel.dev"; "localhost, abc.example-tunnel.dev"; "127.evil.example"; "localhost.evil.test"; "evillocalhost"; "localhost:80.evil.test"; "[::1"; "192.168.1.5" ]);
+  all false (List.map (fun v -> [ here; ("X-Forwarded-Host", v) ]) [ "abc.example-tunnel.dev"; "localhost, abc.example-tunnel.dev"; "127.evil.example"; "localhost.evil.test"; "evillocalhost"; "localhost:80.evil.test"; "[::1"; "192.168.1.5"; "[localhost]"; "[127.0.0.1]" ]);
   all false [ [ here; ("X.Forwarded.Host", "abc.example-tunnel.dev") ]; [ here; ("X-Forwarded-Host", "localhost"); ("X-Forwarded-Host", "abc.example-tunnel.dev") ] ];
   all true (List.map (fun v -> [ here; ("X-Forwarded-Host", v) ]) [ "localhost:8000"; "LOCALHOST"; "app.localhost"; "127.0.0.1:8000"; "[::1]:8000"; "\"localhost\""; "" ]);
   (* the name that was asked for: a local proxy that keeps it *)
   let named h = V.is_local (req [ ("Host", "MyApp.test:8000"); here; ("X-Forwarded-Host", h) ]) in
   Test.same (named "myapp.test", named "myapp.TEST:443", named "localhost:8000", named "other.test") (true, true, true, false);
-  Test.same (V.is_local (req [ here; ("X-Forwarded-Host", "other.test") ])) false)
+  Test.same (V.is_local (req [ here; ("X-Forwarded-Host", "other.test") ])) false;
+  (* two that are the same and no name *)
+  List.iter (fun h -> Test.check h (not (V.is_local (req [ ("Host", h); here; ("X-Forwarded-Host", h) ])))) [ "[other.test]"; "other.test/.x"; "other.test:80@localhost"; "*.localhost" ])
 
 let () = Test.case "passed on, without saying for whom" (fun () ->
   let passed = [ ("Via", "1.1 proxy"); ("X-Forwarded-Proto", "https"); ("X-Forwarded-Port", "443"); ("X-Forwarded-Host", "localhost"); ("X-Forwarded-For", ""); ("X-Real-IP", " , "); ("Forwarded", "proto=https;by=203.0.113.1") ] in
