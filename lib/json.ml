@@ -182,7 +182,7 @@ let parse_hex4 p =
   if p.pos + 4 > p.len then Error "Truncated unicode escape"
   else
     let sub = String.sub p.src p.pos 4 in
-    match int_of_string_opt ("0x" ^ sub) with
+    match if String.contains sub '_' then None else int_of_string_opt ("0x" ^ sub) with (* (OCaml's numbers may have a _) *)
     | Some n -> p.pos <- p.pos + 4; Ok n
     | None -> Error ("Invalid unicode escape: " ^ sub)
 
@@ -221,10 +221,14 @@ let parse_string p =
                         p.pos <- p.pos + 2;
                         match parse_hex4 p with
                         | Error msg -> Error msg
+                        | Ok lo when lo < 0xDC00 || lo > 0xDFFF ->
+                            (* half a pair, and then a character of its own *)
+                            Buffer.add_utf_8_uchar buf Uchar.rep;
+                            p.pos <- p.pos - 6;
+                            loop ()
                         | Ok lo ->
                             let full = 0x10000 + (((code - 0xD800) lsl 10) lor (lo - 0xDC00)) in
-                            if Uchar.is_valid full then Buffer.add_utf_8_uchar buf (Uchar.of_int full)
-                            else Buffer.add_utf_8_uchar buf Uchar.rep;
+                            Buffer.add_utf_8_uchar buf (Uchar.of_int full);
                             loop ())
                       else (
                         if Uchar.is_valid code then Buffer.add_utf_8_uchar buf (Uchar.of_int code)

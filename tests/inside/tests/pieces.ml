@@ -197,3 +197,9 @@ let () = Test.case "whether somebody answers at a port" (fun () ->
   let answers = List.map (fun a -> Lyn.Server.taken a port) [ inet_addr_loopback; inet_addr_any ] in
   close s;
   Test.same_text (String.concat " " (List.map string_of_bool (quiet :: answers))) "false true true")
+
+let () = Test.case "JSON's \\u: pairs, half a pair, and what isn't one" (fun () ->
+  let module J = Lyn.Json in
+  let read s = match J.parse ("\"" ^ s ^ "\"") with Ok (Str t) -> t | Ok _ -> "?" | Error _ -> "wrong" in
+  Test.same_text (String.concat "|" (List.map read [ {|\ud83d\ude00|}; {|\ud800|}; {|\udc00x|}; {|\ud800\u0041|}; {|\ud800\ud83d\ude00|}; {|\ud800\ud800|}; {|\ud800x|}; {|\ud800\n|}; {|\u00e9|}; {|\u1_23|}; {|\u12|}; {|\uzzzz|}; {|\ud800\u12|}; {|\udbff\udfff|} ]))
+    "😀|�|�x|�A|�😀|��|�x|�\n|é|wrong|wrong|wrong|wrong|\u{10FFFF}")
