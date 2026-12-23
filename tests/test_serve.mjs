@@ -1,6 +1,7 @@
 // lyno serve follows changes, shows mistakes and comes back; lyno build makes a program that runs by itself.
 import { app, serve, run, ask, rpc, chrome, check, same, done, sleep, ROOT, TMP, freePort } from './lib.mjs';
 import fs from 'node:fs';
+import net from 'node:net';
 import path from 'node:path';
 
 const page = (word, extra = '') => `${extra}[@server] [@public]
@@ -101,6 +102,23 @@ same(again.code, 0, `a change below the layout: ${again.out}`);
     return [built, served].map(r => /^lyno: lyn\.json names no "port", so it is 8080 \(it was 8000 before\)/m.test(r.out));
   };
   same([await said(bare), await said(named), await said(bare, { PORT: '8000' }), await said(bare, {}, ['--port', '8000'])], [[true, true], [false, false], [false, false], [false, false]], 'that it is 8080 now is said when neither lyn.json, PORT nor --port names one');
+  // a server that is full: who comes too late reads that, also when their request is long
+  const port = await freePort();
+  const full = await serve(bare, port, { bin: path.join(bare, 'dist/app'), args: ['--port', String(port)], cwd: bare, env: { LYN_ENV: 'development', MAX_CONNECTIONS: '2' } });
+  const idle = [net.connect(port, '127.0.0.1'), net.connect(port, '127.0.0.1')];
+  await sleep(300);
+  const late = () => new Promise(end => {
+    let text = '';
+    const c = net.connect(port, '127.0.0.1');
+    c.on('data', d => text += d).on('error', () => {}).on('close', () => end(text));
+    c.write('POST / HTTP/1.1\r\nHost: localhost\r\nContent-Length: 3000000\r\n\r\n' + 'x'.repeat(3000000));
+  });
+  const told = await Promise.all(Array.from({ length: 8 }, late));
+  same(told.map(t => [t.split(' ')[1], /Retry-After: 2/i.test(t), t.endsWith('try again in a moment')]), Array(8).fill(['503', true, true]), 'one visitor too many reads so, whole');
+  for (const c of idle) c.destroy();
+  await sleep(300);
+  same((await ask(full, '/')).status, 200, 'and there is room again');
+  await full.stop();
   check(/--port 8080/.test((await run(['help'])).out), 'lyno help names it');
 }
 

@@ -143,7 +143,7 @@ let csv (text : string) : (string * string) list list =
 (* ---- who may open the console ---- *)
 
 (** A guard of your own: only a request it gives true for is let in, and nothing else is asked.
-      let () = Admin.protect (fun r -> Request.header r "x-office" = Some "1") *)
+      let () = Admin.protect (fun r -> Request.header "x-office" = Some "1") *)
 let guard : (Http.Request.t -> bool) option ref = ref None
 let protect f = guard := Some f
 

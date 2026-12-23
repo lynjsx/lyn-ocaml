@@ -97,6 +97,12 @@ Without `LYN_ADMIN_PASSWORD`, an authenticator or a guard, in development, only 
 ([This computer](security.md#this-computer)), also to sign in with the users table. In production the console of an app
 without accounts or a guard answers 403.
 
+**When the database doesn't answer**, nobody can say who may get in, so the console stays closed, for you too: its pages answer 403
+and its calls 503, and the reason is in the server's log. What doesn't need the accounts goes on: `LYN_ADMIN_PASSWORD`,
+`Admin.authenticate` and `Admin.protect`, as long as your function doesn't ask the database either. Who gets in that way sees the
+panels they may use, and Access Control without permissions, roles and groups. A database without a `users` table is no such
+case.
+
 Signing in is limited to 10 tries a minute from one address, and 20 in five minutes for one account from addresses that
 haven't signed in to it before. The console's session (the `lyn_admin` cookie) ends after 12 hours without use, and
 when the account's password or role changes. On localhost, in development, when nothing else decides who gets in, the sign-in page lists the

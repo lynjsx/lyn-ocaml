@@ -17,6 +17,9 @@ doesn't run on Linux. The server needs SQLite's library (`libsqlite3-0` on Ubunt
 /srv/shop/storage/     made by the app: the stored files
 ```
 
+`lyno build` also takes out of `dist/` what an earlier build copied there and the app no longer has. It names files there that
+no build made, and leaves them.
+
 ```bash
 APP_KEY=...            # lyno key
 HOSTS=shop.example
@@ -66,7 +69,8 @@ has the address of the proxy, and [rate limits](server-functions.md) count them 
 
 ## A new version
 
-Copy `app.new` beside the old one, rename it to `app`, and restart. New [tables](database.md) are made at the start. Signed-in visitors stay signed
+Copy `app.new` beside the old one, rename it to `app`, and restart. New [tables](database.md) are made at the start; a migration that fails is in the log, and pages that need the
+database fail until it is mended. Signed-in visitors stay signed
 in, waiting jobs stay in the queue.
 
 Run one process: live values, caches and rate limits are in its memory. See [Limits](limits.md).

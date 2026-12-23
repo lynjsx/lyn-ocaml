@@ -35,6 +35,13 @@ DROP TABLE notes;
 `lyno migrate` runs those not run yet, `lyno migrate --rollback` undoes the last ones it ran together, and Studio's
 Database tab does both. `lyno build` copies the folder into `dist/`.
 
+In production they run when the program starts; under `lyno serve` at the first question to the database. Requests wait for
+them. Looking at Studio runs none: it shows which ones wait.
+
+**When one fails**, it is taken back, and every request that needs the database fails until the file is mended, in development
+with the file's name and the reason: an app isn't served with half of its tables. Mend the file and load the page again;
+those before it stay done. Pages that need no database are served all the while.
+
 ## Reading and writing
 
 `open Db` lets `db.ml` run first, so the tables are there.
@@ -82,6 +89,10 @@ let buy ~who tea packs =
 ```
 
 Any exception, also `refuse`, takes everything back. A transaction inside another one is part of it.
+
+Leave `BEGIN`, `COMMIT` and `ROLLBACK` to it. SQLite can end a transaction itself (`INSERT OR ROLLBACK`); what your function
+asks after that is an error, and so is the whole block, so nothing is saved by halves.
+
 `Sql.after_commit` is for what can't be taken back, such as mail.
 
 ## On a page
@@ -106,3 +117,6 @@ sqlite3 database/app.sqlite ".backup 'backup.db'"
 ```
 
 Copying the file while the app runs isn't enough: what was written last may stand in `app.sqlite-wal`.
+
+To put a backup back, stop the app, delete `app.sqlite-wal` and `app.sqlite-shm`, and replace `app.sqlite`. An app that runs when
+the file is replaced or deleted notices it at its next question, says so in the log, and goes on with the file that is there.

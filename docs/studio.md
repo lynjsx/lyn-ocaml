@@ -18,6 +18,9 @@ It has no password. That is why it is only there in development, and only for a 
 tunnel or a proxy: [This computer](security.md#this-computer). The built program has no Studio. `lyno serve` writes what the compiler knows (pages, server functions, permissions,
 the last build) into `.lyn-cache/studio.json` for it.
 
+Looking changes nothing: Studio opens the database only to read, and runs no migration before you press **Run**. A statement in
+the SQL box has 10 seconds, then it is stopped, a writing one too, and nothing of it is kept.
+
 Look at **Routes & RPC** before you put an app online: `[@public]` stands beside everything that anybody may use.
 
 ### Activity: what the app does when nobody looks
@@ -70,6 +73,16 @@ run code here. For a repository other than Lyn's own, the page asks before it lo
 These are layers, not a container: a demo can still see the names of files and which programs your computer has, and a
 mistake in the system's own sandbox would open it. Look at its code first (**Source** and **Demo**) when you don't know the
 repository.
+
+### A page from a table
+
+**UI & Generator** writes a page that lists, searches, creates, edits and deletes the rows of a table. For a table that is there
+it takes its columns: `NULL` stays empty, and a column that has a default needn't be filled in. The table needs a column
+`id INTEGER PRIMARY KEY`. Left out, and named in a comment at the top of the page, are columns with a secret's name
+(`password_hash`, `remember_token`, `api_key` ...), bytes, and names that aren't one for a field (`"unit price"`). A field
+that you name yourself is taken as you name it.
+
+Without **only for who is signed in** anybody may read and change the rows.
 
 ### Middleware
 

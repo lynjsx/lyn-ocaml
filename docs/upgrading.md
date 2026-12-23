@@ -19,23 +19,50 @@ Before 1.0 a version may change how something is written. This page will say wha
 
 ## Next
 
-In most apps nothing has to change. Studio and the Admin Console are the pages every Lyn port shares, with all their tabs. Studio's
+Most apps need only their port in lyn.json, or nothing. Studio and the Admin Console are the pages every Lyn port shares, with all their tabs. Studio's
 Schedules and Mail are in [**Activity**](studio.md#activity-what-the-app-does-when-nobody-looks), so in development the last 50
 mails and each task's last run are kept for a day in `.lyn-cache/studio`. The Admin Console
 asks who is there when the app has accounts, and answers 403, not 404, to somebody who may use none of its panels.
 
-The Admin Console without a password and its quick sign-in are as strict as Studio now about who is on [this
-computer](security.md#this-computer): they refuse a tunnel or proxy that names a visitor elsewhere or another host, and
-one that says nothing of the visitor's address (it sends only `Via` or `X-Forwarded-Proto`, for example). A proxy that names
-only 127.0.0.1 is let in. In development, an app whose only sign-in is its users table opens the console only on this
-computer; set `LYN_ADMIN_PASSWORD` to sign in from elsewhere. Quick sign-in sessions from before end once.
+**The port is 8080.** An app whose lyn.json names no `port` listened on 8000. Write `"port": 8000` there, or start it with
+`--port 8000`, when a proxy or a bookmark has that number. The start says it as long as nothing names the port.
 
-The Admin Console checks the host name as lyn-php does: in development also with `LYN_ADMIN_PASSWORD`, and on a server
-whose only sign-in is the users table. A console you open under a name of your own (`shop.example`, a tunnel's name) needs
-`LYN_ADMIN_HOSTS=shop.example` in `.env`; the 403 says so. Studio's and the console's calls answer `400` to a body
-that isn't a JSON object and `422` to a field of the wrong type; a queue job, an account or a user that isn't there is
-`404`; times in the queue and the profiler are Unix seconds (numbers), and whole numbers past 2^53 in the Database tab are
-texts.
+**The Admin Console is new** in most of its parts: a sign-in page of its own (`LYN_ADMIN_PASSWORD`, a `users` table with
+passwords, `Admin.authenticate`), quick sign-in as one of your accounts while you develop, and Access Control. Without a
+sign-in it opens only in development and only on [this computer](security.md#this-computer), not through a tunnel or proxy that
+names a visitor elsewhere or no visitor at all. On a server, and under a name of your own (`shop.example`, a tunnel's name), it
+needs `LYN_ADMIN_HOSTS=shop.example` in `.env`; the 403 says so.
+
+**Names and folders.** These now stop `lyno check`, with the reason:
+
+- `mesh.ml` and `middleware.ml` at the top of the app: `Mesh` and `Middleware` are Lyn's. Rename them.
+- code in `database/` or `storage/`: these folders are for data. Move it to another one, such as `lib/`.
+- lyn.json is read strictly: `"port": "8080"` (a number has no quotes) and `"login": null` (leave the key out).
+- on a tag, a name one or two letters away from `permission`, `key` or an event (`permision`, `onClik`). It was an attribute
+  without a meaning, and what it should hide was shown.
+
+**`.env`** has comments behind values now: put a value with ` #` in it in quotes. A quote that isn't closed is a mistake, a
+byte order mark and the line ends of any system are read, and a file that can't be read stops the start
+([Settings](configuration.md#the-environment)). Before, such a file was passed over, `LYN_ENV=production` in it too.
+
+**`LYN_ENV`** with a name Lyn doesn't know, such as `staging`, stopped the start. It is production now, and the log says so.
+`local` and `testing` are known too.
+
+**The database:**
+
+- A failed migration is said at every request that needs the database, and requests wait while one runs. In production
+  migrations run at the start.
+- After a transaction has ended inside its block (`COMMIT`, `INSERT OR ROLLBACK`), the next statement there is an error. It was
+  saved at once, although the transaction had failed.
+- The file may be replaced while the app runs.
+- `DATABASE=sqlite:...` and `file:...` mean the file behind them. Before, a new, empty file of that whole name was made: if you
+  have one, that is where your data is. Rename it.
+
+**Jobs.** `(Queue.find id).error`, and the column `error` of `lyn_jobs`, say "The job failed" unless the job used `refuse`:
+pages show them, and what went wrong wasn't written for visitors. Studio and the log have it, and so does the new column
+`reason`. A job that another running copy of the program works on isn't begun again.
+
+**Stored files** stay in `data/files` as long as that folder is there when the app starts.
 
 Studio's UI Kit is new, and with it the live demos of components from GitHub. Each is built and rendered in a folder of its
 own that is removed afterwards, by processes with time, output and memory limits, without your app's environment, your
@@ -74,7 +101,7 @@ went wrong". The terminal has it all. The same goes for what a server function o
 **An error names the line of your `.lyno` file**, on the page and in the log. Until now it named lines of Lyn's own files, and
 for an exception that your code raises itself (`raise`) no place, or that of another exception.
 
-**Rate limits count an IPv6 visitor by the first half of the address**, those of the Admin Console's sign-in too. Another
+**Rate limits count an IPv6 visitor by the first half of the address**, also at the Admin Console's sign-in. Another
 address of the same network is no way round them any more.
 
 **The program in `dist/` names no folder of your computer.** Until now it had the one in which you compiled Lyn.

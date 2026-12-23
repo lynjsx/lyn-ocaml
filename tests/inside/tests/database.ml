@@ -110,6 +110,15 @@ let () = Test.case "what fails at the opening fails at each question, until it i
           Test.same said [ "001.sql: no"; "001.sql: no"; ""; "" ];
           Test.same !tried 3)))
 
+let () = Test.case "asking which migrations there are makes no table" (fun () ->
+  in_file (fun _ ->
+      let dir = !Lyn.Migrator.dir in
+      Fun.protect ~finally:(fun () -> Lyn.Migrator.dir := dir) (fun () ->
+          Lyn.Migrator.dir := "no-such-folder";
+          Sql.batch "CREATE TABLE t (n)";
+          Test.same (Lyn.Migrator.status (), Lyn.Migrator.ran (), Lyn.Migrator.last_batch ()) (Json.Arr [], [], 0);
+          Test.same (Sql.tables ()) [ "t" ])))
+
 let () = Test.case "the file that DATABASE means" (fun () ->
   let of_ s = match Sql.file_of "DATABASE" s with p -> p | exception Failure m -> "! " ^ m in
   List.iter (fun (s, want) -> Test.same_text (of_ s) want)

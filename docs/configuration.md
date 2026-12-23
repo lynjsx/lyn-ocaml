@@ -47,13 +47,19 @@ Set them where the program starts, or in a file `.env` beside `lyn.json`. The en
 ```bash
 APP_KEY=...        # lyno key
 DATABASE=database/app.sqlite
+SHOP_NAME="Tea # Co"
 ```
+
+- A `#` behind white space begins a comment. In quotes, single or double, everything is the value as it stands.
+- The file is a text in UTF-8, with or without a byte order mark, with the line ends of any system.
+- A file that is there and can't be read, that is UTF-16, or that has a quote without its end stops the start and names the line:
+  `LYN_ENV=production` may be in it.
 
 | | without it | |
 |---|---|---|
-| `LYN_ENV` | `development` under `lyno serve`, `production` for the built program | or `test` |
+| `LYN_ENV` | `development` under `lyno serve`, `production` for the built program | `production` (`prod`), `development` (`dev`, `local`) or `test` (`testing`). Any other name counts as production, and the log says so |
 | `APP_KEY` | needed in production | signs addresses of files and names of live channels |
-| `DATABASE` | lyn.json's `database` | a file, or `:memory:` |
+| `DATABASE` | lyn.json's `database` | a file, or `:memory:`. `sqlite:database/app.sqlite` and `file:database/app.sqlite` are the same file; an address of another database is refused |
 | `HOST`, `PORT` | `lyn.json` | where it listens |
 | `HOSTS` | any name in production | the names of your site: `shop.example,www.shop.example` |
 | `TRUSTED_PROXIES` | none | addresses of the proxies in front: `127.0.0.1` |

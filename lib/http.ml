@@ -395,6 +395,15 @@ let send fd ~keep ~head (r : Response.t) =
   if not head && r.status <> 204 && r.status <> 304 then Buffer.add_string b r.body;
   write_all fd (Buffer.contents b)
 
+(** Lets an answer arrive before the rest of the request makes the system drop the connection, for a second at most *)
+let hang_up fd =
+  let chunk = Bytes.create 16384 in
+  try
+    Unix.shutdown fd SHUTDOWN_SEND;
+    let t = Unix.gettimeofday () +. 1. in
+    while Unix.gettimeofday () < t && (match Unix.select [ fd ] [] [] 0.3 with [], _, _ -> false | _ -> Unix.read fd chunk 0 16384 > 0) do () done
+  with Unix.Unix_error _ -> ()
+
 (** Answers connections, each in its thread, at most limits.connections at once *)
 let serve ?until socket limits (handle : Request.t -> Response.t) =
   let lock = Mutex.create () and open_ = ref 0 in
@@ -419,15 +428,23 @@ let serve ?until socket limits (handle : Request.t -> Response.t) =
                if keep then go (n + 1)
            | exception Refused (status, m) ->
                send fd ~keep:false ~head:false (Response.text ~status m);
-               (* let the answer arrive before the rest of the request makes the system drop the connection *)
-               (try Unix.shutdown fd SHUTDOWN_SEND; let t = Unix.gettimeofday () +. 1. in
-                  while Unix.gettimeofday () < t && (match Unix.select [ fd ] [] [] 0.3 with [], _, _ -> false | _ -> Unix.read fd chunk 0 16384 > 0) do () done
-                with Unix.Unix_error _ -> ())
+               hang_up fd
        in
        go 0
      with Unix.Unix_error _ | Sys_error _ -> ());
     (try Unix.close fd with Unix.Unix_error _ -> ());
     ignore (count (-1))
+  in
+  (* one too many: it is told so, by one of a few threads that no connection above the limit waits for *)
+  let leaving = ref 0 in
+  let turn_away gently fd =
+    (try
+       Unix.setsockopt_float fd SO_SNDTIMEO 1.;
+       send fd ~keep:false ~head:false (Response.text ~status:503 "Too many visitors at once: try again in a moment" |> Response.with_header "Retry-After" "2");
+       if gently then hang_up fd
+     with Unix.Unix_error _ | Sys_error _ -> ());
+    (try Unix.close fd with Unix.Unix_error _ -> ());
+    if gently then Ctx.locked lock (fun () -> decr leaving)
   in
   let stoppable = Option.value ~default:(ref false) until in
   (* a server that may stop looks up from time to time *)
@@ -437,9 +454,10 @@ let serve ?until socket limits (handle : Request.t -> Response.t) =
     match Unix.accept ~cloexec:true socket with
     | (fd, _) as c ->
         if count 1 > limits.connections then (
-          (try Unix.setsockopt_float fd SO_SNDTIMEO 1.; send fd ~keep:false ~head:false (Response.text ~status:503 "Too many visitors at once: try again in a moment" |> Response.with_header "Retry-After" "2") with Unix.Unix_error _ -> ());
-          (try Unix.close fd with Unix.Unix_error _ -> ());
-          ignore (count (-1)))
+          ignore (count (-1));
+          let gently = Ctx.locked lock (fun () -> !leaving < 32 && (incr leaving; true)) in
+          if not gently then turn_away false fd
+          else try ignore (Thread.create (turn_away true) fd) with _ -> Ctx.locked lock (fun () -> decr leaving); turn_away false fd)
         else ( try ignore (Thread.create connection c) with _ -> (try Unix.close fd with Unix.Unix_error _ -> ()); ignore (count (-1)))
     | exception Unix.Unix_error ((EINTR | ECONNABORTED), _, _) -> ()
     | exception Unix.Unix_error ((EMFILE | ENFILE), _, _) -> Log.warn "too many open files"; Thread.delay 0.05
