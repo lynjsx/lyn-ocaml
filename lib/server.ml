@@ -130,8 +130,11 @@ let main () =
       (* renders one page and prints it: Studio's component demos are made this way *)
       ignore (Config.env ());
       let r = Http.Request.make ~headers:[ ("host", "localhost"); ("accept", "text/html") ] "GET" path in
+      if !Confine.demo then Log.quiet := true;
       let a = handle r in
-      print_string a.body;
+      (match !Page.failed with
+       | Some e when !Confine.demo -> prerr_endline (match e with Failure m -> m | e -> Printexc.to_string e)
+       | _ -> print_string a.body);
       exit (if a.status < 400 then 0 else 1)
   | _ ->
   match

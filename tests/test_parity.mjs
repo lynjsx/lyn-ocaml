@@ -460,11 +460,13 @@ const raw = {
   'cards/readme.md': '# Card\n',
   'pkg/badge.lyn-ui.json': JSON.stringify({ schema: 'lyn-ui/v1', name: 'Pill', language: 'ocaml', source: 'let Pill ~text () = <span class="pill">{text}</span>\n' }),
   'cards/empty.lyno': 'let x = 1\n',
-  'cards/broken.lyno': 'let Broken () = <p>{nowhere}</p>\n',
+  'cards/broken.lyno': 'let Broken () = <p>{String.nowhere}</p>\n',
   'cards/broken_demo.lyno': 'let BrokenDemo () = <Broken />\n',
-  // demos that look around, never end, write too much, take too much memory
+  // demos that look around, throw, never end, write too much, take too much memory
   'cards/env.lyno': 'let Env () =\n  let get k = match Stdlib.Sys.getenv_opt k with Some v -> v | None -> "none" in\n  <p>{"key=" ^ get "DEMO_SECRET" ^ " app=" ^ get "APP_KEY" ^ " home=" ^ get "HOME" ^ " cwd=" ^ Stdlib.Sys.getcwd () ^ " end"}</p>\n',
   'cards/env_demo.lyno': 'let EnvDemo () = <Env />\n',
+  'cards/throws.lyno': 'let Throws () = failwith "out of tea"; <p>x</p>\n',
+  'cards/throws_demo.lyno': 'let ThrowsDemo () = <Throws />\n',
   'cards/loop.lyno': 'let Loop () =\n  let rec spin n = if n < 0 then n else spin (n + 1) in\n  <p>{string_of_int (spin 0)}</p>\n',
   'cards/loop_demo.lyno': 'let LoopDemo () = <Loop />\n',
   'cards/loud.lyno': 'let Loud () = <p>{String.make 6_000_000 (Char.chr 120)}</p>\n',
@@ -575,6 +577,7 @@ try {
   // the live demo, built by lyno in a folder of its own
   const demo = (file, demoFile, headers = { 'Sec-Fetch-Site': 'same-origin' }) => ask(g, `/_lyn/studio/api/ui/remote/demo?repo=o/good&branch=main&file=${file}&demo=${demoFile}`, { headers });
   const live = await demo('cards/card.lyno', 'cards/demo.lyno');
+  if (live.status === 500 && live.text.startsWith('A demo is code from a repository')) check(!process.env.CI, 'this system can\'t confine a demo, and Studio says so: the rest needs one that can', live.text);
   const sandboxed = (r, what) => {
     const csp = r.headers['content-security-policy'] || '';
     same([/^sandbox allow-scripts;/.test(csp), /frame-ancestors 'self'/.test(csp), /form-action 'none'/.test(csp), /base-uri 'none'/.test(csp), !/allow-same-origin/.test(csp), r.headers['x-frame-options'], r.headers['referrer-policy'], r.headers['x-content-type-options'], r.headers['cache-control']],
@@ -593,11 +596,14 @@ try {
   same([nothing.status, /defines no component/.test(nothing.text)], [500, true], 'a demo of nothing');
   sandboxed(nothing, 'a demo of nothing');
   same((await ask(g, '/_lyn/studio/api/ui/remote/demo?repo=o/missing&branch=nope&file=cards/card.lyno&demo=cards/demo.lyno', { headers: { 'Sec-Fetch-Site': 'same-origin' } })).status, 500, 'a branch that isn\'t there');
-  // a process of its own: what it sees, how long it may run, how much it may write
+  // what its source may name is a list (tests/test_demos.mjs has the cases), and it sees none of the app's settings
   const env = await demo('cards/env.lyno', 'cards/env_demo.lyno');
-  const seen = /key=(\S*) app=(\S*) home=(\S*) cwd=(\S*) end/.exec(env.text) || [];
-  same([env.status, seen[1], seen[2], (seen[3] || '').startsWith(demoTmp + '/lyn-demo-'), path.basename(seen[3] || 'x') === path.basename(seen[4] || 'y')], [200, 'none', 'none', true, true], 'a demo sees no secrets or settings of the app, and has a folder of its own', env.text.slice(0, 600));
-  same(fs.readdirSync(demoTmp).filter(n => n.startsWith('lyn-demo-') && !n.endsWith('.out') && !n.endsWith('.err')), [], 'its folder is removed afterwards');
+  same([env.status, env.headers['content-type']?.split(';')[0], /^This demo isn't built, because of what it uses:\nui\/components\/env.lyno:2: Stdlib isn't one of the modules/.test(env.text), /do-not-leak|7b1fe0c2/.test(env.text)], [500, 'text/plain', true, false], 'a demo that looks around isn\'t built, and says why');
+  sandboxed(env, 'a demo that isn\'t built');
+  const throws = await demo('cards/throws.lyno', 'cards/throws_demo.lyno');
+  same([throws.status, throws.text.trim()], [500, 'The demo didn\'t render:\n\nout of tea'], 'a demo that throws is a 500 with what it says');
+  sandboxed(throws, 'a demo that throws');
+  same(fs.readdirSync(demoTmp).filter(n => n.startsWith('lyn-demo')), [], 'their folders are removed afterwards');
   const t0 = Date.now();
   const slow = await demo('cards/loop.lyno', 'cards/loop_demo.lyno');
   same([slow.status, /stopped after 10 seconds/.test(slow.text), Date.now() - t0 < 60000], [500, true, true], 'a demo that never ends is stopped', slow.text.slice(0, 300));

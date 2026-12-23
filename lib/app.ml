@@ -42,6 +42,7 @@ let set (j : Json.t) =
 
 (** Before the app's own code runs: its settings *)
 let start text =
+  Confine.program ();
   Task_process.start ();
   (match Sys.getenv_opt "LYN_ROOT" with Some d -> Sys.chdir d | None -> ());
   if Sys.getenv_opt "LYN_SOCKET" <> Some "1" then Config.fallback := "production";

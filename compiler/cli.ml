@@ -36,6 +36,25 @@ let tests root (_ : Project.t) =
   List.mapi (fun i n -> (Printf.sprintf "Test__%d" i, Printf.sprintf "module Test = Lyn.Test;;\n# 1 \"tests/%s\"\n%s" n (Project.read_file (Filename.concat dir n)))) names
   @ [ ("Tests__", "let () = Lyn.Test.main ()\n") ]
 
+(** lyno build: dist/ with the program and what it reads *)
+let dist d =
+  let m = Build.make d in
+  match m.program with
+  | None -> problems m.project; exit 1
+  | Some exe ->
+      let dist = Filename.concat d "dist" in
+      Lyn.Sql.mkdir dist;
+      let app = Filename.concat dist "app" in
+      let oc = open_out_gen [ Open_wronly; Open_creat; Open_trunc; Open_binary ] 0o755 (app ^ ".new") in
+      output_string oc (Project.read_file exe); close_out oc;
+      Sys.rename (app ^ ".new") app;
+      let pub = Lyn.Json.get_string ~default:"public" m.project.config.json "public" in
+      if Sys.file_exists (Filename.concat d pub) then copy (Filename.concat d pub) (Filename.concat dist pub);
+      (* the migrations run where the program runs *)
+      let migrations = Lyn.Json.get_string ~default:"database/migrations" m.project.config.json "migrations" in
+      if Filename.is_relative migrations && Sys.file_exists (Filename.concat d migrations) then copy (Filename.concat d migrations) (Filename.concat dist migrations);
+      Printf.printf "%s\n" app
+
 let run argv =
   let flag name args = let rec go = function a :: v :: rest when a = name -> (Some v, rest) | a :: rest -> let v, r = go rest in (v, a :: r) | [] -> (None, []) in go args in
   let folder = function
@@ -83,23 +102,8 @@ let run argv =
       here (fun () -> print_endline (Lyn.Json.to_string (Graph.make d)))
   | "build" :: rest ->
       let d = folder rest in
-      here (fun () ->
-          let m = Build.make d in
-          match m.program with
-          | None -> problems m.project; exit 1
-          | Some exe ->
-              let dist = Filename.concat d "dist" in
-              Lyn.Sql.mkdir dist;
-              let app = Filename.concat dist "app" in
-              let oc = open_out_gen [ Open_wronly; Open_creat; Open_trunc; Open_binary ] 0o755 (app ^ ".new") in
-              output_string oc (Project.read_file exe); close_out oc;
-              Sys.rename (app ^ ".new") app;
-              let pub = Lyn.Json.get_string ~default:"public" m.project.config.json "public" in
-              if Sys.file_exists (Filename.concat d pub) then copy (Filename.concat d pub) (Filename.concat dist pub);
-              (* the migrations run where the program runs *)
-              let migrations = Lyn.Json.get_string ~default:"database/migrations" m.project.config.json "migrations" in
-              if Filename.is_relative migrations && Sys.file_exists (Filename.concat d migrations) then copy (Filename.concat d migrations) (Filename.concat dist migrations);
-              Printf.printf "%s\n" app)
+      here (fun () -> dist d)
+  | [ "demo"; d ] -> here (fun () -> Demo.main (folder [ d ]) dist)
   | "test" :: rest ->
       let d = folder rest in
       here (fun () ->

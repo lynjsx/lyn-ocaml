@@ -51,6 +51,21 @@ let () = Test.case "the real fetcher: only https, and GitHub that can't be reach
   Unix.putenv "PATH" "/nonexistent-for-lyn";
   let m = Fun.protect ~finally:(fun () -> Unix.putenv "PATH" path) (fun () -> refused (fun () -> !R.fetcher "https://127.0.0.1:1/x")) in
   Test.check "no curl" (Test.contains m "curl can't be run");
+  (* a file of that name where the app runs isn't it, whatever PATH says *)
+  in_tmp (fun dir ->
+      let p = Filename.concat dir "curl" in
+      Out_channel.with_open_bin p (fun oc -> output_string oc "#!/bin/sh\necho started > started\n");
+      Unix.chmod p 0o755;
+      Unix.putenv "PATH" ".::" ;
+      Fun.protect ~finally:(fun () -> Unix.putenv "PATH" path; R.remove p) (fun () ->
+          Test.check "no curl either" (Test.contains (refused (fun () -> R.curl [| "--version" |])) "curl can't be run");
+          Test.check "not started" (not (Sys.file_exists (Filename.concat dir "started")));
+          Test.same (R.program "curl") None;
+          Unix.putenv "PATH" (".:" ^ dir);
+          Test.same (R.program "curl") (Some p);
+          (* a folder isn't a program *)
+          Unix.mkdir (Filename.concat dir "folder") 0o755;
+          Test.same (R.program "folder") None));
   (* LYN_GITHUB_BASE: this computer only, never in production *)
   let base v = Hashtbl.replace Lyn.Config.file "LYN_GITHUB_BASE" v; R.local_base () in
   Fun.protect ~finally:(fun () -> Hashtbl.remove Lyn.Config.file "LYN_GITHUB_BASE") (fun () ->
@@ -239,10 +254,14 @@ let () = Test.case "a live demo: its page, the nonce of its scripts, and each wa
           Test.same a.status 200;
           Test.check "the scripts' nonce" (Test.contains (csp a) "script-src 'self' 'nonce-aBc+/=_-';" && String.starts_with ~prefix:"sandbox allow-scripts;" (csp a));
           Test.check "the page, in a body of its own style" (Test.contains a.body "<body style=\"margin:0;padding:16px" && Test.contains a.body "<p>hi</p>");
-          let a = run (lyno_making dir "odd" {|<html><script nonce="a;b'">x</script><p>no body</p></html>|}) in
+          let a = run (lyno_making dir "odd" {|<html><script nonce="a;b'">x</script><body><p>x</p></body></html>|}) in
           Test.check "a nonce that isn't one is left out" (a.status = 200 && Test.contains (csp a) "script-src 'self';" && not (Test.contains (csp a) "nonce"));
-          let a = run (lyno_making dir "open" {|<html><script nonce="abc></script>|}) in
+          let a = run (lyno_making dir "open" {|<html><script nonce="abc></script><body></body>|}) in
           Test.check "and one that isn't closed" (a.status = 200 && not (Test.contains (csp a) "nonce"));
+          let a = run (lyno_making dir "nothing" "") in
+          Test.check "a program that ends without a page" (a.status = 500 && Test.contains a.body "ended without a page" && Test.contains (csp a) "sandbox");
+          let a = run (fake_lyno dir "refused" "echo \"This demo isn't built, because of what it uses:\"\necho 'demo.lyno:1: Sys isnt one'\nexit 1\n") in
+          Test.check "a demo that uses what it may not, in the words of lyno demo" (a.status = 500 && String.starts_with ~prefix:"This demo isn't built" a.body && Test.contains a.body "demo.lyno:1: Sys" && not (Test.contains a.body "compile"));
           let a = run (lyno_making dir "plain" {|<html><body><p>no scripts</p></body></html>|}) in
           Test.check "a page without scripts: none" (a.status = 200 && Test.contains (csp a) "script-src 'self';");
           let a = run (fake_lyno dir "broken" "echo 'demo.lyno:3: Card takes no title' >&2\nexit 1\n") in

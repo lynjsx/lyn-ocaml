@@ -25,9 +25,16 @@ let image_file f = safe_path f && List.exists (Filename.check_suffix (String.low
 
 let raw_url repo commit file = Printf.sprintf "https://raw.githubusercontent.com/%s/%s/%s" repo commit (String.concat "/" (List.map Http.url_encode (String.split_on_char '/' file)))
 
+(** Where a program is, by PATH's folders with a whole path: one like "." is where the app runs, and what is there isn't
+    asked for *)
+let program name =
+  let runs p = match Unix.access p [ X_OK ] with () -> not (Sys.is_directory p) | exception Unix.Unix_error _ -> false in
+  String.split_on_char ':' (Option.value ~default:"" (Sys.getenv_opt "PATH"))
+  |> List.find_map (fun d -> let p = Filename.concat d name in if String.starts_with ~prefix:"/" d && runs p then Some p else None)
+
 (** curl's answer: the status (by -w "\n%{http_code}") and the body *)
 let curl args =
-  match Unix.open_process_args_full "curl" (Array.append [| "curl" |] args) (Unix.environment ()) with
+  match Unix.open_process_args_full (match program "curl" with Some p -> p | None -> raise (Unix.Unix_error (ENOENT, "", ""))) (Array.append [| "curl" |] args) (Unix.environment ()) with
   | exception Unix.Unix_error (e, _, _) -> failwith (Printf.sprintf "curl can't be run (%s): the Online Explorer needs curl" (Unix.error_message e))
   | (out, inp, err) as p -> (
       close_out_noerr inp;
@@ -297,47 +304,62 @@ let rec remove p =
   | _ -> quietly (fun () -> Unix.unlink p)
   | exception Unix.Unix_error _ -> ()
 
-let file_size p = match Unix.stat p with st -> st.st_size | exception Unix.Unix_error _ -> 0
-
-let read_some p n = match In_channel.with_open_bin p (fun ic -> really_input_string ic (min n (in_channel_length ic))) with s -> s | exception Sys_error _ -> ""
-
 type ran = Ran of bool * string * string | Over of string
 
+(** The memory a process uses, where the system can't be told to keep a limit (macOS); 0 where it is not known *)
+external resident : int -> int = "lyn_resident"
+
 (** Runs argv in a process group of its own, in cwd, with env: killed, with everything it started, when it runs
-    longer than [seconds] or writes more than [output] bytes. [memory] and [files] are limits the system keeps. *)
+    longer than [seconds] or writes more than [output] bytes. [memory] and [files] are limits the system keeps. What it
+    says comes through pipes: there is no file that it could make another of, or that somebody else reads. *)
 let run_limited ~cwd ~env ~seconds ~memory ~files ~output argv =
-  let temp suffix = Filename.temp_file "lyn-demo" suffix in
-  let out = temp ".out" and err = temp ".err" in
-  let fo = Unix.openfile out [ O_WRONLY; O_TRUNC; O_CLOEXEC ] 0o600 and fe = Unix.openfile err [ O_WRONLY; O_TRUNC; O_CLOEXEC ] 0o600 in
+  let ro, wo = Unix.pipe ~cloexec:true () in
+  let re, we = try Unix.pipe ~cloexec:true () with e -> Unix.close ro; Unix.close wo; raise e in
   let null = Unix.openfile "/dev/null" [ O_RDONLY; O_CLOEXEC ] 0 in
-  let close () = List.iter (fun fd -> quietly (fun () -> Unix.close fd)) [ fo; fe; null ] in
-  let finish result = List.iter (fun p -> quietly (fun () -> Sys.remove p)) [ out; err ]; result in
-  match spawn argv env cwd (null, fo, fe) (memory, int_of_float seconds * 2, files) with
-  | exception Failure m -> close (); finish (Over ("it couldn't be started: " ^ m))
+  let close l = List.iter (fun fd -> quietly (fun () -> Unix.close fd)) l in
+  let out = Buffer.create 4096 and err = Buffer.create 256 and chunk = Bytes.create 65536 in
+  Fun.protect ~finally:(fun () -> close [ ro; re ]) @@ fun () ->
+  match spawn argv env cwd (null, wo, we) (memory, int_of_float seconds * 2, files) with
+  | exception Failure m -> close [ wo; we; null ]; Over ("it couldn't be started: " ^ m)
   | pid ->
-      close ();
-      let group () = try Unix.kill (-pid) Sys.sigkill with Unix.Unix_error _ -> () in
+      close [ wo; we; null ];
       let t0 = Unix.gettimeofday () in
-      let rec wait () =
+      let group () = quietly (fun () -> Unix.kill (-pid) Sys.sigkill) in
+      let much () = Buffer.length out + Buffer.length err > output in
+      (* reads what there is, for at most [wait] seconds; the pipes that aren't at their end *)
+      let read wait l =
+        match Unix.select l [] [] wait with
+        | ready, _, _ ->
+            List.filter
+              (fun fd -> (not (List.mem fd ready)) || match Unix.read fd chunk 0 (Bytes.length chunk) with 0 -> false | n -> Buffer.add_subbytes (if fd = ro then out else err) chunk 0 n; true | exception Unix.Unix_error _ -> true)
+              l
+        | exception Unix.Unix_error (EINTR, _, _) -> l
+      in
+      let too_much = Printf.sprintf "it was stopped: it wrote more than %d bytes" output in
+      let rec go l =
+        let l = if l = [] then (Unix.sleepf 0.02; l) else read 0.02 l in
         match Unix.waitpid [ WNOHANG ] pid with
         | 0, _ ->
             let why =
-              if Unix.gettimeofday () -. t0 > seconds then Some (Printf.sprintf "it was stopped after %g seconds" seconds)
-              else if file_size out + file_size err > output then Some (Printf.sprintf "it was stopped: it wrote more than %d bytes" output)
+              if much () then Some too_much
+              else if Unix.gettimeofday () -. t0 > seconds then Some (Printf.sprintf "it was stopped after %g seconds" seconds)
+              else if memory > 0 && resident pid > memory then Some (Printf.sprintf "it was stopped: it used more than %d MB of memory" (memory / 1048576))
               else None
             in
-            (match why with Some w -> group (); quietly (fun () -> ignore (Unix.waitpid [] pid)); Over w | None -> Unix.sleepf 0.02; wait ())
+            (match why with Some w -> group (); quietly (fun () -> ignore (Unix.waitpid [] pid)); Over w | None -> go l)
         | _, st ->
-            (* what it left running goes with it *)
+            (* what it left running goes with it, and what it said last is still in the pipes *)
             group ();
+            let rec rest l = if l <> [] && not (much ()) then match Unix.select l [] [] 0. with [], _, _ -> () | _ -> rest (read 0. l) in
+            quietly (fun () -> rest l);
             (match st with
-             | _ when file_size out + file_size err > output -> Over (Printf.sprintf "it was stopped: it wrote more than %d bytes" output)
-             | WEXITED 0 -> Ran (true, read_some out output, read_some err output)
+             | _ when much () -> Over too_much
+             | WEXITED 0 -> Ran (true, Buffer.contents out, Buffer.contents err)
              | WSIGNALED s when s = Sys.sigxfsz -> Over (Printf.sprintf "it was stopped: it wrote a file larger than %d bytes" files)
-             | WEXITED _ -> Ran (false, read_some out output, read_some err output)
+             | WEXITED _ -> Ran (false, Buffer.contents out, Buffer.contents err)
              | _ -> Over "it was stopped by a signal (out of memory, too much CPU time, or it crashed)")
       in
-      finish (wait ())
+      go [ ro; re ]
 
 (** One run at a time of each demo: a second waits for the first, as long as the first may take (its build 120
     seconds, its run 10) and a little more *)
@@ -352,9 +374,10 @@ let one_at_a_time ?(tries = 2700) key f =
 
 let mb = 1024 * 1024
 
-(** Builds the component and its demo with `lyno build` in a new folder of their own, renders the demo page once
-    with the program that made, and removes the folder. Both run as processes of their own (see run_limited): the
-    code is from a repository, and whoever can push to it can run code here. *)
+(** Builds the component and its demo with `lyno demo` in a new folder of their own, renders the demo page once
+    with the program that made, and removes the folder. Both run as processes of their own (see run_limited), with a list
+    of what they may use (Confine, and compiler/demo.ml for the source): the code is from a repository, and whoever can
+    push to it can run code here. *)
 let demo ~file ~demo ~repo ~branch =
   let repo = check_repo repo and branch = check_branch branch in
   (* the demo is from the commit the component is from *)
@@ -365,6 +388,7 @@ let demo ~file ~demo ~repo ~branch =
   let demo_name = match Ui_kit.components_in dsrc with x :: _ -> x | [] -> failwith (Printf.sprintf "%s defines no component" demo) in
   match Option.value ~default:"" (Sys.getenv_opt "LYN_LYNO") with
   | "" -> demo_error 500 "The live demo is built by `lyno serve`, and this program wasn't started by it."
+  | _ when Confine.missing () <> None -> demo_error 500 ("A demo is code from a repository, and it is run only where the system can keep it from your files and the network. Here it can't: " ^ Option.get (Confine.missing ()) ^ ".")
   | lyno ->
       one_at_a_time (String.concat "\000" [ repo; commit; file; demo ]) (fun () ->
           let dir = temp_folder () in
@@ -375,13 +399,14 @@ let demo ~file ~demo ~repo ~branch =
               put "ui/pages/demo.lyno" (Printf.sprintf "%s\n\n[@route \"GET\", \"/\"]\nlet DemoPage__ () =\n  Page.title %S;\n  <%s />\n" dsrc (comp ^ " demo") demo_name);
               let env = demo_env dir [] in
               let text = function Ran (_, o, e) -> String.trim (o ^ "\n" ^ e) | Over w -> w in
-              match run_limited ~cwd:dir ~env ~seconds:120. ~memory:(4096 * mb) ~files:(512 * mb) ~output:(5 * mb) [| lyno; "build"; dir |] with
-              | (Ran (false, _, _) | Over _) as r -> demo_error 500 ("The demo doesn't compile:\n\n" ^ text r)
+              match run_limited ~cwd:dir ~env ~seconds:120. ~memory:(4096 * mb) ~files:(512 * mb) ~output:(5 * mb) [| lyno; "demo"; dir |] with
+              | (Ran (false, _, _) | Over _) as r -> demo_error 500 ((match r with Ran (_, o, _) when Http.find o "This demo isn't built" 0 = Some 0 || Http.find o "It isn't built" 0 = Some 0 -> "" | _ -> "The demo doesn't compile:\n\n") ^ text r)
               | Ran (true, _, _) -> (
                   let exe = Filename.concat dir "dist/app" in
-                  let env = demo_env dir [ "LYN_RENDER=/"; "LYN_ROOT=" ^ dir; "DATABASE=:memory:" ] in
-                  match run_limited ~cwd:dir ~env ~seconds:10. ~memory:(2048 * mb) ~files:(8 * mb) ~output:(5 * mb) [| exe |] with
+                  let env = demo_env dir [ "LYN_RENDER=/"; Confine.variable ^ "=1"; "LYN_ROOT=" ^ dir; "DATABASE=:memory:" ] in
+                  match run_limited ~cwd:dir ~env ~seconds:10. ~memory:(2048 * mb) ~files:0 ~output:(5 * mb) [| exe |] with
                   | (Ran (false, _, _) | Over _) as r -> demo_error 500 ("The demo didn't render:\n\n" ^ text r)
+                  | Ran (true, html, _) when Http.find html "<body" 0 = None -> demo_error 500 "The demo didn't render: its program ended without a page."
                   | Ran (true, html, _) ->
                       let nonce = match Http.find html "nonce=\"" 0 with Some i -> (match String.index_from_opt html (i + 7) '"' with Some j -> String.sub html (i + 7) (j - i - 7) | None -> "") | None -> "" in
                       let nonce = if String.for_all (fun ch -> match ch with 'A' .. 'Z' | 'a' .. 'z' | '0' .. '9' | '+' | '/' | '=' | '-' | '_' -> true | _ -> false) nonce then nonce else "" in

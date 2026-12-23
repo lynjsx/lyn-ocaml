@@ -21,7 +21,10 @@ let () = Test.case "a demo's process: what it says, and how it ends" (fun () ->
   (* in a session of its own *)
   Test.check "a process group of its own" (match sh "ps -o pgid= -p $$; echo $$" with R.Ran (true, out, _) -> (match String.split_on_char '\n' (String.trim out) with [ g; p ] -> String.trim g = String.trim p | _ -> false) | _ -> false);
   (* a program that isn't there *)
-  Test.same (said (R.run_limited ~cwd:"/" ~env:[||] ~seconds:5. ~memory:0 ~files:0 ~output:100 [| "/nowhere/at/all" |])) "false||")
+  Test.same (said (R.run_limited ~cwd:"/" ~env:[||] ~seconds:5. ~memory:0 ~files:0 ~output:100 [| "/nowhere/at/all" |])) "false||";
+  (* both pipes full at once, and one that is closed early *)
+  Test.same (match sh "head -c 200000 /dev/zero; head -c 200000 /dev/zero >&2; echo end" with R.Ran (true, o, e) -> (String.length o, String.length e) | r -> raise (Test.Wrong (said r))) (200004, 200000);
+  Test.same (said (sh "exec >&- 2>&-; sleep 0.2; exit 4")) "false||")
 
 let () = Test.case "a demo's process is stopped, with what it started" (fun () ->
   let t0 = Unix.gettimeofday () in
@@ -37,6 +40,10 @@ let () = Test.case "a demo's process is stopped, with what it started" (fun () -
       Test.same (said (sh ~cwd:dir ~files:1000 "exec head -c 5000 /dev/zero > big")) "over: it was stopped: it wrote a file larger than 1000 bytes");
   Test.same (said (sh "kill -9 $$")) "over: it was stopped by a signal (out of memory, too much CPU time, or it crashed)";
   (* what it left running when it ended goes too *)
+  (* also when it still has the pipes: nobody waits for it *)
+  let t0 = Unix.gettimeofday () in
+  Test.same (said (sh "sleep 30 & echo on")) "true|on\n|";
+  Test.check "at once" (Unix.gettimeofday () -. t0 < 3.);
   match sh "sleep 30 > /dev/null 2>&1 & echo $!" with
   | R.Ran (true, out, _) ->
       let pid = int_of_string (String.trim out) in
@@ -90,9 +97,8 @@ let () = Test.case "one demo runs once at a time" (fun () ->
   (match R.one_at_a_time "failing demo" (fun () -> failwith "boom") with _ -> () | exception Failure _ -> ());
   Test.same (R.one_at_a_time ~tries:0 "failing demo" (fun () -> Lyn.Http.Response.text "ok")).status 200)
 
-let () = Test.case "a demo's process that a signal ends; files and folders that can't be read or removed" (fun () ->
+let () = Test.case "a demo's process that a signal ends; folders that can't be removed" (fun () ->
   Test.same (said (sh "kill -SEGV $$")) "over: it was stopped by a signal (out of memory, too much CPU time, or it crashed)";
-  Test.same (R.file_size "/nowhere/at/all", R.read_some "/nowhere/at/all" 10) (0, "");
   (* in a folder that can't be written: what is in it stays, and nothing stops *)
   let top = Filename.concat (Filename.get_temp_dir_name ()) ("lyn-locked-" ^ Lyn.Crypto.random_hex 6) in
   Unix.mkdir top 0o700;

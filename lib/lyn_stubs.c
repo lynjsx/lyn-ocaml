@@ -1,4 +1,7 @@
 /* Zero-dependency C stubs for Lyn-OCaml: OS CSPRNG + SQLite3 C API bindings. */
+#ifndef _GNU_SOURCE
+#define _GNU_SOURCE /* O_PATH */
+#endif
 #include <caml/mlvalues.h>
 #include <caml/memory.h>
 #include <caml/alloc.h>
@@ -534,3 +537,201 @@ CAMLprim value lyn_sqlite_in_transaction(value v_db) {
     sqlite3 *db = Db_val(v_db);
     return Val_bool(db && !sqlite3_get_autocommit(db));
 }
+
+/* ---- what a demo from a repository may do (lib/confine.ml) ----
+   Each of these is for good, for this process and all it starts, and gives "" or why it can't be done. */
+
+static value lyn_why(const char *what, const char *why) {
+    char text[600];
+    snprintf(text, sizeof(text), "%s: %s", what, why);
+    return caml_copy_string(text);
+}
+
+/* No file grows any more, and none is made that has something in it */
+CAMLprim value lyn_no_files(value unit) {
+    struct rlimit none = {0, 0};
+    (void)unit;
+    return setrlimit(RLIMIT_FSIZE, &none) == 0 ? caml_copy_string("") : lyn_why("setrlimit", strerror(errno));
+}
+
+#if defined(__APPLE__)
+#include <libproc.h>
+#include <sandbox.h>
+
+CAMLprim value lyn_system(value unit) { (void)unit; return caml_copy_string("macos"); }
+
+CAMLprim value lyn_sandbox_init(value v_profile) {
+    CAMLparam1(v_profile);
+    CAMLlocal1(res);
+    char *why = NULL;
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations" /* there is no other way into it from C, and macOS uses it itself */
+    if (sandbox_init(String_val(v_profile), 0, &why) == 0) res = caml_copy_string("");
+    else res = lyn_why("sandbox_init", why ? why : "it fails");
+    if (why) sandbox_free_error(why);
+#pragma clang diagnostic pop
+    CAMLreturn(res);
+}
+
+/* The memory a process uses, in bytes; 0 when it isn't known. (Linux keeps a limit itself, see lyn_spawn.) */
+CAMLprim value lyn_resident(value v_pid) {
+    struct proc_taskinfo t;
+    int n = proc_pidinfo(Int_val(v_pid), PROC_PIDTASKINFO, 0, &t, sizeof(t));
+    return Val_long(n == (int)sizeof(t) ? (long)t.pti_resident_size : 0);
+}
+#else
+CAMLprim value lyn_resident(value v_pid) { (void)v_pid; return Val_long(0); }
+CAMLprim value lyn_sandbox_init(value v_profile) { (void)v_profile; return lyn_why("sandbox_init", "it is macOS's"); }
+#endif
+
+#if defined(__linux__) && (defined(__x86_64__) || defined(__aarch64__))
+#include <fcntl.h>
+#include <stddef.h>
+#include <linux/audit.h>
+#include <linux/filter.h>
+#include <linux/seccomp.h>
+#include <sys/prctl.h>
+#include <sys/stat.h>
+#include <sys/syscall.h>
+
+#if defined(__x86_64__)
+#define LYN_HERE AUDIT_ARCH_X86_64
+#else
+#define LYN_HERE AUDIT_ARCH_AARCH64
+#endif
+#define LYN_LOW(arg) (uint32_t)(offsetof(struct seccomp_data, args) + (arg) * 8) /* (both are little-endian) */
+
+CAMLprim value lyn_system(value unit) { (void)unit; return caml_copy_string("linux"); }
+
+/* Which files: a filter of calls sees numbers and no names; Landlock does (Linux 5.13) */
+#ifndef SYS_landlock_create_ruleset
+#define SYS_landlock_create_ruleset 444
+#define SYS_landlock_add_rule 445
+#define SYS_landlock_restrict_self 446
+#endif
+enum { LYN_EXECUTE = 1, LYN_WRITE = 2, LYN_READ = 4, LYN_LIST = 8, LYN_ALL = (1 << 13) - 1 };
+struct lyn_handled { uint64_t access; };
+struct lyn_beneath { uint64_t allowed; int32_t parent; } __attribute__((packed));
+
+CAMLprim value lyn_has_landlock(value unit) {
+    (void)unit;
+    return syscall(SYS_landlock_create_ruleset, NULL, 0, 1) >= 1 ? caml_copy_string("") : lyn_why("this Linux has no Landlock", strerror(errno));
+}
+
+/* v_paths: (path, what may be done with it and all below it: 0 read, 1 read and run, 2 everything) */
+CAMLprim value lyn_landlock(value v_paths) {
+    CAMLparam1(v_paths);
+    struct lyn_handled all = {LYN_ALL};
+    static const uint64_t MAY[] = {LYN_READ | LYN_LIST, LYN_READ | LYN_LIST | LYN_EXECUTE, LYN_ALL};
+    int set = (int)syscall(SYS_landlock_create_ruleset, &all, sizeof(all), 0);
+    int ok = set >= 0;
+    for (mlsize_t i = 0; ok && i < Wosize_val(v_paths); i++) {
+        value one = Field(v_paths, i);
+        struct stat st;
+        struct lyn_beneath b = {MAY[Int_val(Field(one, 1))], open(String_val(Field(one, 0)), O_PATH | O_CLOEXEC)};
+        if (b.parent < 0) continue; /* what isn't there isn't allowed */
+        if (fstat(b.parent, &st) != 0 || !S_ISDIR(st.st_mode)) b.allowed &= LYN_EXECUTE | LYN_WRITE | LYN_READ;
+        ok = syscall(SYS_landlock_add_rule, set, 1, &b, 0) == 0;
+        close(b.parent);
+    }
+    ok = ok && prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) == 0 && syscall(SYS_landlock_restrict_self, set, 0) == 0;
+    int why = errno;
+    if (set >= 0) close(set);
+    CAMLreturn(ok ? caml_copy_string("") : lyn_why("Landlock", strerror(why)));
+}
+
+static struct sock_filter lyn_rules[256];
+static unsigned short lyn_n;
+static void lyn_rule(uint16_t code, uint32_t k, uint8_t yes, uint8_t no) { lyn_rules[lyn_n++] = (struct sock_filter)BPF_JUMP(code, k, yes, no); }
+static void lyn_load(uint32_t at) { lyn_rule(BPF_LD | BPF_W | BPF_ABS, at, 0, 0); }
+static void lyn_answer(uint32_t what) { lyn_rule(BPF_RET | BPF_K, what, 0, 0); }
+#define LYN_IS (BPF_JMP | BPF_JEQ | BPF_K)
+#define LYN_REFUSE (SECCOMP_RET_ERRNO | EPERM)
+
+/* Opening is for reading: flags is the argument with O_RDONLY and the rest */
+static void lyn_only_reading(uint32_t nr, uint32_t flags) {
+    lyn_rule(LYN_IS, nr, 0, 4);
+    lyn_load(LYN_LOW(flags));
+    lyn_rule(BPF_JMP | BPF_JSET | BPF_K, O_WRONLY | O_RDWR | O_CREAT | O_TRUNC, 0, 1); /* (O_TMPFILE needs one of these to write) */
+    lyn_answer(LYN_REFUSE);
+    lyn_answer(SECCOMP_RET_ALLOW);
+}
+
+/* Which calls: with v_draws only those that drawing a page needs, else all but those for the network. (Threads too: the
+   filter is for all there are, and those made later have it.) */
+CAMLprim value lyn_seccomp(value v_draws) {
+    static const int NOT[] = {SYS_socket, SYS_connect, SYS_bind, SYS_listen, SYS_sendto, SYS_sendmsg, SYS_ptrace, 425 /* io_uring_setup */};
+    static const int MAY[] = {
+        SYS_read, SYS_write, SYS_readv, SYS_writev, SYS_pread64, SYS_lseek, SYS_close, SYS_fstat, SYS_newfstatat, SYS_statx, SYS_faccessat,
+        SYS_readlinkat, SYS_getcwd, SYS_getdents64, SYS_dup, SYS_ppoll, SYS_mmap, SYS_mprotect, SYS_munmap, SYS_mremap, SYS_madvise,
+        SYS_brk, SYS_rt_sigaction, SYS_rt_sigprocmask, SYS_rt_sigreturn, SYS_sigaltstack, SYS_futex, SYS_clock_gettime, SYS_clock_getres,
+        SYS_clock_nanosleep, SYS_nanosleep, SYS_gettimeofday, SYS_getrandom, SYS_getpid, SYS_getppid, SYS_gettid, SYS_getuid, SYS_geteuid,
+        SYS_getgid, SYS_getegid, SYS_uname, SYS_sysinfo, SYS_sched_yield, SYS_sched_getaffinity, SYS_getrusage, SYS_set_robust_list,
+        SYS_set_tid_address, SYS_restart_syscall, SYS_exit, SYS_exit_group, SYS_setitimer, SYS_pselect6, SYS_membarrier,
+        439 /* faccessat2 */, 334 /* rseq on x86-64 */, 293 /* and on ARM */,
+#if defined(__x86_64__)
+        SYS_stat, SYS_lstat, SYS_access, SYS_readlink, SYS_poll, SYS_select, SYS_time, SYS_alarm, SYS_dup2, SYS_arch_prctl,
+#endif
+    };
+    lyn_n = 0;
+    lyn_load(offsetof(struct seccomp_data, arch));
+    lyn_rule(LYN_IS, LYN_HERE, 1, 0);
+    lyn_answer(LYN_REFUSE);
+    lyn_load(offsetof(struct seccomp_data, nr));
+    if (!Bool_val(v_draws)) {
+        lyn_rule(BPF_JMP | BPF_JGE | BPF_K, 0x40000000, 0, 1); /* the same calls with other numbers (x32) */
+        lyn_answer(LYN_REFUSE);
+        for (size_t i = 0; i < sizeof(NOT) / sizeof(*NOT); i++) { lyn_rule(LYN_IS, (uint32_t)NOT[i], 0, 1); lyn_answer(LYN_REFUSE); }
+        lyn_answer(SECCOMP_RET_ALLOW);
+    } else {
+        for (size_t i = 0; i < sizeof(MAY) / sizeof(*MAY); i++) {
+#if defined(__x86_64__)
+            if (MAY[i] == 293) continue; /* (pipe2 here) */
+#else
+            if (MAY[i] == 334) continue;
+#endif
+            lyn_rule(LYN_IS, (uint32_t)MAY[i], 0, 1);
+            lyn_answer(SECCOMP_RET_ALLOW);
+        }
+        /* its own limits may be read, and nobody's set */
+        lyn_rule(LYN_IS, SYS_prlimit64, 0, 6);
+        lyn_load(LYN_LOW(2));
+        lyn_rule(LYN_IS, 0, 0, 3);
+        lyn_load(LYN_LOW(2) + 4);
+        lyn_rule(LYN_IS, 0, 0, 1);
+        lyn_answer(SECCOMP_RET_ALLOW);
+        lyn_answer(LYN_REFUSE);
+        /* abort() */
+        lyn_rule(LYN_IS, SYS_tgkill, 0, 4);
+        lyn_load(LYN_LOW(0));
+        lyn_rule(LYN_IS, (uint32_t)getpid(), 0, 1);
+        lyn_answer(SECCOMP_RET_ALLOW);
+        lyn_answer(LYN_REFUSE);
+        lyn_rule(LYN_IS, SYS_fcntl, 0, 5);
+        lyn_load(LYN_LOW(1));
+        lyn_rule(LYN_IS, F_GETFD, 2, 0);
+        lyn_rule(LYN_IS, F_SETFD, 1, 0);
+        lyn_rule(LYN_IS, F_GETFL, 0, 1);
+        lyn_answer(SECCOMP_RET_ALLOW);
+        /* (the number was replaced by the argument: from here on it is another call or a refusal) */
+        lyn_load(offsetof(struct seccomp_data, nr));
+        lyn_only_reading(SYS_openat, 2);
+#if defined(__x86_64__)
+        lyn_only_reading(SYS_open, 1);
+#endif
+        lyn_answer(LYN_REFUSE);
+    }
+    struct sock_fprog all = {.len = lyn_n, .filter = lyn_rules};
+    if (prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) != 0) return lyn_why("prctl", strerror(errno));
+    long rc = syscall(SYS_seccomp, SECCOMP_SET_MODE_FILTER, SECCOMP_FILTER_FLAG_TSYNC, &all);
+    if (rc == 0) return caml_copy_string("");
+    return lyn_why("seccomp", rc > 0 ? "a thread has another filter" : strerror(errno));
+}
+#else
+#if !defined(__APPLE__)
+CAMLprim value lyn_system(value unit) { (void)unit; return caml_copy_string("other"); }
+#endif
+CAMLprim value lyn_has_landlock(value unit) { (void)unit; return lyn_why("Landlock", "it is Linux's"); }
+CAMLprim value lyn_landlock(value v_paths) { (void)v_paths; return lyn_why("Landlock", "it is Linux's"); }
+CAMLprim value lyn_seccomp(value v_draws) { (void)v_draws; return lyn_why("seccomp", "it is Linux's"); }
+#endif
