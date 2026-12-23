@@ -90,5 +90,40 @@ fs.writeFileSync(path.join(inner, 'shop.ml'), 'type t = A | B\nlet more = [ A; B
 const again = await run(['build', inner]);
 same(again.code, 0, `a change below the layout: ${again.out}`);
 
+// ---- a port that nothing names ----
+{
+  const bare = app('no-port', { 'ui/a.lyno': '[@route "GET", "/"]\nlet A () = <p>1</p>\n' }), named = app('port', { 'ui/a.lyno': '[@route "GET", "/"]\nlet A () = <p>1</p>\n' }, { port: 8000 });
+  for (const d of [bare, named]) same((await run(['build', d])).code, 0, `${path.basename(d)}: built`);
+  // (an address that no computer has: it ends before it listens)
+  const nowhere = { HOST: '203.0.113.7', PORT: undefined, LYN_ENV: '', APP_KEY: env.APP_KEY };
+  const said = async (d, more = {}, args = []) => {
+    const built = await run(args, { bin: path.join(d, 'dist/app'), cwd: d, env: { ...nowhere, ...more } }), served = await run(['serve', d, ...args], { env: { ...nowhere, ...more } });
+    return [built, served].map(r => /^lyno: lyn\.json names no "port", so it is 8080 \(it was 8000 before\)/m.test(r.out));
+  };
+  same([await said(bare), await said(named), await said(bare, { PORT: '8000' }), await said(bare, {}, ['--port', '8000'])], [[true, true], [false, false], [false, false], [false, false]], 'that it is 8080 now is said when neither lyn.json, PORT nor --port names one');
+  check(/--port 8080/.test((await run(['help'])).out), 'lyno help names it');
+}
+
+// ---- what is gone from the app is gone from what is built ----
+{
+  const gone = app('gone', { 'ui/a.lyno': '[@route "GET", "/"]\nlet A () = <p>{Lib.Helper.word}</p>\n', 'lib/helper.ml': 'let word = "x"\n', 'public/a.css': 'a {}', 'public/deep/b.css': 'b {}', 'database/migrations/001_a.sql': 'CREATE TABLE a (n);', 'database/migrations/002_wrong.sql': 'CREATE TABLE b (n);' });
+  const has = f => fs.existsSync(path.join(gone, 'dist', f));
+  same((await run(['build', gone])).code, 0, 'an app with a module, files and migrations');
+  for (const f of ['public/deep/b.css', 'database/migrations/002_wrong.sql', 'public/a.css']) fs.rmSync(path.join(gone, f));
+  fs.writeFileSync(path.join(gone, 'public/c.css'), 'c {}');
+  fs.writeFileSync(path.join(gone, 'dist/public/upload.txt'), 'the running app made this');
+  fs.writeFileSync(path.join(gone, 'dist/database/app.sqlite'), '');
+  const r = await run(['build', gone]);
+  same(['public/a.css', 'public/deep/b.css', 'public/c.css', 'database/migrations/001_a.sql', 'database/migrations/002_wrong.sql'].map(has), [false, false, true, true, false], 'the next build takes them out of dist/ too');
+  same([has('public/upload.txt'), has('database/app.sqlite'), r.out.split('\n').filter(l => l.startsWith('lyno: dist/'))], [true, true, ["lyno: dist/public/upload.txt isn't in the app's folder: remove it, unless the running app made it"]], 'a file that no build put there stays, and is said');
+  fs.rmSync(path.join(gone, 'lib/helper.ml'));
+  const c2 = await run(['check', gone]);
+  check(c2.code === 1 && /ui\/a\.lyno:2: Unbound module Lib/.test(c2.out), 'a module that is gone is missed where it is used', c2.out);
+  fs.writeFileSync(path.join(gone, 'ui/a.lyno'), '[@route "GET", "/"]\nlet A () = <p>{Database.Queries.word}</p>\n');
+  fs.writeFileSync(path.join(gone, 'database/queries.ml'), 'let word = "x"\n');
+  const c3 = await run(['check', gone]);
+  check(/ui\/a\.lyno:2: Unbound module Database: the folder database\/ isn't for the app's code, so its files aren't read\. Put them in another one/.test(c3.out), 'code in a folder that is for something else: why it isn\'t found', c3.out);
+}
+
 if (c) { same(p.errors.filter(e => !/500|Failed to load|WebSocket|fetch/i.test(e)), [], 'no errors in the browser'); await c.close(); }
 done('serve and build');

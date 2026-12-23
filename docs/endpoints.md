@@ -71,7 +71,7 @@ let partner () = Response.redirect_away "https://example.com/"
 Another program signs in with a token: see [Tokens](auth.md#tokens).
 
 ```bash
-curl -H "Authorization: Bearer lyn_..." -d '{"name":"Rooibos","cents":300}' http://127.0.0.1:8000/api/teas
+curl -H "Authorization: Bearer lyn_..." -d '{"name":"Rooibos","cents":300}' http://127.0.0.1:8080/api/teas
 ```
 
 A browser on another site can't send anything to an endpoint that changes something. One that has to take such calls says

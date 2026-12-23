@@ -5,7 +5,7 @@ let version = Lyn.Port_info.version
 let help = "lyno " ^ version ^ " - web apps in OCaml and markup
 
   lyno new my-app             makes an app   --ext=lml names its source files .lml instead of .lyno
-  lyno serve [folder]         runs it, and again after each change   --port 8000  --host 127.0.0.1
+  lyno serve [folder]         runs it, and again after each change   --port 8080  --host 127.0.0.1
   lyno check [folder]         says what is wrong, with file and line
   lyno graph [folder]         the components, their props and contexts, as JSON (Studio draws it)
   lyno build [folder]         makes dist/: the program and public/
@@ -36,6 +36,31 @@ let tests root (_ : Project.t) =
   List.mapi (fun i n -> (Printf.sprintf "Test__%d" i, Printf.sprintf "module Test = Lyn.Test;;\n# 1 \"tests/%s\"\n%s" n (Project.read_file (Filename.concat dir n)))) names
   @ [ ("Tests__", "let () = Lyn.Test.main ()\n") ]
 
+(* what copy would take of a folder: paths of files *)
+let rec files dir =
+  match Sys.readdir dir with
+  | exception Sys_error _ -> []
+  | names ->
+      List.concat_map
+        (fun n -> if n.[0] = '.' then [] else let f = Filename.concat dir n in match (Unix.lstat f).st_kind with S_DIR -> files f | S_REG -> [ f ] | _ -> [])
+        (List.sort compare (Array.to_list names))
+
+(** What an earlier build copied into dist/ and the app has no more goes: an old migration would still run on the server,
+    and an old file would be served. Only those: a file that isn't from a build may be the app's data. *)
+let tidy d dist folders =
+  let list = Filename.concat (Project.cache_dir d) "dist.txt" in
+  let before = try String.split_on_char '\n' (Project.read_file list) with Sys_error _ -> [] in
+  let folders = List.filter (fun f -> f <> "" && Filename.is_relative f && not (List.mem ".." (String.split_on_char '/' f))) folders in
+  let under root = let n = String.length root + 1 in List.concat_map (fun f -> List.map (fun p -> String.sub p n (String.length p - n)) (files (Filename.concat root f))) folders in
+  let now = under d in
+  List.iter
+    (fun f ->
+      if not (List.mem f now) then
+        if List.mem f before then Sys.remove (Filename.concat dist f)
+        else Printf.eprintf "lyno: dist/%s isn't in the app's folder: remove it, unless the running app made it\n" f)
+    (under dist);
+  Build.write list (String.concat "\n" now)
+
 (** lyno build: dist/ with the program and what it reads *)
 let dist d =
   let m = Build.make d in
@@ -53,6 +78,7 @@ let dist d =
       (* the migrations run where the program runs *)
       let migrations = Lyn.Json.get_string ~default:"database/migrations" m.project.config.json "migrations" in
       if Filename.is_relative migrations && Sys.file_exists (Filename.concat d migrations) then copy (Filename.concat d migrations) (Filename.concat dist migrations);
+      tidy d dist [ pub; migrations ];
       Printf.printf "%s\n" app
 
 let run argv =

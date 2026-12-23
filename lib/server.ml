@@ -118,11 +118,12 @@ let start () =
 
 let main () =
   let host = ref (Config.string ~default:App.it.host "HOST") and port = ref (Config.int ~default:App.it.port "PORT") in
+  let named = ref (App.it.port_named || Config.get "PORT" <> None) in
   let rec args = function
-    | "--port" :: p :: rest -> (match int_of_string_opt p with Some n when n >= 0 && n < 65536 -> port := n | _ -> failwith ("not a port: " ^ p)); args rest
+    | "--port" :: p :: rest -> named := true; (match int_of_string_opt p with Some n when n >= 0 && n < 65536 -> port := n | _ -> failwith ("not a port: " ^ p)); args rest
     | "--host" :: h :: rest -> host := h; args rest
     | [] -> ()
-    | a :: _ -> failwith (Printf.sprintf "%s isn't understood. There are --port 8000 and --host 127.0.0.1" a)
+    | a :: _ -> failwith (Printf.sprintf "%s isn't understood. There are --port 8080 and --host 127.0.0.1" a)
   in
   match !Task_process.task with
   | Some (id, _) ->
@@ -149,6 +150,7 @@ let main () =
     let given = Sys.getenv_opt "LYN_SOCKET" = Some "1" in
     if not given then args (List.tl (Array.to_list Sys.argv));
     start ();
+    if (not given) && not !named then prerr_endline ("lyno: " ^ App.no_port);
     let s = if given then Unix.stdin else listen !host !port in
     if given then (
       (* nobody is left behind when `lyno serve` is gone *)

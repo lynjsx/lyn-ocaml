@@ -877,7 +877,7 @@ try {
   same((await ask(old, '/_lyn/admin/api/schema', { headers: A })).json.title, 'Old Shop Admin', '"title" is the name');
   const lines = old.log.split('\n').filter(l => /^lyno: (lyn\.json|data\/)/.test(l));
   check(/lyno: Studio's data can't be written: /.test(old.log), 'Studio\'s data that can\'t be written is said', old.log);
-  same(lines, ['lyno: lyn.json: "title" is now "name": both are there, and the app is called by its "title" until you remove it', 'lyno: lyn.json: "navigation": "full" is now "mpa"', 'lyno: data/files: stored files are now in storage/ (or set STORAGE)'], 'each old name is said, one line each', old.log);
+  same(lines, ['lyno: lyn.json: "title" is now "name": both are there, and the app is called by its "title" until you remove it', 'lyno: lyn.json: "navigation": "full" is now "mpa"', 'lyno: data/files: stored files are now in storage/. This app\'s stay in data/files until you move them there (or set STORAGE)'], 'each old name is said, one line each', old.log);
 } finally { await old.stop(); }
 
 // ---- production: everything off ----

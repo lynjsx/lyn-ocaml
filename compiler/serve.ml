@@ -89,6 +89,7 @@ let main root host port =
   let settings = Project.load "." in
   List.iter (fun l -> prerr_endline ("lyno: " ^ l)) (Lyn.App.notices settings.config.json);
   let int k d = Lyn.Json.get_int ~default:d settings.config.json k in
+  if port = None && Lyn.Config.get "PORT" = None && Lyn.Json.get settings.config.json "port" = None then prerr_endline ("lyno: " ^ Lyn.App.no_port);
   let host = match host with Some h -> h | None -> Lyn.Config.string ~default:(Lyn.Json.get_string ~default:"127.0.0.1" settings.config.json "host") "HOST" in
   let port = match port with Some p -> p | None -> Lyn.Config.int ~default:(int "port" 8080) "PORT" in
   let socket = Lyn.Server.listen host port in

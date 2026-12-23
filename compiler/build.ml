@@ -116,6 +116,7 @@ let report t u text =
         let m = if String.starts_with ~prefix:"Error: " m then String.sub m 7 (String.length m - 7) else m in
         let m = match Lexer.find m 0 ": this match" with Some i when String.starts_with ~prefix:"Error" m -> "T" ^ String.sub m (i + 3) (String.length m - i - 3) | _ -> m in
         let same = List.nth u.segs (List.length u.segs - 1) in
+        let unbound = match Lexer.find m 0 "Unbound module " with Some i -> List.hd (String.split_on_char '.' (List.hd (String.split_on_char ' ' (String.sub m (i + 15) (String.length m - i - 15))))) | None -> "" in
         (* a module with a mistake has no interface: what needs it would say so again *)
         let follows = match Lexer.find m 0 "Unbound module " with
           | Some i ->
@@ -125,7 +126,7 @@ let report t u text =
         in
         if follows then ()
         else if Lexer.find m 0 "which is the current compilation unit" <> None then problem t u.path n (Printf.sprintf "This file is the module %s, so %s means the file itself here: give the file another name" (String.concat "." u.segs) same)
-        else if f = u.path || List.exists (fun v -> v.path = f) t.units then problem t f n (plain t m)
+        else if f = u.path || List.exists (fun v -> v.path = f) t.units then problem t f n (plain t m ^ if unbound = "" then "" else not_read t unbound)
         else problem t u.path 1 ("Lyn made OCaml here that doesn't compile, which is its mistake, not yours: " ^ plain t m)
     | None -> ()
   in
@@ -165,6 +166,17 @@ let locked dir f =
   Option.iter (fun fd -> try Unix.lockf fd F_LOCK 0 with Unix.Unix_error _ -> ()) fd;
   Fun.protect ~finally:(fun () -> Option.iter Unix.close fd; Mutex.unlock building) f
 
+(* What was compiled of a file that is gone would still be found by the others *)
+let forget_gone dir names =
+  let ours n = List.mem n names || List.mem n [ "Start__"; "Main__"; "Tests__" ] || String.starts_with ~prefix:"Test__" n in
+  Array.iter
+    (fun f ->
+      let n = Filename.remove_extension f in
+      (* (only what lyno compiled has a key beside it) *)
+      if List.mem (Filename.extension f) [ ".key"; ".types" ] && n <> "" && Lexer.is_cap n.[0] && not (ours n) then
+        List.iter (fun e -> try Sys.remove (Filename.concat dir (n ^ e)) with Sys_error _ -> ()) [ ".cmi"; ".cmx"; ".o"; ".cmo"; ".ml"; ".types"; ".key" ])
+    (try Sys.readdir dir with Sys_error _ -> [||])
+
 let make ?(link = true) ?cache ?(buffers = []) ?(extra = fun (_ : t) -> ([] : (string * string) list)) root : made =
   let tl = Lazy.force tools in
   let dir = match cache with Some c -> c | None -> Filename.concat (Project.cache_dir root) "build" in
@@ -173,6 +185,7 @@ let make ?(link = true) ?cache ?(buffers = []) ?(extra = fun (_ : t) -> ([] : (s
   Know.forget ();
   let t = load ~buffers root in
   if t.units = [] && t.problems = [] then problem t "lyn.json" 1 "There are no .lyno or .lml files here yet: a page is in ui/pages, for example";
+  forget_gone dir (List.map (fun u -> u.mangled) t.units @ Hashtbl.fold (fun d () l -> String.concat "__" d :: l) t.dirs []);
   define t;
   List.iter (check_permissions t) t.units;
   check_addresses t;

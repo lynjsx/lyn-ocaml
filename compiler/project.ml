@@ -176,6 +176,13 @@ let load ?(buffers = []) root : t =
 
 let folder segs = List.rev (List.tl (List.rev segs))
 
+(** Behind "Unbound module Database": why the folder's files aren't modules *)
+let not_read t name =
+  let dir = String.uncapitalize_ascii name in
+  if List.mem dir skipped && (try Array.exists (fun n -> Filename.extension n = ".ml" || Lyn.Source_file.is n) (Sys.readdir (Filename.concat t.config.root dir)) with Sys_error _ -> false) then
+    Printf.sprintf ": the folder %s/ isn't for the app's code, so its files aren't read. Put them in another one" dir
+  else ""
+
 (** The unit a module path means in u, and what of the path is left. Nearer folders come first. *)
 let module_ t u path : (unit_ * string list) option =
   let path = List.concat_map (fun s -> if Lexer.find s 0 "__" = None then [ s ] else List.filter (( <> ) "") (Str_split.on "__" s)) path in
@@ -202,24 +209,6 @@ let value t u path : global option =
       | Some g -> Some g
       | None -> List.find_map (fun o -> match module_ t u o with Some (m, []) -> Hashtbl.find_opt m.names x | _ -> None) (List.rev u.opens))
   | x :: m -> ( match module_ t u (List.rev m) with Some (g, []) -> Hashtbl.find_opt g.names x | _ -> None)
-
-let distance a b =
-  (* how many letters are other, missing, too many or swapped, for "did you mean" *)
-  let la = String.length a and lb = String.length b in
-  if la = 0 then lb
-  else if lb = 0 then la
-  else if la > 24 || lb > 24 then 99
-  else (
-    let d = Array.make_matrix (la + 1) (lb + 1) 0 in
-    for i = 0 to la do d.(i).(0) <- i done;
-    for j = 0 to lb do d.(0).(j) <- j done;
-    for i = 1 to la do
-      for j = 1 to lb do
-        d.(i).(j) <- min (min (d.(i).(j - 1) + 1) (d.(i - 1).(j) + 1)) (d.(i - 1).(j - 1) + if a.[i - 1] = b.[j - 1] then 0 else 1);
-        if i > 1 && j > 1 && a.[i - 1] = b.[j - 2] && a.[i - 2] = b.[j - 1] then d.(i).(j) <- min d.(i).(j) (d.(i - 2).(j - 2) + 1)
-      done
-    done;
-    d.(la).(lb))
 
 let near x l =
   match List.sort compare (List.map (fun y -> (distance (String.lowercase_ascii x) (String.lowercase_ascii y), y)) l) with

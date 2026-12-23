@@ -38,12 +38,21 @@ let () = Test.case "lyn.json: the settings, and the names of before" (fun () ->
       in_tmp "old-app" (fun _ ->
           write "data/app.db" "";
           write "data/files/x.txt" "x";
+          Fun.protect ~finally:(fun () -> Lyn.Storage.default := "") @@ fun () ->
+          Lyn.Storage.decide ();
           Test.same (Lyn.App.default_database (), Lyn.Storage.root ()) ("data/app.db", "data/files");
-          Test.same (Lyn.App.notices (Json.Obj [])) [ "data/app.db: the database is now database/app.sqlite (or name it in lyn.json's \"database\")"; "data/files: stored files are now in storage/ (or set STORAGE)" ];
-          Test.same (Lyn.App.notices (Json.Obj [ ("database", Str "x.db") ])) [ "data/files: stored files are now in storage/ (or set STORAGE)" ];
+          Test.same (Lyn.App.notices (Json.Obj [])) [ "data/app.db: the database is now database/app.sqlite (or name it in lyn.json's \"database\")"; "data/files: stored files are now in storage/. This app's stay in data/files until you move them there (or set STORAGE)" ];
+          Test.same (Lyn.App.notices (Json.Obj [ ("database", Str "x.db") ])) [ "data/files: stored files are now in storage/. This app's stay in data/files until you move them there (or set STORAGE)" ];
           write "database/app.sqlite" "";
           Sql.mkdir "storage";
-          Test.same (Lyn.App.default_database (), Lyn.Storage.root (), Lyn.App.notices (Json.Obj [])) ("database/app.sqlite", "storage", []))))
+          (* a storage/ that is there too, now or since this morning: the files are where they were *)
+          Test.same (Lyn.App.default_database (), Lyn.Storage.root ()) ("database/app.sqlite", "data/files");
+          Lyn.Storage.decide ();
+          Test.same (Lyn.Storage.get "x.txt", List.length (Lyn.App.notices (Json.Obj []))) (Some "x", 1);
+          Sys.rename "data/files" "old";
+          Test.same (Lyn.Storage.root ()) "data/files";
+          Lyn.Storage.decide ();
+          Test.same (Lyn.Storage.root (), Lyn.App.notices (Json.Obj [])) ("storage", []))))
 
 let () = Test.case "the UI kit: names, files, modules, bundles" (fun () ->
   Test.same (List.map K.file_name [ "DataTable"; "Card"; "HTMLView"; "x2Y"; "already_snake" ]) [ "data_table"; "card"; "htmlview"; "x2_y"; "already_snake" ];

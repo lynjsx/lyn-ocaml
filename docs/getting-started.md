@@ -16,7 +16,7 @@ cd my-app
 lyno serve
 ```
 
-Open http://127.0.0.1:8000. `serve` compiles the app again when a file changes, and shows a mistake in the browser.
+Open http://127.0.0.1:8080. `serve` compiles the app again when a file changes, and shows a mistake in the browser.
 
 ## A page
 

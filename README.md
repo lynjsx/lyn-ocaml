@@ -50,7 +50,7 @@ make install PREFIX=$HOME/.local
 lyno new my-app && cd my-app && lyno serve
 ```
 
-Open http://127.0.0.1:8000.
+Open http://127.0.0.1:8080.
 
 ## What is in it
 

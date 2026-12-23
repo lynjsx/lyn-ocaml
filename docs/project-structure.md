@@ -91,14 +91,16 @@ written (`let NoteCount ...`).
 
 ## Compatibility
 
-Projects made before this layout keep working unchanged, and say once what is new:
+Projects made before this layout keep working, and say at the start what is new:
 
 - `"title"` is read as the app's name: `lyn.json: "title" is now "name"`.
 - `"navigation": "full"` works: `lyn.json: "navigation": "full" is now "mpa"`.
 - `data/app.db` is still the database when there is no `database/app.sqlite`:
   `data/app.db: the database is now database/app.sqlite (or name it in lyn.json's "database")`.
-- `data/files` is still where files are stored when there is no `storage/`:
-  `data/files: stored files are now in storage/ (or set STORAGE)`.
+- `data/files`, where it is there when the app starts, is still where files are stored:
+  `data/files: stored files are now in storage/. This app's stay in data/files until you move them there (or set STORAGE)`.
+- Without a `"port"` in lyn.json the app listens on 8080. It was 8000:
+  `lyn.json names no "port", so it is 8080 (it was 8000 before): write "port": 8000 to keep that`.
 - Migrations in code (`Sql.migrate [ ... ]`) keep running; files in `database/migrations` run besides them.
 
 `lyno new` only writes the standard layout.
@@ -112,7 +114,8 @@ names it "My Shop" in `lyn.json`.
 
 ## Upgrading an existing project
 
-Nothing has to change. To use the standard layout:
+Set the port if a proxy or a bookmark has 8000 (`"port": 8000`), and see [Upgrading](upgrading.md) for the few names and
+folders that changed. To use the standard layout:
 
 1. In lyn.json, rename `"title"` to `"name"` (and drop the old `"name"`), and add the keys you want: `pages`,
    `components`, `cache`, `database`, `migrations`, `port`.
