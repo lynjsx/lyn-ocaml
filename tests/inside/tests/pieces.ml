@@ -19,7 +19,7 @@ let () = Test.case "the CRUD generator checks what it is given, and makes a form
   Test.same (refused (fun () -> source ~table:"9notes" [])) {|"9notes" isn't a name for a table|};
   Test.same (refused (fun () -> source [ ("Title", "string") ]), refused (fun () -> source [ ("_", "string") ])) ({|"Title" isn't a field name|}, {|"_" isn't a field name|});
   Test.same (refused (fun () -> source [ ("title", "blob") ])) {|title: "blob" isn't a type|};
-  Test.check "only an id" (Test.contains (source [ ("id", "int") ]) "INSERT INTO notes DEFAULT VALUES");
+  Test.check "only an id" (Test.contains (source [ ("id", "int") ]) {|INSERT INTO \"notes\" DEFAULT VALUES|});
   Test.same (Lyn.Crud.table_name "Item_") "item_")
 
 (* a server that answers each connection with the next of these, as they are *)

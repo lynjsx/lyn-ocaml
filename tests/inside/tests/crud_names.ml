@@ -40,7 +40,11 @@ let () = Test.case "the fields of a table that is there, by their SQL types" (fu
     [ ("title", "string"); ("qty", "int"); ("is_on", "bool"); ("price", "float"); ("w", "float"); ("r", "float"); ("f", "float"); ("n", "float"); ("due", "date"); ("at", "string"); ("email", "email"); ("x", "string") ];
   Test.same left [];
   let fields, _ = fields_of [ col "a" "TEXT" ~null:true; col "b" "TEXT" ~default:"''"; col "c" "TEXT" ] in
-  Test.same (List.map (fun (f : K.field) -> (f.null, f.needed)) fields) [ (true, true); (false, false); (false, true) ])
+  Test.same (List.map (fun (f : K.field) -> (f.null, f.needed)) fields) [ (true, true); (false, false); (false, true) ];
+  (* whole numbers that a browser would round are texts of the page; ids like that are none it can find a row by *)
+  let big = function Json.Obj l -> Json.Obj (l @ [ ("big", Bool true) ]) | c -> c in
+  Test.same (List.map (fun (f : K.field) -> f.kind) (fst (fields_of [ big (col "n" "BIGINT"); col "m" "INTEGER"; big (col "is_on" "BOOLEAN") ]))) [ "long"; "int"; "bool" ];
+  Test.check "ids past 2^53" (Test.contains (refused (fun () -> K.of_table "things" [ big id; col "name" "TEXT" ])) "ids past 9007199254740991"))
 
 let () = Test.case "what a page of a table that is there leaves out, and says so" (fun () ->
   let fields, left = fields_of [ col "name" "TEXT"; col "password_hash" "TEXT"; col "remember_token" "TEXT" ~null:true; col "api_key" "TEXT" ~default:"''"; col "unit price" "REAL"; col "photo" "BLOB" ~null:true; col "_" "TEXT" ~null:true ] in

@@ -7,6 +7,13 @@ import { app, ask, check, done, freePort, rpc, run, same, serve } from './lib.mj
 const dir = app('crud', {
   'ui/pages/index.lyno': '[@route "GET", "/"]\nlet Index () = <p>crud</p>\n',
   'accounts.ml': 'let () = Auth.users (fun id -> if id = "1" then Some (Auth.user ~id ~name:"ann" ~role:"clerk" ()) else None)\n',
+  // a table with the name of a word of SQL, numbers past those of a browser and of OCaml, texts with spaces around them,
+  // a trigger that leaves rows out, and ids that a browser would round
+  'database/migrations/002_order.sql': `CREATE TABLE "order" (id INTEGER PRIMARY KEY, name TEXT NOT NULL, stamp INTEGER, serial BIGINT);
+INSERT INTO "order" VALUES (1, '  two spaces', 9007199254740993, 9223372036854775807), (2, 'b', -9007199254740993, 5), (3, 'c', 10, NULL);
+CREATE TRIGGER no_ghosts BEFORE INSERT ON "order" WHEN NEW.name = 'ghost' BEGIN SELECT RAISE(IGNORE); END;
+CREATE TABLE far_ids (id INTEGER PRIMARY KEY, name TEXT);
+INSERT INTO far_ids VALUES (9007199254740993, 'a');`,
   'database/migrations/001_things.sql': `CREATE TABLE things (id INTEGER PRIMARY KEY, title TEXT, qty INTEGER, price REAL, cost NUMERIC, done BOOLEAN, due DATE, email TEXT, "Bad Name" TEXT);\nINSERT INTO things (title) VALUES (NULL);\nINSERT INTO things VALUES (2, 'Tab le', 7, 12345678901.55, 0.1, 0, '2026-12-24', NULL, NULL);\nCREATE TABLE odd (id INTEGER PRIMARY KEY, name TEXT NOT NULL, note TEXT NOT NULL DEFAULT \'\', code STRING, at DATETIME);\nINSERT INTO odd VALUES (1, 'one', '', '+63917', 5);\nCREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT NOT NULL, email TEXT, password_hash TEXT NOT NULL, api_token TEXT);\nINSERT INTO users VALUES (1, 'Ann', 'ann@example.com', 'HASH-of-ann', 'TOKEN-of-ann');\nCREATE TABLE members (id INTEGER PRIMARY KEY, name TEXT NOT NULL, password_hash TEXT NOT NULL DEFAULT \'HASH-first\', role TEXT NOT NULL DEFAULT \'ROLE-member\', is_admin INTEGER NOT NULL DEFAULT 0, permissions TEXT NOT NULL DEFAULT \'PERM-none\');\nINSERT INTO members VALUES (1, \'Ann\', \'HASH-of-ann\', \'ROLE-boss\', 1, \'PERM-all\');\nCREATE TABLE codes (code TEXT PRIMARY KEY, name TEXT);\nCREATE TABLE lists (id INTEGER PRIMARY KEY, name TEXT NOT NULL);\n\n-- down\nDROP TABLE things;\n`,
 }, { name: 'crud' });
 const S = { 'X-Lyn-Studio': '1', 'Content-Type': 'application/json' };
@@ -18,6 +25,12 @@ try {
   const notYet = await ask(s, '/_lyn/studio/api/migrations/run', { method: 'POST', headers: S, body: '{}' });
   same([notYet.status, notYet.json.error], [400, 'Database is not connected'], 'no database yet: nothing to run them on');
   same(fs.existsSync(path.join(dir, 'database/app.sqlite')), false, 'and asking made none');
+  // a table that is still only in a migration: the database is made for it, or its page would have fields of its own
+  const order = await crud({ model: 'order', fields: undefined });
+  same([order.json.table, order.json.error], ['order', undefined], 'the page of a table that no program has made yet');
+  check(fs.readFileSync(path.join(dir, 'ui/pages/order.lyno'), 'utf8').includes('stamp : string option; serial : string option }'), 'has the table\'s columns; numbers past a browser\'s are texts in it');
+  const far = await crud({ model: 'far_ids' });
+  check(far.status >= 400 && /ids past 9007199254740991/.test(far.json.error), 'ids that a browser rounds: no page, it would change another row', far.json);
   const posts = await crud({ model: 'BlogPost', fields: 'title:string, body:text, views:int, rating:float, live:bool, published:date, contact:email, type:string, end, id:int' });
   same(posts.json, { ok: true, path: 'ui/pages/blog_posts.lyno', component: 'Ui.Pages.Blog_posts.BlogPostsPage', table: 'blog_posts', route: '/blog_posts', mode: 'Paginated DataTable' }, 'every kind of field, and OCaml\'s own words as names');
   const cats = await crud({ model: 'city', virtual: true, auth: true });
@@ -114,6 +127,20 @@ try {
   same([answers[1].json.result.members_rows, answers[3].json.result, answers[4].json.result, answers[8].json.result.members_total], [[{ id: 1, name: 'Ann' }], 1, 2, 0], 'rows of the page\'s own columns, and the id of what was saved');
   const kept = await ask(s, '/_lyn/studio/api/db/query', { method: 'POST', headers: S, body: JSON.stringify({ sql: 'SELECT name, substr(password_hash, 1) AS a, role, is_admin, permissions FROM members ORDER BY id' }) });
   same(kept.json.rows?.map(r => Object.values(r)), [['Bea', 'HASH-of-ann', 'ROLE-boss', 1, 'PERM-all'], ['Bea', 'HASH-first', 'ROLE-member', 0, 'PERM-none']], 'and what is sent for these columns isn\'t saved', kept.json);
+  // the table called order, with what a browser or OCaml would change
+  const R = 'Ui.Pages.Order.', orders = async (by = 'id') => plain((await rpc(s, R + 'list_order', ['', by, 'ASC', 1, 15])).json.result.order_rows);
+  same((await page('/order')).status, 200, 'the page of a table called order');
+  const first = { id: 1, name: '  two spaces', stamp: '9007199254740993', serial: '9223372036854775807' };
+  same((await orders())[0], first, 'big numbers with all their digits');
+  same((await orders('stamp')).map(r => r.id), [2, 3, 1], 'and in order as numbers');
+  const { id: _, ...asShown } = first, saveOrder = (id, more) => rpc(s, R + 'save_order', [id, asList({ ...asShown, ...more })]);
+  same([(await saveOrder(1, {})).json.result, (await orders())[0]], [1, first], 'a form that nobody changed changes nothing: no digit and no space');
+  same((await saveOrder(1, { serial: '9223372036854775808' })).status, 422, 'a number past SQLite\'s own is refused');
+  for (const v of ['0x10', '1_000', '1.5']) same((await saveOrder(1, { stamp: v })).status, 422, `${v} isn't a whole number`);
+  const ghost = await saveOrder(0, { name: 'ghost' });
+  same([ghost.status, ghost.json.error, (await orders()).length], [422, 'The database didn\'t take this row', 3], 'a row that a trigger leaves out isn\'t told as saved');
+  same([(await saveOrder(0, { name: 'd', stamp: '', serial: '7' })).json.result, (await orders())[3]], [4, { id: 4, name: 'd', stamp: null, serial: '7' }], 'one that it takes has its id');
+  same([(await rpc(s, R + 'delete_order', [4])).status, (await orders()).length], [200, 3], 'and can be deleted');
   // named by the developer, it is taken
   same((await crud({ model: 'users', fields: 'name, api_token', force: true })).json.leftOut?.map(l => l.name), ['password_hash'], 'a secret that the developer names is taken; what a new row needs is named');
   check(fs.readFileSync(path.join(dir, 'ui/pages/users.lyno'), 'utf8').includes('api_token : string option'), 'as named');

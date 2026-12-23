@@ -687,17 +687,31 @@ let ui_add r =
   | "" -> error 400 "Component name is required"
   | name -> let path = Ui_kit.add ~force:(arg_bool b "force") App.it.components name in json (Obj [ ("ok", Bool true); ("path", Str (rel path)); ("namespace", Str (components_ns ())) ])
 
+(** The table's columns, and which of them hold whole numbers that a browser would round *)
+let columns_of_page table =
+  List.map
+    (function
+      | Json.Obj l as c when Http.find (String.uppercase_ascii (Json.get_string c "type")) "INT" 0 <> None ->
+          let declared w = Http.find (String.uppercase_ascii (Json.get_string c "type")) w 0 <> None in
+          let n = quote_ident (Json.get_string c "name") in
+          let past = Printf.sprintf "SELECT EXISTS (SELECT 1 FROM %s WHERE %s > 9007199254740991 OR %s < -9007199254740991)" (quote_ident table) n n in
+          Json.Obj (l @ [ ("big", Bool (declared "BIG" || declared "INT8" || Sql.count past [] > 0)) ])
+      | c -> c)
+    (columns table)
+
 let ui_crud r =
   let b = body_json r in
   match arg_string b "model" with
   | "" -> error 400 "Model or table name is required"
   | model ->
       let fields = arg_string b "fields" in
+      (* a database that is still to be made has its tables in the migrations *)
+      if (not (connected ())) && Migrator.files () <> [] then ignore (Sql.db ());
       let there = Crud.existing_table (tables ()) model in
       let table = match there with Some t -> t | None -> Crud.table_name model in
       let fields = if fields <> "" then Some (Crud.parse_fields fields) else None in
       let virtual_ = arg_bool b "virtual" in
-      let g = Crud.generate ~pages:App.it.pages ~table ?columns:(Option.map columns there) ?fields ~virtual_ ~auth:(arg_bool b "auth") ~force:(arg_bool b "force") () in
+      let g = Crud.generate ~pages:App.it.pages ~table ?columns:(Option.map columns_of_page there) ?fields ~virtual_ ~auth:(arg_bool b "auth") ~force:(arg_bool b "force") () in
       let left : (string * Json.t) list = if g.left = [] then [] else [ ("leftOut", Arr (List.map (fun (n, why) -> Json.Obj [ ("name", Str n); ("reason", Str why) ]) g.left)) ] in
       json
         (Obj

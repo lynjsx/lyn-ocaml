@@ -120,8 +120,10 @@ let sql_type = function
   | "float" -> "REAL NOT NULL DEFAULT 0"
   | _ -> "TEXT NOT NULL DEFAULT ''"
 
-(** A field of the page: its name and kind; whether NULL is a value of it, and whether it has to be filled in. Which
-    limit a text has isn't known of a table that is there: its longest texts must be saved again as they are. *)
+(** A field of the page: its name and kind; whether NULL is a value of it, and whether it has to be filled in. The kind is
+    one of types, or "long": a whole number past 2^53 in a table that is there. A browser would round it, and OCaml has
+    none past 2^62, so the page has it as a text. Which limit a text has isn't known of a table that is there: its longest
+    texts must be saved again as they are. *)
 type field = { name : string; kind : string; null : bool; needed : bool; short : bool }
 
 let new_field (name, kind) = { name; kind; null = false; needed = true; short = true }
@@ -138,10 +140,14 @@ let text_of ~yes ~no f v = if f.null then Printf.sprintf "(match %s with Some v 
 
 let shown = text_of ~yes:"Yes" ~no:"No"
 
+(* A text of a table that is there is saved as it stands in the form, with the spaces around it: nobody may have touched it *)
+let as_given f = (not f.short) && (f.kind = "string" || f.kind = "text")
+
 (* The value for SQL, from the text of the form *)
 let sql_value f =
   let value t = match f.kind with "int" -> "`Int (whole " ^ t ^ ")" | "float" -> "`Float (number " ^ t ^ ")" | "bool" -> "`Bool (" ^ t ^ " = \"1\")" | _ -> "`Text " ^ t in
-  if f.null then Printf.sprintf "(match field %S with \"\" -> `Null | v -> %s)" f.name (value "v") else value (Printf.sprintf "(field %S)" f.name)
+  let from = if as_given f then "given" else "field" in
+  if f.null then Printf.sprintf "(match %s %S with \"\" -> `Null | v -> %s)" from f.name (value "v") else value (Printf.sprintf "(%s %S)" from f.name)
 
 let rules f =
   let l = label f.name in
@@ -154,6 +160,7 @@ let rules f =
   | "email" -> [ rule "Validate.email" ^ "; " ^ most ]
   | "date" -> [ rule "Validate.date" ]
   | "int" -> [ rule "is_whole" ]
+  | "long" -> [ rule "is_long" ]
   | "float" -> [ rule "is_number" ]
   | _ -> []
 
@@ -177,7 +184,7 @@ let input { name; kind; null; _ } =
     | "bool" ->
         Printf.sprintf "<input type=\"checkbox\" %s checked={value %S = \"1\"} onChange={fun e -> set %S (if Event.checked e then \"1\" else \"\")} />"
           common name name
-    | "int" -> text_input "number" " step=\"1\""
+    | "int" | "long" -> text_input "number" " step=\"1\""
     | "float" -> text_input "number" " step=\"any\""
     | "email" -> text_input "email" ""
     | "date" -> text_input "date" ""
@@ -198,9 +205,11 @@ let page ~file ~table ~component ~fields ~virtual_ ~auth ~made ~left =
   List.iter
     (fun { name = n; kind = k; _ } ->
       if not (is_name n) || n = "_" then failwith (Printf.sprintf "%S isn't a field name" n);
-      if not (List.mem k types) then failwith (Printf.sprintf "%s: %S isn't a type" n k))
+      if not (k = "long" || List.mem k types) then failwith (Printf.sprintf "%s: %S isn't a type" n k))
     fields;
   let one = singular table in
+  (* in quotes: a table may be called order or group *)
+  let sql_table = quoted table in
   let row_type = if List.mem one keywords || List.mem one taken then one ^ "_row" else one in
   let found_type = table ^ "_found" in
   let list_fn = "list_" ^ table and save_fn = "save_" ^ one and delete_fn = "delete_" ^ one in
@@ -239,6 +248,8 @@ let page ~file ~table ~component ~fields ~virtual_ ~auth ~made ~left =
   p "let made_of chars s = s <> \"\" && String.for_all (fun c -> String.contains chars c) s\n";
   p "let is_whole s = if made_of \"-0123456789\" (String.trim s) && int_of_string_opt (String.trim s) <> None then None else Some \"A whole number\"\n";
   p "let is_number s =\n  let s = String.trim s in\n  match float_of_string_opt s with Some f when made_of \"+-.0123456789eE\" s && Float.is_finite f -> None | _ -> Some \"A number\"\n";
+  if List.exists (fun f -> f.kind = "long") fields then
+    p "(* One past what a browser counts in: the page has it as a text *)\nlet is_long s = if made_of \"-0123456789\" (String.trim s) && Int64.of_string_opt (String.trim s) <> None then None else Some \"A whole number\"\n";
   p "let whole s = Option.value ~default:0 (int_of_string_opt (String.trim s))\n";
   p "let number s = Option.value ~default:0. (float_of_string_opt (String.trim s))\n\n";
   (* list *)
@@ -251,38 +262,44 @@ let page ~file ~table ~component ~fields ~virtual_ ~auth ~made ~left =
   p "      let searched = [ %s ] in\n" (sep "; " (List.map (fun { name = n; _ } -> Printf.sprintf "\"%s\"" (quoted n)) fields @ [ "\"id\"" ]));
   p "      ( \" WHERE \" ^ String.concat \" OR \" (List.map (fun c -> \"CAST(\" ^ c ^ \" AS TEXT) LIKE ? ESCAPE '!'\") searched),\n";
   p "        List.map (fun _ -> `Text (like_text search)) searched )\n  in\n";
-  p "  let total = Sql.count (\"SELECT count(*) FROM %s\" ^ where) values in\n" table;
+  p "  let total = Sql.count (\"SELECT count(*) FROM %s\" ^ where) values in\n" sql_table;
   p "  let last = max 1 ((total + per_page - 1) / per_page) in\n";
   p "  let page = max 1 (min last page) in\n";
-  p "  let rows =\n    Sql.all\n      (Printf.sprintf \"SELECT %s FROM %s%%s ORDER BY %%s %%s, id %%s LIMIT ? OFFSET ?\" where (sort_column sort_by) dir dir)\n"
-    (* (a text as a text, also in a column whose type SQLite takes for one of numbers: DATE, STRING) *)
-    (sep ", " ("id" :: List.map (fun f -> if ml_type f.kind = "string" then Printf.sprintf "CAST(%s AS TEXT) AS %s" (quoted f.name) (quoted f.name) else quoted f.name) fields)) table;
+  p "  let rows =\n    Sql.all\n      (Printf.sprintf \"SELECT %s FROM %s%%s ORDER BY %s.%%s %%s, id %%s LIMIT ? OFFSET ?\" where (sort_column sort_by) dir dir)\n"
+    (* (a text as a text, also in a column whose type SQLite takes for one of numbers: DATE, STRING. In order as the column
+       is, not as that text.) *)
+    (sep ", " ("id" :: List.map (fun f -> if ml_type f.kind = "string" then Printf.sprintf "CAST(%s AS TEXT) AS %s" (quoted f.name) (quoted f.name) else quoted f.name) fields)) sql_table sql_table;
   p "      (values @ [ `Int per_page; `Int ((page - 1) * per_page) ])\n      %s_of\n  in\n" row_type;
   p "  { %s_rows = rows; %s_total = total; %s_page = page; %s_last = last }\n\n" table table table table;
   (* save *)
   p "(* Creates the row when id is 0; gives its id *)\n[@server] %s\n" (write_guard 30);
   p "let %s (id : int) (form : (string * string) list) =\n" save_fn;
-  p "  let field k = String.trim (Option.value ~default:\"\" (List.assoc_opt k form)) in\n";
+  if List.exists as_given fields then
+    p "  let given k = Option.value ~default:\"\" (List.assoc_opt k form) in\n  let field k = String.trim (given k) in\n"
+  else p "  let field k = String.trim (Option.value ~default:\"\" (List.assoc_opt k form)) in\n";
   let all_rules = List.concat_map rules fields in
   if all_rules <> [] then p "  Validate.need\n    [ %s ];\n" (sep ";\n      " all_rules);
   p "  let values = [ %s ] in\n" (sep "; " (List.map sql_value fields));
+  (* a trigger can leave a row out without an error, and the last id is another row's then *)
+  let insert what values =
+    p "  else\n    Sql.transaction (fun () ->\n        if Sql.run \"INSERT INTO %s %s\" %s = 0 then refuse \"The database didn't take this row\";\n" sql_table what values;
+    p "        Sql.count \"SELECT last_insert_rowid()\" [])\n\n"
+  in
   if fields = [] then begin
     p "  ignore values;\n";
-    p "  if id > 0 then (if Sql.count \"SELECT count(*) FROM %s WHERE id = ?\" [ `Int id ] = 0 then refuse \"This row isn't there any more\"; id)\n" table;
-    p "  else Sql.insert \"INSERT INTO %s DEFAULT VALUES\" []\n\n" table
+    p "  if id > 0 then (if Sql.count \"SELECT count(*) FROM %s WHERE id = ?\" [ `Int id ] = 0 then refuse \"This row isn't there any more\"; id)\n" sql_table;
+    insert "DEFAULT VALUES" "[]"
   end
   else begin
     p "  if id > 0 then begin\n";
-    p "    if Sql.run \"UPDATE %s SET %s WHERE id = ?\" (values @ [ `Int id ]) = 0 then refuse \"This row isn't there any more\";\n" table
+    p "    if Sql.run \"UPDATE %s SET %s WHERE id = ?\" (values @ [ `Int id ]) = 0 then refuse \"This row isn't there any more\";\n" sql_table
       (sep ", " (List.map (fun { name = n; _ } -> quoted n ^ " = ?") fields));
     p "    id\n  end\n";
-    p "  else Sql.insert \"INSERT INTO %s (%s) VALUES (%s)\" values\n\n" table
-      (sep ", " (List.map (fun { name = n; _ } -> quoted n) fields))
-      (sep ", " (List.map (fun _ -> "?") fields))
+    insert (Printf.sprintf "(%s) VALUES (%s)" (sep ", " (List.map (fun { name = n; _ } -> quoted n) fields)) (sep ", " (List.map (fun _ -> "?") fields))) "values"
   end;
   (* delete *)
   p "[@server] %s\n" (write_guard 30);
-  p "let %s (id : int) = if Sql.run \"DELETE FROM %s WHERE id = ?\" [ `Int id ] = 0 then refuse \"This row isn't there any more\"\n\n" delete_fn table;
+  p "let %s (id : int) = if Sql.run \"DELETE FROM %s WHERE id = ?\" [ `Int id ] = 0 then refuse \"This row isn't there any more\"\n\n" delete_fn sql_table;
   (* the page *)
   p "let button = \"padding:4px 9px;border:1px solid #cbd5e1;border-radius:5px;background:#fff;cursor:pointer\"\n";
   p "let danger = \"padding:4px 9px;border:1px solid #fecdd3;border-radius:5px;background:#fff1f2;color:#be123c;cursor:pointer\"\n";
@@ -419,7 +436,7 @@ let page ~file ~table ~component ~fields ~virtual_ ~auth ~made ~left =
 
 (** The OCaml that makes a new table *)
 let making table fields =
-  Printf.sprintf "let () =\n  Sql.migrate\n    [ ( \"crud_%s_001\",\n        \"CREATE TABLE IF NOT EXISTS %s (id INTEGER PRIMARY KEY%s)\" ) ]" table table
+  Printf.sprintf "let () =\n  Sql.migrate\n    [ ( \"crud_%s_001\",\n        \"CREATE TABLE IF NOT EXISTS %s (id INTEGER PRIMARY KEY%s)\" ) ]" table (quoted table)
     (String.concat "" (List.map (fun f -> ", " ^ quoted f.name ^ " " ^ sql_type f.kind) fields))
 
 (** The page of a new table *)
@@ -437,16 +454,19 @@ let decides = [ "role"; "roles"; "is_admin"; "is_staff"; "is_superuser"; "admin"
 
 (** The fields of a table that is there: its columns (Studio's db/tables shape), but id; and those that are left out, with
     the reason: one whose name OCaml can't take, bytes, a secret's (Studio masks them too), and one that decides who may do what. named: the fields the
-    developer gave, which are taken as they are. Fails when the table has no id to find a row by. *)
+    developer gave, which are taken as they are. A column with "big" has whole numbers past 2^53. Fails when the table has
+    no id to find a row by. *)
 let of_table ?named table (cols : Json.t list) =
   let str c k = Json.get_string c k and is c k = Json.get c k = Some (Bool true) in
   let keys = List.filter (fun c -> is c "pk") cols in
   (match keys with
    | [ c ] when String.lowercase_ascii (str c "name") = "id" && String.uppercase_ascii (str c "type") = "INTEGER" -> ()
    | _ -> failwith (Printf.sprintf "The table %s has no column id INTEGER PRIMARY KEY, and the page finds its rows by it" table));
+  if List.exists (fun c -> is c "big") keys then
+    failwith (Printf.sprintf "The table %s has ids past 9007199254740991, which a browser rounds: the page would change or delete another row" table);
   let cols = List.filter (fun c -> String.lowercase_ascii (str c "name") <> "id") cols in
   let default c = match Json.get c "default" with None | Some Null -> false | Some _ -> true in
-  let field c kind = { name = str c "name"; kind; null = is c "nullable"; needed = not (default c); short = false } in
+  let field c kind = { name = str c "name"; kind = (if kind = "int" && is c "big" then "long" else kind); null = is c "nullable"; needed = not (default c); short = false } in
   let left c why =
     (str c "name", why ^ if is c "nullable" || default c then "" else ". It is NOT NULL and has no default: a new row can't be saved before save_... gives it a value") in
   match named with

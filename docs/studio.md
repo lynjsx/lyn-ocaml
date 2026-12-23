@@ -82,6 +82,8 @@ it takes its columns: `NULL` stays empty, and a column that has a default needn'
 (`password_hash`, `remember_token`, `api_key` ...), those that decide who may do what (`role`, `roles`, `is_admin`, `is_staff`,
 `is_superuser`, `admin`, `permissions`), bytes, and names that aren't one for a field (`"unit price"`). A field
 that you name yourself is taken as you name it. The page's functions ask for its own columns only, and save no others.
+Whole numbers that a browser would round (past 9007199254740991, and every `BIGINT`) are texts in the page, so they are saved with
+all their digits. A table with an `id` that large gets no page. Texts keep the spaces around them.
 
 Without **only for who is signed in** anybody may read and change the rows.
 
