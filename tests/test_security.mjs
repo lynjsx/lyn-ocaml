@@ -299,6 +299,18 @@ const since = (await get('/_lyn/live?channels=x&since=0')).json.cursor;
 await f('news');
 const ev = async (names, cookie) => (await get(`/_lyn/live?channels=${names}&since=${since}`, { Cookie: cookie })).json.events.map(e => e.channel);
 same([await ev(mine, a1), await ev(mine, b1), await ev('orders', a1), await ev(mine, '')], [[mine], [], [], []], 'a name taken from another visitor, or guessed, follows nothing');
+// a page stays open while the server starts again: runtime/live.js ignores numbers that are lower than what it has seen
+const live = async (from, tag = '') => { const r = await get(`/_lyn/live?channels=${mine}&since=${from}`, { Cookie: a1, 'If-None-Match': tag }); return { ...r, to: r.json?.cursor, tag: r.headers.etag, told: r.json?.events.length }; };
+for (let i = 0; i < 5; i++) await f('news');
+const before = await live(since);
+await s.stop();
+s = await start();
+const again = await live(before.to);
+check(again.told === 1 && again.to > before.to, 'after a restart an open page is told once that it may have missed something', [before.to, again.text]);
+const quiet = await live(again.to, again.tag);
+await f('news');
+const news = await live(again.to, again.tag);
+check(quiet.status === 304 && news.told === 1 && news.to > again.to, 'and hears of what happens then', [quiet.status, again.to, news.text]);
 await s.stop();
 
 // ---- development ----

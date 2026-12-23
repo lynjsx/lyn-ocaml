@@ -41,7 +41,7 @@ const inside = { // used by Lyn itself, and by nobody else
   Auth: 'exist roles finder cookie idle longest ready tables now find session bearer covers sign_in not_yours secure set_cookie drop nobody lister user_json has_table columns table_accounts all_accounts imp_ready imp_tables session_hash impersonator impersonating impersonate stop_impersonating',
   Sql: 'without_leftovers has_table column_names mkdir path lock opened there db arg cell bad steps file on_open trace timed', Queue: 'there shown defs register ready tables entry work_one start now stats payload iso most_tries waiting failed progresses work_some retry_all forget forget_failed secs retry_id forget_id', Mail: 'ready tables line base64 wrap word source pipe',
   Storage: 'root key_ok check file get_file sign answer', Cache: 'caches registry_lock show_key size all_caches entries forget_entry flush_all', Json: 'max_depth float_text sanitize_utf8 escape_string write_buf to_script_json skip_ws parse_hex4 parse_string parse_number parse_value',
-  Validate: 'letters', Live: 'add kept lock keep cursor start events now name answer', Admin: 'panels add passes sort to_json views groups_info guard authenticator hosts',
+  Validate: 'letters', Live: 'add kept lock keep clock cursor gone events now name answer', Admin: 'panels add passes sort to_json views groups_info guard authenticator hosts',
   Crypto: 'sha256_raw hmac_sha256_raw pbkdf2_hmac_sha256 default_pbkdf2_iterations hash_password verify_password', Config: 'file load fallback env made key', Log: 'lock quiet line',
   Test: 'cases who main', Browser: 'only', Event: 'only', Request: 'current parts cross_site cookie proxies behind_proxy https make', Response: 'header make csv_cell reason is_token add_header',
 };
