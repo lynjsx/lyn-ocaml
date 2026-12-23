@@ -370,13 +370,13 @@ and handler_type ?(blk = false) ctx e =
 
 (** A name that is one or two letters away from one that means something: on a tag it would be an attribute like any
     other, and what permission="x" should hide would be shown to everybody *)
-and check_spelling (a : attr) =
+and check_spelling tag (a : attr) =
   let low = String.lowercase_ascii a.name in
   let to_ most name = low <> "" && distance low (String.lowercase_ascii name) <= most in
   let no name = mistake a.at "`%s` isn't an attribute. Did you mean %s?" a.name name in
   if a.name <> "permission" && to_ 2 "permission" then no "permission"
   else if a.name <> "key" && to_ 1 "key" then no "key"
-  else if is_event a.name then
+  else if is_event a.name && not (String.contains tag '-') then (* (an element of its own has events of its own) *)
     let event = String.sub low 2 (String.length low - 2) in
     let near = List.sort compare (List.map (fun e -> (distance event (String.lowercase_ascii e), e)) Entities.events) in
     match near with (d, e) :: _ when d > 0 && d <= (if String.length event < 5 then 1 else 2) -> no ("on" ^ e) | _ -> ()
@@ -392,7 +392,7 @@ and check_attrs j =
       if is_event a.name && (match a.value with A_expr _ -> false | _ -> true) then mistake a.at "`%s` takes a function: %s={fun e -> ...}" a.name a.name;
       if low = "srcdoc" then mistake a.at "`srcdoc` isn't allowed: it would run as a page of its own";
       if a.name = "html" && j.kids <> [] then mistake a.at "An element has html={...} or children, not both";
-      check_spelling a)
+      check_spelling tag a)
     j.attrs;
   if List.mem tag [ "script"; "base" ] then mistake (j.tags - 1) "<%s> can't be used in markup: put scripts in public/ and name them in lyn.json" tag;
   if List.mem tag Entities.void && j.kids <> [] then mistake (j.tags - 1) "<%s> has no children" tag

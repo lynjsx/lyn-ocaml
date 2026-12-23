@@ -91,6 +91,19 @@ let take_back () =
     (fun (id, owner) -> if not (lives owner) then ignore (Sql.run "UPDATE lyn_jobs SET status = 'waiting' WHERE id = ? AND status = 'running' AND owner = ?" [ `Int id; `Int owner ]))
     (Sql.all "SELECT id, owner FROM lyn_jobs WHERE status = 'running'" [] (fun r -> (Sql.int r "id", Sql.int r "owner")))
 
+(** How long the end of a job waits for a database that doesn't answer: without it the job would count as running, and
+    run again after a restart, although it is done *)
+let patience = ref 30.
+
+let settle sql args =
+  let until = Unix.gettimeofday () +. !patience in
+  let rec go () =
+    match Sql.run sql args with
+    | _ -> ()
+    | exception e when Unix.gettimeofday () < until -> Log.now_and_then "queue" ("queue: the end of a job can't be written yet: " ^ Mask.error e); Thread.delay 0.5; go ()
+  in
+  go ()
+
 (** Takes the next job that is due and runs it. False when there is none. queues: only from those *)
 let work_one ?(queues = []) () =
   tables ();
@@ -111,17 +124,17 @@ let work_one ?(queues = []) () =
          let args = match Json.parse args with Ok (Arr l) -> l | _ -> failwith "Its values can't be read" in
          if snd (Sql.without_leftovers (fun () -> Ctx.run (fun _ -> Running.set e.id; d.run args))) then failwith "It left a transaction open: what it wrote in it was rolled back"
        with
-      | () -> ignore (Sql.run "UPDATE lyn_jobs SET status = 'done', error = '', reason = '', progress = 100, due = ? WHERE id = ?" [ `Float (Unix.gettimeofday ()); `Int e.id ])
+      | () -> settle "UPDATE lyn_jobs SET status = 'done', error = '', reason = '', progress = 100, due = ? WHERE id = ?" [ `Float (Unix.gettimeofday ()); `Int e.id ]
       | exception x ->
           let m = match x with Fail.Refused m | Fail.Denied (_, m) | Codec.Wrong m | Failure m -> m | x -> Printexc.to_string x in
           let told = match x with Fail.Refused m | Fail.Denied (_, m) -> m | _ -> job_failed in
           let most = match Hashtbl.find_opt defs e.job with Some d -> d.tries | None -> 0 in
           Log.error "job %s (%d), try %d of %d: %s" e.job e.id tries most m;
-          if tries >= most then ignore (Sql.run "UPDATE lyn_jobs SET status = 'failed', error = ?, reason = ?, due = ? WHERE id = ?" [ `Text told; `Text m; `Float (Unix.gettimeofday ()); `Int e.id ])
+          if tries >= most then settle "UPDATE lyn_jobs SET status = 'failed', error = ?, reason = ?, due = ? WHERE id = ?" [ `Text told; `Text m; `Float (Unix.gettimeofday ()); `Int e.id ]
           else
             (* 10 s, 20 s, 40 s ... *)
             let wait = 10. *. (2. ** float_of_int (tries - 1)) in
-            ignore (Sql.run "UPDATE lyn_jobs SET status = 'waiting', error = ?, reason = ?, due = ? WHERE id = ?" [ `Text told; `Text m; `Float (Unix.gettimeofday () +. wait); `Int e.id ]));
+            settle "UPDATE lyn_jobs SET status = 'waiting', error = ?, reason = ?, due = ? WHERE id = ?" [ `Text told; `Text m; `Float (Unix.gettimeofday () +. wait); `Int e.id ]);
       true
 
 (** Every job that is due now: for tests *)

@@ -103,6 +103,9 @@ let () = Test.case "headers and pages the profiler can't parse: read once, howev
     [ ("quotation marks after backslashes", P.redact_json, "\"" ^ long "\\\""); ("and then spaces", P.redact_json, "\"" ^ long "\\\"a" ^ "\"" ^ String.make 100_000 ' ' ^ "x");
       ("addresses in addresses", P.redact_pairs, long "=?,"); ("names of fields", P.redact_fields, long ";name=\"token"); ("fields in a part", P.redact_fields, long "\nname=\"token\"");
       ("halves of tokens", P.redact_tokens, long "a-eyJ"); ("other halves", P.redact_tokens, long "a-eyJ" ^ "." ^ String.make 100_000 'a') ];
+  (* what is hidden in these isn't the question, only that they are read soon *)
+  List.iter (fun (what, piece) -> List.iter (fun (how, read) -> ignore (soon (what ^ how) (fun () -> read (long piece)))) [ (", an address", Lyn.Mask.url); (", a text", Lyn.Mask.addresses); (", a message", Lyn.Mask.secrets) ])
+    [ ("a name and an open quote", "a:\""); ("addresses in addresses", "?next=/a"); ("passwords in addresses", "http://a:b@"); ("encoded again and again", "%2525"); ("questions", "?a=?"); ("words", "a=%41 ") ];
   let list name = "{\"" ^ name ^ "\": [\"x\", 1" in
   Test.same (P.redact_json (list (String.make 200 'a')), P.redact_json (list (String.make 201 'a'))) (list (String.make 200 'a'), "{\"" ^ String.make 201 'a' ^ "\": [" ^ P.mask))
 
@@ -184,6 +187,26 @@ let () = Test.case "a job that leaves a transaction open has failed, and what it
       Test.same (run "inside odd") ("failed", "The job failed", "Not_found");
       Test.same (run "inside refuses") ("failed", "Order 7 is paid already", "Order 7 is paid already");
       Test.same (run "inside again") ("waiting", "The job failed", "no answer from redis://" ^ Lyn.Mask.hidden ^ "@h")))
+
+let () = Test.case "a job that is done while the database is away: that is written when it is back, and it doesn't run again" (fun () ->
+  let module Q = Lyn.Queue in
+  let runs = ref 0 and back = ref None in
+  Q.register "inside away" ~queue:"inside" ~tries:3 (fun _ ->
+      incr runs;
+      Sql.batch "ALTER TABLE lyn_jobs RENAME TO lyn_jobs_away";
+      back := Some (Thread.create (fun () -> Thread.delay 0.7; Sql.batch "ALTER TABLE lyn_jobs_away RENAME TO lyn_jobs") ()));
+  let patience = !Q.patience in
+  Fun.protect ~finally:(fun () -> Hashtbl.remove Q.defs "inside away"; Q.patience := patience) (fun () ->
+      let id = Q.push { name = "inside away"; args = [] } in
+      let first = Q.work_one ~queues:[ "inside" ] () in
+      Option.iter Thread.join !back;
+      let again = Q.work_one ~queues:[ "inside" ] () in
+      Test.same (first, again, !runs) (true, false, 1);
+      Test.same (Option.map (fun (e : Q.entry) -> e.status) (Q.find id)) (Some "done");
+      (* one that stays away isn't waited for without an end *)
+      Q.patience := 0.;
+      Test.same (match Q.settle "UPDATE not_there SET a = 1" [] with () -> "written" | exception _ -> "given up") "given up";
+      ignore (Sql.run "DELETE FROM lyn_jobs WHERE id = ?" [ `Int id ])))
 
 let () = Test.case "the first words of SQL, before SQLite sees them" (fun () ->
   let say s = Option.value ~default:"reads" (Lyn.Studio.not_a_read s 0) in

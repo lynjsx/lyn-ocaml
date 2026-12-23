@@ -119,4 +119,4 @@ sqlite3 database/app.sqlite ".backup 'backup.db'"
 Copying the file while the app runs isn't enough: what was written last may stand in `app.sqlite-wal`.
 
 To put a backup back, stop the app, delete `app.sqlite-wal` and `app.sqlite-shm`, and replace `app.sqlite`. An app that runs when
-the file is replaced or deleted notices it at its next question, says so in the log, and goes on with the file that is there.
+the file is replaced or deleted notices it at its next question, says so in the log, and goes on with the file that is there. `cp` over the file of a running app doesn't replace it, it writes into it: use `mv`.
