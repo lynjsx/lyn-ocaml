@@ -149,6 +149,15 @@ let () = Test.case "runs: one that ended without a word, a task that is gone, a 
           Test.check "taken" (A.flock lock true);
           A.run_ended (A.run_started "a") ~tasks:[ "a" ] ~ms:1. None);
       Test.same_text (error "a") "it";
+      (* somebody has it for a moment: the run is noted all the same *)
+      let lock = Unix.openfile (root / "studio" / "schedule.lock") [ O_RDWR; O_CREAT; O_CLOEXEC ] 0o600 in
+      Test.check "taken again" (A.flock lock true);
+      let r = A.run_started "a" in
+      let other = Thread.create (fun () -> Thread.delay 0.2; Unix.close lock) () in
+      A.run_ended r ~tasks:[ "a" ] ~ms:1. (Some "it waited");
+      Thread.join other;
+      Test.same_text (error "a") "it waited";
+      write (root / "studio" / "schedule.json") (one "a" {|"status":"failed","error":"it","durationMs":null|});
       (* Studio isn't open any more when it ends: nothing is noted, and its file goes *)
       let r = A.run_started "a" in
       Unix.putenv "LYN_ENV" "production";

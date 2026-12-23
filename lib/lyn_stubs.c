@@ -593,6 +593,12 @@ CAMLprim value lyn_flock(value v_fd, value v_exclusive) {
     return Val_bool(flock(Int_val(v_fd), (Bool_val(v_exclusive) ? LOCK_EX : LOCK_SH) | LOCK_NB) == 0);
 }
 
+/* Seconds of a clock that nobody sets */
+CAMLprim value lyn_seconds(value unit) {
+    (void)unit;
+    return caml_copy_double(seconds());
+}
+
 /* Whether a transaction is open on the connection */
 CAMLprim value lyn_sqlite_in_transaction(value v_db) {
     sqlite3 *db = Db_val(v_db);

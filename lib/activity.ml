@@ -161,6 +161,14 @@ let clear_mails () = match keeping () with Some root -> clear_in root | None -> 
 (* ---- the runs of tasks ---- *)
 
 external flock : Unix.file_descr -> bool -> bool = "lyn_flock"
+external seconds : unit -> float = "lyn_seconds"
+
+(** The lock, also when somebody has it for a moment: half a second is enough on a busy computer, and a task isn't held up
+    for longer *)
+let soon lock =
+  let until = seconds () +. 0.5 in
+  let rec take () = flock lock true || (seconds () < until && (Thread.delay 0.005; take ())) in
+  take ()
 
 (** The name of a task's files *)
 let key task = String.sub (Crypto.sha256_hex task) 0 40
@@ -179,8 +187,7 @@ let run_started task =
       | exception Unix.Unix_error _ -> None
       | lock ->
           (* somebody who looks at the runs can hold it for a moment *)
-          let rec take n = flock lock true || (n > 0 && (Thread.delay 0.005; take (n - 1))) in
-          if take 20 then (
+          if soon lock then (
             (* empty: not locked yet *)
             silent (fun () -> ignore (Unix.write_substring lock "1" 0 1));
             Some { lock; file; task = key task; at })
@@ -241,9 +248,7 @@ let run_ended run ~tasks ~ms error =
           | Some root ->
               let lock = Unix.openfile (root / "studio" / "schedule.lock") [ O_RDWR; O_CREAT; O_CLOEXEC ] 0o600 in
               Fun.protect ~finally:(fun () -> Unix.close lock) (fun () ->
-                  let rec take n = flock lock true || (n > 0 && (Thread.delay 0.005; take (n - 1))) in
-                  (* the task isn't held up for this *)
-                  if take 20 then (
+                  if soon lock then (
                     let _, dead = marks root in
                     let status, error = match error with None -> ("ran", Json.Null) | Some m -> ("failed", Json.Str m) in
                     let l = newest (newest (last_runs root) (ended dead)) [ (r.task, last ~at:r.at ~status ~ms:(Float (Float.round (ms *. 100.) /. 100.)) ~error) ] in
