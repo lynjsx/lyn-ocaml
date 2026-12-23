@@ -9,9 +9,10 @@ http://127.0.0.1:8080/_lyn/studio, while `lyno serve` runs. It is the same page 
 | Components | the component graph: props, what renders what, layouts, and who reads or writes each context |
 | Auth & Middleware | the guards and middleware of each address, and signing in as any account of the app to see what it sees |
 | Database | every table and its rows, a SQL box (only reading, unless you allow writing), the migrations, the queue's jobs |
+| Activity | the channels of `Live.send` and what was sent, the scheduled tasks and how they went, and the mail |
 | UI & Generator | components to add from Lyn's kit or from a GitHub repository, with a preview; a page with a table from a model (CRUD) |
 | Profiler | the last 80 requests: time, SQL and its time, the answer; passwords and cookies are masked |
-| Diagnostics | what `lyno check` says |
+| Diagnostics | what `lyno check` says, and every file it read |
 
 It has no password. That is why it is only there in development, and only for a browser on the same computer, not through a
 tunnel or a proxy: [This computer](security.md#this-computer). The built program has no Studio. `lyno serve` writes what the compiler knows (pages, server functions, permissions,
@@ -19,27 +20,54 @@ the last build) into `.lyn-cache/studio.json` for it.
 
 Look at **Routes & RPC** before you put an app online: `[@public]` stands beside everything that anybody may use.
 
+### Activity: what the app does when nobody looks
+
+**Live Hub** lists the channels that `Live.send` named since the program started, and the last 50 times. **Send** does what
+`Live.send` does: every page with `live "orders" ...` asks again. A channel carries no data, so there is none to send.
+
+**Schedules** lists every `[@schedule]` with when it runs next and how it went the last time. **Run now** runs one, due or not:
+
+- in a process of its own, as nobody and without a request: a task that calls `exit` or crashes doesn't take the server
+  along. What it sends to channels still reaches the pages. (With `DATABASE=:memory:` it runs in the server: another
+  process wouldn't see that database.)
+- it doesn't count as this minute's run, and a second **Run now** of a task that still runs is left out;
+- one that takes longer than 30 seconds goes on, and its result is in the list later.
+
+**Sent Mail** has the last mails the app sent or failed to send, with the text and the HTML as it looks. Links are listed
+beside it to be copied; no script of a mail runs, and pictures from the web aren't loaded. Queued mail is there once its job
+has run.
+
+For these pages the last 50 mails (8 MB in all, 256 KB of each text) and each task's last run are kept for a day in
+`.lyn-cache/studio`, which only your own account can open. Mail holds sign-in links and addresses, so nothing is kept in
+production, by `lyno test`, on another computer than the one that ran `lyno serve`, or when nobody has opened Studio for 24
+hours; then what was kept is deleted.
+
 ### A component's live demo
 
 **Run the demo** on a component from GitHub runs that repository's code on your computer: whoever can push to it can
 run code here. For a repository other than Lyn's own, the page asks before it loads the demo. Then:
 
-- the component and its demo come from one commit, and `lyno build` makes a small app of them in a new folder of its own
-  (in `TMPDIR`), which is removed afterwards;
+- the component and its demo come from one commit, and a small app is made of them in a new folder of its own (in `TMPDIR`),
+  which is removed afterwards;
+- before it is compiled its source is read, and what it may name is a list: `List`, `String`, `Printf`, `Hashtbl` and the
+  like, `Event`, `Browser`, `Page`, `Ui`, `Json`, `Validate`, and OCaml's everyday functions. A demo with `Sys`, `Unix`,
+  `Sql`, `Obj`, `open_in`, `external` or a module of its own isn't built, and Studio says at which line;
+- the system confines what compiles and draws it. The build may read the system's folders and OCaml's, and write in the
+  demo's folder; the demo's program may read that folder and the system's libraries, and write nothing. Neither has a
+  network, so they can't ask Studio or your app either. macOS has its sandbox for that, Linux needs Landlock (Linux
+  5.13 or newer, x86-64 or ARM). Where there is no such thing, no demo is drawn and Studio says why;
 - the build and the app run as processes of their own, never in your app's: with only what finds OCaml and lyn in their
   environment (`PATH`, `LANG`, OCaml's and opam's variables, `LYN_HOME`; no `.env`, no keys, no tokens), with that
   folder as their home, and without your app's open files;
 - the app has 10 seconds to render the page and the build 2 minutes; either is stopped, with everything it started,
-  when it takes longer or writes more than 5 MB, and on Linux when it needs more than 2 GB of memory (4 GB to build);
+  when it takes longer, writes more than 5 MB or needs more than 2 GB of memory (4 GB to build). One that throws says what;
 - one demo runs once at a time: a second click waits for the first;
 - the page is shown in a sandboxed frame (`sandbox="allow-scripts"`, without Studio's origin), and says the same in its
   own `Content-Security-Policy: sandbox allow-scripts; ...`, on errors too.
 
-This is a layer, not a container: it can't stop a demo from reading what your account may read. Look at its code first
-(**Source** and **Demo**) when you don't know the repository.
-
-Mail that didn't go out (without `MAIL_COMMAND`) is in the table `lyn_mail`, and schedules in `lyn_schedule`: see them in
-**Database**.
+These are layers, not a container: a demo can still see the names of files and which programs your computer has, and a
+mistake in the system's own sandbox would open it. Look at its code first (**Source** and **Demo**) when you don't know the
+repository.
 
 ### Middleware
 

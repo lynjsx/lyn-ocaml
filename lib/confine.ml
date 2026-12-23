@@ -71,6 +71,9 @@ let variable = "LYN_DEMO"
 
 let demo = ref false
 
+(** What stopped the page: a demo's program has no log that somebody reads *)
+let failed : exn option ref = ref None
+
 (** In the demo's program, before any code of the demo: its files come after lyn's in the program *)
 let program () =
   if Sys.getenv_opt variable = Some "1" then (

@@ -165,3 +165,19 @@ let () = Test.case "a rollback that fails doesn't take the place of the error be
   (* and a transaction can begin again *)
   Lyn.Sqlite.transaction db (fun () -> Lyn.Sqlite.transaction db (fun () -> run "INSERT INTO t VALUES (2)"));
   Test.same (List.length (Lyn.Sqlite.query db "SELECT a FROM t" [])) 1)
+
+let () = Test.case "Run now of a task that takes longer than Studio waits: it goes on, once" (fun () ->
+  let module S = Lyn.Schedule in
+  let go = ref false and ran = ref 0 in
+  let before = !S.tasks in
+  S.add "inside slow" "0 0 1 1 *" (fun () -> while not !go do Thread.delay 0.01 done; incr ran);
+  Fun.protect ~finally:(fun () -> go := true; S.tasks := before) (fun () ->
+      let t = List.find (fun (t : S.task) -> t.name = "inside slow") !S.tasks in
+      let x = S.run_now ~wait:0.05 t in
+      Test.same (x.status, x.ms, x.error) ("running", None, None);
+      Test.same (S.run_now ~wait:0.05 t).status "skipped";
+      go := true;
+      (* its end frees it *)
+      let rec again n = match S.run_now t with { status = "skipped"; _ } when n > 0 -> Thread.delay 0.02; again (n - 1) | x -> x.status in
+      Test.same_text (again 200) "ran";
+      Test.same !ran 2))

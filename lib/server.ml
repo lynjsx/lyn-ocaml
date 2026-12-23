@@ -132,7 +132,7 @@ let main () =
       let r = Http.Request.make ~headers:[ ("host", "localhost"); ("accept", "text/html") ] "GET" path in
       if !Confine.demo then Log.quiet := true;
       let a = handle r in
-      (match !Page.failed with
+      (match !Confine.failed with
        | Some e when !Confine.demo -> prerr_endline (match e with Failure m -> m | e -> Printexc.to_string e)
        | _ -> print_string a.body);
       exit (if a.status < 400 then 0 else 1)

@@ -63,4 +63,6 @@ let sweep () =
 ```
 
 Minute, hour, day, month, weekday, in the time of the computer: `*/15 * * * *` every quarter of an hour, `0 9 * * 1-5` at nine on
-working days. If it still runs from the last time, it is left out this time. While the app is stopped, nothing runs.
+working days. If it still runs from the last time, it is left out this time. While the app is stopped, nothing runs. One that
+fails is logged, and the others run. [Studio's Schedules](studio.md#activity-what-the-app-does-when-nobody-looks) shows when each runs
+next and how it went, and **Run now** runs one while you write it.

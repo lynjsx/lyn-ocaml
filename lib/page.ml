@@ -147,9 +147,6 @@ let sign_in_first (r : Http.Request.t) msg =
   else if wants_html r then plain 401 msg "" else Http.Response.text ~status:401 msg
 
 (** Runs f and makes an answer of what goes wrong *)
-(** What stopped the last page, for a demo's program: it has no log that somebody reads *)
-let failed : exn option ref = ref None
-
 let guarded (r : Http.Request.t) what f =
   try f () with
   | Fail.Denied (401, m) -> sign_in_first r m
@@ -158,7 +155,7 @@ let guarded (r : Http.Request.t) what f =
   | Fail.Not_found_page -> if wants_html r then none () else Http.Response.text ~status:404 "Not found"
   | e ->
       let detail = if development () then Printexc.to_string e ^ "\n" ^ Printexc.get_backtrace () else "" in
-      failed := Some e;
+      Confine.failed := Some e;
       Fail.say what e;
       if wants_html r then plain 500 Fail.sorry detail else Http.Response.text ~status:500 Fail.sorry
 

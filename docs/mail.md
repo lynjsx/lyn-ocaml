@@ -23,7 +23,7 @@ let welcome () =
 
 Send it from a [job](queue-and-schedule.md): then nobody waits, and it is tried again.
 
-While you develop, nothing goes out: the table `lyn_mail` (Studio's Database tab) has what would have. In production Lyn gives each message to a
+While you develop, nothing goes out: [Studio's Sent Mail](studio.md#activity-what-the-app-does-when-nobody-looks) shows what would have, and the table `lyn_mail` has it. In production Lyn gives each message to a
 program of yours:
 
 ```bash

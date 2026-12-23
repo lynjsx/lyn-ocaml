@@ -19,8 +19,9 @@ Before 1.0 a version may change how something is written. This page will say wha
 
 ## Next
 
-Nothing has to change. Studio and the Admin Console are the pages every Lyn port shares, with all their tabs; Studio's
-Schedules and Mail pages are gone (the tables `lyn_schedule` and `lyn_mail` are in its Database tab). The Admin Console
+Nothing has to change. Studio and the Admin Console are the pages every Lyn port shares, with all their tabs. Studio's
+Schedules and Mail are in [**Activity**](studio.md#activity-what-the-app-does-when-nobody-looks), so in development the last 50
+mails and each task's last run are kept for a day in `.lyn-cache/studio`. The Admin Console
 asks who is there when the app has accounts, and answers 403, not 404, to somebody who may use none of its panels.
 
 Studio, the Admin Console without a password and its quick sign-in look harder at who is on [this
@@ -37,8 +38,21 @@ that isn't a JSON object and `422` to a field of the wrong type; a queue job, an
 texts.
 
 A component's live demo is built and rendered in a folder of its own that is removed afterwards (no longer in
-`.lyn-cache/studio-demos`, which you may delete), by processes with time, output and memory limits and without your
-app's environment: see [A component's live demo](studio.md#a-components-live-demo).
+`.lyn-cache/studio-demos`, which you may delete), by processes with time, output and memory limits, without your app's
+environment, your files and a network. A demo that uses more than a component needs isn't built: see [A component's live
+demo](studio.md#a-components-live-demo).
+
+**Text typed before the page has started.** What a visitor typed or chose in an `<input>` (also a checkbox or a radio
+button) or a `<textarea>` before the page's JavaScript ran, or what the browser filled in after a reload, now stays in
+markup that the browser makes again, when the server wrote the field for the value the state has. The state doesn't know it
+until an event reports it, and that markup shows the state again when it changes before then. A `<select>` shows the state
+from the start. `<textarea value={...}>` keeps its text when the page has loaded, also one that starts with a line break,
+and `<select value={...}>` marks one option.
+
+**Two states in one `let ... and ...`** crashed `lyno`; now it is a mistake with its line. Give each a `let` of its own.
+
+**A database that can't be opened when the app starts** no longer stops an app with jobs: the queue tries again every two
+seconds.
 
 lyn.json and the folders are the same in every port now (see [Project structure](project-structure.md)). An app
 made before keeps working and says once what is new:

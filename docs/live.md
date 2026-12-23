@@ -35,3 +35,5 @@ No data goes through the channel, so one channel can serve people with different
 - In a transaction, `Live.send` waits until it is saved.
 - `all := ...` in a handler shows something at once; the next answer of the server replaces it.
 - Pages ask every few seconds, so this isn't for games or cursors.
+- While you develop, [Studio's Live Hub](studio.md#activity-what-the-app-does-when-nobody-looks) shows what was sent, and sends to a
+  channel for you.
