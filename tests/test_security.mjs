@@ -212,6 +212,7 @@ same([(await get(url.replace('a.svg', 'b.svg'))).status, (await get(url.replace(
 for (const k of ['../x', '/etc/x', 'a/../../x', '.env', 'a//b', 'a\nb', 'a\0b']) same((await f('file_for', [k])).status, 500, `${JSON.stringify(k)} isn't a key`);
 const up = (name, type) => ask(s, '/api/upload', { method: 'POST', headers: { ...H, 'Content-Type': 'multipart/form-data; boundary=XX' }, body: `--XX\r\nContent-Disposition: form-data; name="f"; filename="${name}"\r\nContent-Type: ${type}\r\n\r\n<svg>\r\n--XX--\r\n` });
 same([(await up('../../etc/pass wd.svg', 'image/png')).text, (await up('..', 'x/y')).text], ['pass_wd.svg application/octet-stream', 'file application/octet-stream'], 'an upload\'s name is made safe, and what it says it is isn\'t believed');
+{ const t = Date.now(), r = await up('.'.repeat(1500000) + 'a', 'x/y'); same([r.text, Date.now() - t < 5000], ['a application/octet-stream', true], 'a name of 1,500,000 dots costs no time'); }
 for (const a of ['a@b.c\nBcc: x@y.z', 'a@b.c,x@y.z', '-oQ/tmp@x.y', 'a b@c.d', 'no']) same((await f('write_to', [a, 'x'])).status, 422, `mail: ${JSON.stringify(a)} isn't an address`);
 same((await f('write_to', ['a@b.c', 'Hi\r\nBcc: x@y.z'])).status, 200, 'a subject with a line break is sent as one line');
 
