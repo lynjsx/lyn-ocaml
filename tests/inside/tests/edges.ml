@@ -194,22 +194,39 @@ let () = Test.case "a job that leaves a transaction open has failed, and what it
 
 let () = Test.case "a job that is done while the database is away: that is written when it is back, and it doesn't run again" (fun () ->
   let module Q = Lyn.Queue in
-  let runs = ref 0 and back = ref None in
-  Q.register "inside away" ~queue:"inside" ~tries:3 (fun _ ->
-      incr runs;
-      Sql.batch "ALTER TABLE lyn_jobs RENAME TO lyn_jobs_away";
-      back := Some (Thread.create (fun () -> Thread.delay 0.7; Sql.batch "ALTER TABLE lyn_jobs_away RENAME TO lyn_jobs") ()));
-  let patience = !Q.patience in
-  Fun.protect ~finally:(fun () -> Hashtbl.remove Q.defs "inside away"; Q.patience := patience) (fun () ->
+  let runs = ref 0 and names = [ "inside away"; "inside away and wrong" ] in
+  let leave () = Sql.batch "ALTER TABLE lyn_jobs RENAME TO lyn_jobs_away" and back () = Sql.batch "DROP TABLE IF EXISTS lyn_jobs; ALTER TABLE lyn_jobs_away RENAME TO lyn_jobs" in
+  Q.register "inside away" ~queue:"inside" ~tries:3 (fun _ -> incr runs; leave ());
+  Q.register "inside away and wrong" ~queue:"inside" ~tries:1 (fun _ -> incr runs; leave (); failwith "no");
+  let status id = Option.map (fun (e : Q.entry) -> e.status) (Q.find id) and rest () = List.map fst !Q.unwritten in
+  let work () = Q.work_one ~queues:[ "inside" ] () in
+  Fun.protect ~finally:(fun () -> List.iter (Hashtbl.remove Q.defs) names; Q.unwritten := []) (fun () ->
+      let ends name want =
+        let id = Q.push { name; args = [] } in
+        let from = Unix.gettimeofday () in
+        let worked = work () in
+        Test.same (worked, rest ()) (true, [ id ]);
+        (* the worker goes on: other work isn't held up by it *)
+        Test.check "nobody waits for the database" (Unix.gettimeofday () -. from < 5.);
+        (* still away, for however long: it is kept *)
+        Test.check "still away" (match Q.write_rest () with () -> false | exception _ -> true);
+        Test.same (rest ()) [ id ];
+        back ();
+        Test.same (status id) (Some "running");
+        Q.take_back ();
+        let again = work () in
+        Test.same (again, rest (), status id) (false, [], Some want);
+        ignore (Sql.run "DELETE FROM lyn_jobs WHERE id = ?" [ `Int id ]) in
+      ends "inside away" "done";
+      ends "inside away and wrong" "failed";
+      Test.same !runs 2;
+      (* a job that isn't this program's any more keeps what it says *)
       let id = Q.push { name = "inside away"; args = [] } in
-      let first = Q.work_one ~queues:[ "inside" ] () in
-      Option.iter Thread.join !back;
-      let again = Q.work_one ~queues:[ "inside" ] () in
-      Test.same (first, again, !runs) (true, false, 1);
-      Test.same (Option.map (fun (e : Q.entry) -> e.status) (Q.find id)) (Some "done");
-      (* one that stays away isn't waited for without an end *)
-      Q.patience := 0.;
-      Test.same (match Q.settle "UPDATE not_there SET a = 1" [] with () -> "written" | exception _ -> "given up") "given up";
+      Q.settle id [ ("status", `Text "done") ];
+      Test.same (status id, rest ()) (Some "waiting", []);
+      ignore (Sql.run "UPDATE lyn_jobs SET status = 'running', owner = -1 WHERE id = ?" [ `Int id ]);
+      Q.settle id [ ("status", `Text "done") ];
+      Test.same (status id) (Some "running");
       ignore (Sql.run "DELETE FROM lyn_jobs WHERE id = ?" [ `Int id ])))
 
 let () = Test.case "the first words of SQL, before SQLite sees them" (fun () ->

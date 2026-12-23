@@ -54,7 +54,8 @@ The reason itself is in the log and in [Studio's Queue](studio.md).
 A job can run twice when the program is stopped in the middle. Write it so that this does no harm. A new version of the
 program that starts before the old one has ended leaves the old one's jobs alone (a small file beside the database,
 `app.sqlite-jobs`, says who is running), and takes them up within about ten seconds when the old one was killed. A job that
-is done while the database can't be written is marked so when it can again, for 30 seconds.
+is done while the database can't be written is marked so as soon as it can again, however long that takes; only when the program
+ends before then does the job run a second time.
 
 `QUEUE_WORKERS=4` runs four at the same time. Jobs run in the same program as the pages.
 

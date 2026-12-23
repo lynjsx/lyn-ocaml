@@ -91,22 +91,36 @@ let take_back () =
     (fun (id, owner) -> if not (lives owner) then ignore (Sql.run "UPDATE lyn_jobs SET status = 'waiting' WHERE id = ? AND status = 'running' AND owner = ?" [ `Int id; `Int owner ]))
     (Sql.all "SELECT id, owner FROM lyn_jobs WHERE status = 'running'" [] (fun r -> (Sql.int r "id", Sql.int r "owner")))
 
-(** How long the end of a job waits for a database that doesn't answer: without it the job would count as running, and
-    run again after a restart, although it is done *)
-let patience = ref 30.
+(** Ends of jobs that couldn't be written, since the database didn't answer: the number of the job, and what to write.
+    Without them a job would count as running for good, and run again after a restart, although it is done. They are
+    written as soon as it answers again, before this program begins another job. *)
+let unwritten : (int * (string * Sql.arg) list) list ref = ref []
+let unwritten_lock = Mutex.create ()
 
-let settle sql args =
-  let until = Unix.gettimeofday () +. !patience in
-  let rec go () =
-    match Sql.run sql args with
-    | _ -> ()
-    | exception e when Unix.gettimeofday () < until -> Log.now_and_then "queue" ("queue: the end of a job can't be written yet: " ^ Mask.error e); Thread.delay 0.5; go ()
+(* (only while the job is this program's: in a database that was put in its place meanwhile, the number may be another's) *)
+let write (id, values) =
+  ignore
+    (Sql.run (Printf.sprintf "UPDATE lyn_jobs SET %s WHERE id = ? AND status = 'running' AND owner = ?" (String.concat ", " (List.map (fun (c, _) -> c ^ " = ?") values)))
+       (List.map snd values @ [ `Int id; `Int (my_number ()) ]))
+
+let write_rest () =
+  let rec go = function
+    | [] -> ()
+    | one :: rest as l -> ( match write one with () -> go rest | exception e -> Ctx.locked unwritten_lock (fun () -> unwritten := l @ !unwritten); raise e)
   in
-  go ()
+  go (Ctx.locked unwritten_lock (fun () -> let l = !unwritten in unwritten := []; l))
+
+(** The end of a job is written now, or as soon as it can be *)
+let settle id values =
+  try write (id, values)
+  with e ->
+    Ctx.locked unwritten_lock (fun () -> unwritten := !unwritten @ [ (id, values) ]);
+    Log.error "queue: the end of job %d can't be written yet: %s" id (Mask.error e)
 
 (** Takes the next job that is due and runs it. False when there is none. queues: only from those *)
 let work_one ?(queues = []) () =
   tables ();
+  write_rest ();
   let number = my_number () in
   let only = if queues = [] then "" else " AND queue IN (" ^ String.concat ", " (List.map (fun _ -> "?") queues) ^ ")" in
   let next =
@@ -124,17 +138,17 @@ let work_one ?(queues = []) () =
          let args = match Json.parse args with Ok (Arr l) -> l | _ -> failwith "Its values can't be read" in
          if snd (Sql.without_leftovers (fun () -> Ctx.run (fun _ -> Running.set e.id; d.run args))) then failwith "It left a transaction open: what it wrote in it was rolled back"
        with
-      | () -> settle "UPDATE lyn_jobs SET status = 'done', error = '', reason = '', progress = 100, due = ? WHERE id = ?" [ `Float (Unix.gettimeofday ()); `Int e.id ]
+      | () -> settle e.id [ ("status", `Text "done"); ("error", `Text ""); ("reason", `Text ""); ("progress", `Int 100); ("due", `Float (Unix.gettimeofday ())) ]
       | exception x ->
           let m = match x with Fail.Refused m | Fail.Denied (_, m) | Codec.Wrong m | Failure m -> m | x -> Printexc.to_string x in
           let told = match x with Fail.Refused m | Fail.Denied (_, m) -> m | _ -> job_failed in
           let most = match Hashtbl.find_opt defs e.job with Some d -> d.tries | None -> 0 in
           Log.error "job %s (%d), try %d of %d: %s" e.job e.id tries most m;
-          if tries >= most then settle "UPDATE lyn_jobs SET status = 'failed', error = ?, reason = ?, due = ? WHERE id = ?" [ `Text told; `Text m; `Float (Unix.gettimeofday ()); `Int e.id ]
+          if tries >= most then settle e.id [ ("status", `Text "failed"); ("error", `Text told); ("reason", `Text m); ("due", `Float (Unix.gettimeofday ())) ]
           else
             (* 10 s, 20 s, 40 s ... *)
             let wait = 10. *. (2. ** float_of_int (tries - 1)) in
-            settle "UPDATE lyn_jobs SET status = 'waiting', error = ?, reason = ?, due = ? WHERE id = ?" [ `Text told; `Text m; `Float (Unix.gettimeofday () +. wait); `Int e.id ]);
+            settle e.id [ ("status", `Text "waiting"); ("error", `Text told); ("reason", `Text m); ("due", `Float (Unix.gettimeofday () +. wait)) ]);
       true
 
 (** Every job that is due now: for tests *)
