@@ -80,9 +80,19 @@ let cases =
     ({q|INSERT INTO t (a, secret) WITH u AS (SELECT ? AS x, ? AS y WHERE n = ?), v AS (SELECT 1) SELECT x, ? FROM u|q}, {q|?+x ?+y n secret|q});
     ({q|INSERT INTO t (a, secret) WITH u (x, secret) AS (VALUES (?, 1)) VALUES (?, ?)|q}, {q|x+secret+? a secret|q});
     ({q|UPDATE t SET secret = v.x FROM (SELECT ? AS x FROM w WHERE n = ?) v WHERE t.id = ?|q}, {q|?+x n id|q});
-    ({q|SELECT COUNT(*) FROM (SELECT * FROM t WHERE a = ? AND secret = ?) AS s JOIN unnest(?) AS token ON b = ?|q}, {q|a secret token b|q});
+    ({q|SELECT COUNT(*) FROM (SELECT * FROM t WHERE a = ? AND secret = ?) AS s JOIN unnest(?) AS token ON b = ?|q}, {q|a secret token+? b|q});
     ({q|WITH secrets AS (INSERT INTO t (a, secret) VALUES (?, ?) RETURNING id), d AS (UPDATE t SET a = ?, secret = ? WHERE b = ?) SELECT 1|q}, {q|a secret a secret b|q});
-    ({q|MERGE INTO t USING (SELECT 1 AS b, ?) AS s ON (t.a = s.a) WHEN MATCHED THEN UPDATE SET c = ?|q}, {q|? c|q}) ]
+    ({q|MERGE INTO t USING (SELECT 1 AS b, ?) AS s ON (t.a = s.a) WHEN MATCHED THEN UPDATE SET c = ?|q}, {q|? c|q});
+    ({q|SELECT * FROM t WHERE data->>'secret' = ? AND data->>'a' = ? AND b = 'secret'|q}, {q|data+secret data|q});
+    ({q|UPDATE t SET data = json_set(data, '$.secret', ?), b = ? WHERE kind = 'secret' AND c = ?|q}, {q|data+$.secret b c|q});
+    ({q|SELECT set_secret(?, ?), LOWER(?)|q}, {q|set_secret set_secret |q});
+    ({q|WITH u AS (SELECT LOWER(secret) AS s, b AS c FROM t AS b) SELECT * FROM u WHERE s = ? AND C = ?|q}, {q|s+secret C+b|q});
+    ({q|SELECT x AS y, CAST(b AS y) FROM (SELECT secret AS X FROM t) AS u WHERE y = ? AND b = ?|q}, {q|y+x+secret b|q});
+    ({q|SELECT 1 FROM t WHERE (SELECT * FROM u) = ? AND a = ?|q}, {q|? a|q});
+    ({q|SELECT 1 FROM t WHERE ? IN (SELECT u.* FROM u) AND ? = (SELECT COUNT(*) FROM u)|q}, {q|? |q});
+    ({q|SELECT 1 FROM t WHERE ? IN (SELECT a, * FROM u) OR ? IN (SELECT DISTINCT * FROM u) OR ? IN (TABLE u) OR 2 * ? = b|q}, {q|a+? ? ?+TABLE+u b|q});
+    ({q|UPDATE t SET secret = u.s FROM unnest(?, ?) AS u (id, s) WHERE t.id = u.id AND b = ?|q}, {q|id+s+? id+s+? b|q});
+    ({q|SELECT * FROM login(?, LOWER(?)) WHERE a = ?|q}, {q|? ? a|q}); ]
 
 let () = Test.case "the columns of placeholders" (fun () ->
   List.iter is cases;
@@ -91,7 +101,13 @@ let () = Test.case "the columns of placeholders" (fun () ->
   is ({q|UPDATE t SET a = 'x\', secret = ?|q}, "secret");
   is ({q|SELECT 'it''s ?' = a, "a""?" = ? FROM t WHERE b ISNULL AND c = ?|q}, {q|a"? c|q});
   is ({q|SELECT 1 FROM t WHERE b IS ? /* ? ' */ -- ? '|q}, "b");
-  is (")) ] END , ? (", ""))
+  is ("SELECT '" ^ String.concat "" (List.init 40 (fun _ -> "secret")) ^ "' || ?", "");
+  is ("SELECT " ^ String.concat ", " (List.init 60 (fun i -> Printf.sprintf "c%d AS k" (i + 1))) ^ " WHERE k = ?", "k+" ^ String.concat "+" (List.init 49 (fun i -> Printf.sprintf "c%d" (i + 1))) ^ "+?"))
+
+let () = Test.case "words and brackets where they can't be: nothing is told" (fun () ->
+  List.iter (fun sql -> Test.check (sql ^ ": " ^ told sql) (told sql = "nothing"))
+    [ ")) ] END , ? ("; "SELECT CASE a ? THEN 1 SELECT ? ; ELSE 3 END"; "CASE 0 ? ELSE UPDATE THEN USING (THEN"; "SELECT CASE a WHEN 1 THEN ? SELECT ? END"; "SELECT CASE a WHEN ? THEN 1 FROM t";
+      "CASE [ ? ] THEN INSERT INSERT t (a) THEN"; "SELECT 1 WHERE a = ?) OR b = ?"; "SELECT 1 WHERE a = (? ; b = ?"; "INSERT INTO t (a, b) VALUES (?, ?"; "INSERT INTO t (a, b) VALUES (? ; ?)"; "SELECT (CASE WHEN a = ?) FROM t" ])
 
 let () = Test.case "numbers and names count, not the order in the text" (fun () ->
   List.iter is
@@ -132,7 +148,10 @@ let () = Test.case "long statements are read in under a second" (fun () ->
       soon (String.sub (sql ^ String.make 40 ' ') 0 40) (fun () -> ignore (C.of_values sql (marks sql))))
     [ ("(", ""); ("CASE ", ""); ("[x", ""); ("? ", ""); ("? a ", ""); (":a", ""); ("INSERT(", ""); ("INSERT(a ", ""); ("REPLACE(a,", ""); ("INSERT INTO t OUTPUT a ", ""); ("$a ", ""); ("(?)", ""); ("a=?1 OR ", "");
       ("VALUES (?),", ""); ("(VALUES (?)) AS s (a) ", ""); ("CASE a WHEN ? END ", ""); ("UNION SELECT ?, ? ", "INSERT INTO t (a, b) SELECT 1, 2 "); ("?,", repeat 490 "a = ("); ("b", repeat 40_000 "? "); ("it''s ", "UPDATE t SET a = '");
-      ("/*", ""); ("\"", ""); ("- ", ""); ("a+", "SELECT ? = ") ];
+      ("/*", ""); ("\"", ""); ("- ", ""); ("a+", "SELECT ? = "); ("k = ?, b AS k, ", "SELECT "); ("'token' = ? OR ", "SELECT ") ];
+  soon "many names for one, each time in another expression" (fun () ->
+      let sql = "SELECT " ^ String.concat ", " (List.init 60 (fun i -> Printf.sprintf "c%d AS k" i)) ^ " WHERE " ^ String.concat " OR " (List.init 10_000 (fun i -> Printf.sprintf "k + b%d = ?" i)) in
+      ignore (C.of_values sql 10_000));
   let names = String.concat "," (List.init 20_000 (fun i -> Printf.sprintf "b%d=?" i)) in
   let sql = String.concat "" (List.init 490 (fun i -> Printf.sprintf "a%d = (" i)) ^ names in
   soon "nested names" (fun () -> ignore (C.of_values sql 20_000)))

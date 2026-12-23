@@ -19,9 +19,12 @@ let most = 50
 (** A longer name isn't one *)
 let longest_name = 512
 
+(** A longer text isn't looked at for the name of a secret *)
+let longest_text = 200
+
 exception Too_much
 
-type token = Text | Quoted of string | Word of string | Mark of int (* the number of its value *) | Sign of string
+type token = Text of bool (* whether it names a secret, as '$.token' does *) * string | Quoted of string | Word of string | Mark of int (* the number of its value *) | Sign of string
 
 (* ---- the words ---- *)
 
@@ -55,7 +58,7 @@ let tokens s =
       | ' ' | '\t' .. '\r' -> go (i + 1)
       | '-' when next = '-' -> (match String.index_from_opt s i '\n' with Some e -> go e | None -> go n)
       | '/' when next = '*' -> (match Http.find s "*/" (i + 2) with Some e -> go (e + 2) | None -> go n)
-      | '\'' -> (match quoted '\'' i with Some (_, e) -> add Text; go e | None -> None)
+      | '\'' -> (match quoted '\'' i with Some (t, e) -> add (if String.length t <= longest_text && Mask.sensitive t then Text (true, t) else Text (false, "")); go e | None -> None)
       | ('"' | '`') as q -> (match quoted q i with Some (t, e) -> add (Quoted (name t)); go e | None -> None)
       | '[' -> (
           (* a name in brackets, or a list as other databases have it *)
@@ -142,10 +145,14 @@ let read sql =
       in
       let alike : (string, int) Hashtbl.t = Hashtbl.create 64 in
       let places = Array.make count (-1) in (* the expression each placeholder is in *)
+      (* something is where it can't be: a bracket or CASE that ends without a beginning or the other way round, or a
+         query's word in a CASE. The statement is wrong, or was misread. *)
+      let broken = ref false in
+      let aliases : (string, names) Hashtbl.t = Hashtbl.create 4 in (* the columns another name stands for: SELECT token AS t *)
       let open_ : frame list ref = ref [] and depth = ref 0 and brackets = ref 0 in
       let later : (int, string array) Hashtbl.t = Hashtbl.create 4 in
       let top () = List.hd !open_ in
-      let is i text = i >= 0 && i < count && match toks.(i) with Word w -> String.uppercase_ascii w = text | Sign s -> s = text | Text | Quoted _ | Mark _ -> false in
+      let is i text = i >= 0 && i < count && match toks.(i) with Word w -> String.uppercase_ascii w = text | Sign s -> s = text | Text _ | Quoted _ | Mark _ -> false in
       let push is_ (list : columns) =
         if !depth > deepest then raise Too_much;
         let inside_of, source, into =
@@ -169,6 +176,8 @@ let read sql =
           let value = t.source <> "" && t.query && (t.list <> Nothing || t.gives) in
           let first name = if List.mem_assoc name t.names then t.names else (name, 0) :: t.names in
           let its = if value && (t.source <> "USING" || (t.names = [] && t.list = Nothing)) then first unknown else t.names in
+          (* FROM unnest(?, ?) AS new (id, t) *)
+          let its = if t.tables <> "" && t.at >= 0 then List.remove_assoc unknown its @ [ (unknown, 0) ] else its in
           let its =
             match t.list with
             | Nothing -> its
@@ -201,6 +210,7 @@ let read sql =
       let clause word =
         end_of_expression ();
         let t = top () in
+        if t.is = "CASE" then broken := true;
         t.query <- t.query || List.mem word [ "SELECT"; "WITH"; "UPDATE"; "DELETE"; "VALUES" ];
         t.gives <- word = "SELECT" || word = "VALUES" || not t.query;
         t.list <- (match t.into with Some c when word = "SELECT" -> Columns c | _ -> Nothing);
@@ -241,12 +251,13 @@ let read sql =
         | Mark _ -> t.places <- i :: t.places; i
         | Quoted w -> column t i w; i
         | Word w -> word i w
-        | Text -> i
+        (* the key of a secret in JSON: data->>'token' = ?, json_set(data, '$.token', ?) *)
+        | Text (secret, w) -> if secret then t.names <- add t.names w 0; i
         | Sign (("(" | "[") as s) -> push s Nothing; i
-        | Sign ")" -> pop (); i
+        | Sign ")" -> if !depth = 1 then broken := true; pop (); i
         | Sign "]" when t.is = "[" -> pop (); i
         | Sign "," when t.query -> end_of_expression (); t.item <- t.item + 1; i
-        | Sign ";" -> clause ""; t.into <- None; i
+        | Sign ";" -> if !depth > 1 then broken := true; clause ""; t.into <- None; i
         | Sign "*" when is (i - 1) "." || is (i - 1) "," || is (i - 1) "SELECT" || is (i - 1) "DISTINCT" || is (i - 1) "ALL" ->
             t.names <- add t.names unknown 0; (* (SELECT * FROM t) = ? *)
             if t.list <> Nothing then t.list <- Columns [||]; (* SELECT u.*, ?: how many columns come before it isn't known *)
@@ -254,7 +265,13 @@ let read sql =
         | Sign _ -> i
       (* a name before a bracket is a function's, one before a dot a table's, one after :: a type's *)
       and column t i name =
-        if not (is (i + 1) "(" || is (i + 1) "." || is (i - 1) "::") then (t.names <- add t.names name 0; t.fresh <- false)
+        if not (is (i + 1) "(" || is (i + 1) "." || is (i - 1) "::") then (
+          if t.query && t.tables = "" && t.names <> [] && is (i - 1) "AS" then (
+            let key = String.uppercase_ascii name in
+            Hashtbl.replace aliases key (List.fold_left (fun l (n, _) -> add l n 0) (Option.value ~default:[] (Hashtbl.find_opt aliases key)) t.names));
+          t.names <- add t.names name 0;
+          t.fresh <- false)
+        else if is (i + 1) "(" && Mask.sensitive name then t.names <- add t.names name 0 (* set_password(?, ?) *)
       and word i w =
         let t = top () in
         let up = String.uppercase_ascii w in
@@ -314,6 +331,7 @@ let read sql =
             push "VALUES" columns;
             let rec inside i = if i < count && not (is i ")" && !depth = base + 1) then inside (token i + 1) else i in
             let i = inside (i + 1) in
+            if i >= count then broken := true;
             pop ();
             if is (i + 1) "," then row (i + 2) else i)
         in
@@ -336,7 +354,8 @@ let read sql =
       push "" Nothing;
       let rec all i = if i < count then all (token i + 1) in
       all 0;
-      while !depth > 1 do pop () done;
+      if !broken || !depth > 1 then None
+      else (
       end_of_expression ();
       (* ---- what each expression has from those around it ---- *)
       let n = !used in
@@ -364,7 +383,15 @@ let read sql =
                   let l = List.fold_left (fun l (name, from) -> if (bracket = 0 || from <> bracket) && (e.all || from <> 0) then add l (told_name name) 0 else l) around.(e.inside) outer in
                   Hashtbl.replace memo key l;
                   l));
-        told.(at) <- List.fold_left (fun l (s, _) -> let s = told_name s in if List.mem s l then l else s :: l) (List.map fst around.(at)) e.its
+        told.(at) <- List.fold_left (fun l (s, _) -> let s = told_name s in if List.mem s l then l else s :: l) (List.map fst around.(at)) e.its;
+        (* what other names stand for *)
+        if Hashtbl.length aliases > 0 then
+          let rec go done_ (all : names) =
+            match List.nth_opt all done_ with
+            | None -> List.map fst all
+            | Some (n, _) -> go (done_ + 1) (match Hashtbl.find_opt aliases (String.uppercase_ascii n) with Some l -> List.fold_left (fun all (n, _) -> if List.mem_assoc n all then all else add all n 0) all l | None -> all)
+          in
+          told.(at) <- go 0 (List.map (fun n -> (n, 0)) told.(at))
       done;
       let out = Array.make highest [] and seen = Array.make highest false in
       let last = Array.make highest (-1) in
@@ -379,7 +406,7 @@ let read sql =
                 out.(k - 1) <- List.fold_left add out.(k - 1) told.(places.(i)))
           | _ -> ())
         toks;
-      Some (Array.mapi (fun k l -> if seen.(k) then List.rev l else [ unknown ]) out)
+      Some (Array.mapi (fun k l -> if seen.(k) then List.rev l else [ unknown ]) out))
 
 (** The columns of each of these values. A statement that has another number of them was misread, or is wrong, and then
     nothing is said about any of them. *)

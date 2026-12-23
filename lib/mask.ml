@@ -4,6 +4,25 @@
 
 let hidden = "••••••••"
 
+(* ---- names of secrets ---- *)
+
+let sensitive_words = [ "password"; "passwd"; "pwd"; "passphrase"; "secret"; "token"; "apikey"; "privatekey"; "credential"; "authorization"; "creditcard"; "cardnumber"; "cvv" ]
+
+let is_letter c = match c with 'a' .. 'z' | 'A' .. 'Z' -> true | _ -> false
+let is_digit c = c >= '0' && c <= '9'
+
+(** Whether a name is one of something secret: apiKey, api_key and API-KEY alike; "ssn" only as a word (not className) *)
+let sensitive k =
+  let low = String.lowercase_ascii k in
+  let bare = String.of_seq (Seq.filter (fun c -> is_letter c || is_digit c) (String.to_seq low)) in
+  let n = String.length k in
+  let rec ssn from =
+    match Http.find low "ssn" from with
+    | None -> false
+    | Some i -> ((i = 0 || not (is_letter k.[i - 1])) && (i + 3 >= n || not (is_letter k.[i + 3]))) || ssn (i + 1)
+  in
+  List.exists (fun w -> Http.find bare w 0 <> None) sensitive_words || String.ends_with ~suffix:"_key" low || ssn 0
+
 (* ---- cutting ---- *)
 
 (** At most this many bytes of a UTF-8 text, then an ellipsis when there was more *)

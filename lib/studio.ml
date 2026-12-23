@@ -627,6 +627,8 @@ let components_ns () = Ui_kit.module_path App.it.components
 let project_files () = List.filter_map (function Json.Str s -> Some s | _ -> None) (list (data ()) "files")
 
 let ui_catalog () =
+  (* names the CRUD form suggests: without the database the catalog is there all the same *)
+  let tables = try tables () with Failure _ -> [] in
   json
     (Obj
        [ ( "catalog",
@@ -638,7 +640,7 @@ let ui_catalog () =
                       ("installed", Bool (Sys.file_exists (Ui_kit.target App.it.components k.name))) ])
                 Ui_kit.catalog) );
          ("componentsDir", Str App.it.components); ("componentsNamespace", Str (components_ns ()));
-         ("tables", strs (List.filter (fun t -> not (String.starts_with ~prefix:"lyn_" t)) (tables ()))); ("files", strs (List.sort compare (project_files ()))) ])
+         ("tables", strs (List.filter (fun t -> not (String.starts_with ~prefix:"lyn_" t)) tables)); ("files", strs (List.sort compare (project_files ()))) ])
 
 let repo_branch get = ((match get "repo" with "" -> Port_info.components_repo | r -> r), match get "branch" with "" -> "main" | b -> b)
 
