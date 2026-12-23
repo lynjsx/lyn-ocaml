@@ -93,6 +93,12 @@ lyno: data/app.db: the database is now database/app.sqlite (or name it in lyn.js
 To take the new layout: rename `"title"` to `"name"` in lyn.json, move `data/app.db` to `database/app.sqlite` and
 `data/files` to `storage/`.
 
+## 0.2.2
+
+A security fix for apps that visitors can reach. Build and deploy yours again; there is nothing to change in it.
+
+- One upload with a very long file name could keep a program busy for minutes. Such a name takes no time now.
+
 ## 0.2.1
 
 A security fix for `lyno serve`; built programs aren't affected. In your app there is nothing to change.

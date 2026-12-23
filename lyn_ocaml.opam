@@ -1,6 +1,6 @@
 opam-version: "2.0"
 name: "lyn_ocaml"
-version: "0.2.1"
+version: "0.2.2"
 synopsis: "Full-stack web framework: markup, state and server functions in one .lyno file"
 description: "Components in OCaml with HTML in them. The server renders the page, the browser gets only the interactive parts, and a server function is called like any other."
 maintainer: ["Lyn"]
