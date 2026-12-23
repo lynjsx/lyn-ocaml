@@ -17,6 +17,12 @@ lyno check && lyno test
 
 Before 1.0 a version may change how something is written. This page will say what and how.
 
+## 0.2.2
+
+A security fix for apps that visitors can reach. Build and deploy yours again; there is nothing to change in it.
+
+- One upload with a very long file name could keep a program busy for minutes. Such a name takes no time now.
+
 ## 0.2.1
 
 A security fix for `lyno serve`; built programs aren't affected. In your app there is nothing to change.
