@@ -7,7 +7,7 @@ import { app, ask, check, done, freePort, rpc, run, same, serve } from './lib.mj
 const dir = app('crud', {
   'ui/pages/index.lyno': '[@route "GET", "/"]\nlet Index () = <p>crud</p>\n',
   'accounts.ml': 'let () = Auth.users (fun id -> if id = "1" then Some (Auth.user ~id ~name:"ann" ~role:"clerk" ()) else None)\n',
-  'database/migrations/001_things.sql': `CREATE TABLE things (id INTEGER PRIMARY KEY, title TEXT, qty INTEGER, price REAL, cost NUMERIC, done BOOLEAN, due DATE, email TEXT, "Bad Name" TEXT);\nINSERT INTO things (title) VALUES (NULL);\nINSERT INTO things VALUES (2, 'Tab le', 7, 12345678901.55, 0.1, 0, '2026-12-24', NULL, NULL);\nCREATE TABLE odd (id INTEGER PRIMARY KEY, name TEXT NOT NULL, note TEXT NOT NULL DEFAULT \'\', code STRING, at DATETIME);\nINSERT INTO odd VALUES (1, 'one', '', '+63917', 5);\nCREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT NOT NULL, email TEXT, password_hash TEXT NOT NULL, api_token TEXT);\nINSERT INTO users VALUES (1, 'Ann', 'ann@example.com', 'HASH-of-ann', 'TOKEN-of-ann');\nCREATE TABLE codes (code TEXT PRIMARY KEY, name TEXT);\nCREATE TABLE lists (id INTEGER PRIMARY KEY, name TEXT NOT NULL);\n\n-- down\nDROP TABLE things;\n`,
+  'database/migrations/001_things.sql': `CREATE TABLE things (id INTEGER PRIMARY KEY, title TEXT, qty INTEGER, price REAL, cost NUMERIC, done BOOLEAN, due DATE, email TEXT, "Bad Name" TEXT);\nINSERT INTO things (title) VALUES (NULL);\nINSERT INTO things VALUES (2, 'Tab le', 7, 12345678901.55, 0.1, 0, '2026-12-24', NULL, NULL);\nCREATE TABLE odd (id INTEGER PRIMARY KEY, name TEXT NOT NULL, note TEXT NOT NULL DEFAULT \'\', code STRING, at DATETIME);\nINSERT INTO odd VALUES (1, 'one', '', '+63917', 5);\nCREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT NOT NULL, email TEXT, password_hash TEXT NOT NULL, api_token TEXT);\nINSERT INTO users VALUES (1, 'Ann', 'ann@example.com', 'HASH-of-ann', 'TOKEN-of-ann');\nCREATE TABLE members (id INTEGER PRIMARY KEY, name TEXT NOT NULL, password_hash TEXT NOT NULL DEFAULT \'HASH-first\', role TEXT NOT NULL DEFAULT \'ROLE-member\', is_admin INTEGER NOT NULL DEFAULT 0, permissions TEXT NOT NULL DEFAULT \'PERM-none\');\nINSERT INTO members VALUES (1, \'Ann\', \'HASH-of-ann\', \'ROLE-boss\', 1, \'PERM-all\');\nCREATE TABLE codes (code TEXT PRIMARY KEY, name TEXT);\nCREATE TABLE lists (id INTEGER PRIMARY KEY, name TEXT NOT NULL);\n\n-- down\nDROP TABLE things;\n`,
 }, { name: 'crud' });
 const S = { 'X-Lyn-Studio': '1', 'Content-Type': 'application/json' };
 const s = await serve(dir, await freePort(), { env: { LYN_ENV: '' } });
@@ -56,6 +56,7 @@ try {
   for (const [model, table] of [['odd', 'odd'], ['User', 'users'], ['lists', 'lists']]) same((await crud({ model })).json.table, table, `${model}: the table ${table} that is there`);
   const users = fs.readFileSync(path.join(dir, 'ui/pages/users.lyno'), 'utf8');
   check(/^   password_hash: its name is a secret's.*NOT NULL.*a new row can't be saved/m.test(users) && /^   api_token: its name is a secret's/m.test(users) && users.match(/password_hash|api_token/g).length === 2, 'columns of secrets are named in a comment, and nowhere else', users.slice(0, 1200));
+  same((await crud({ model: 'member' })).json.leftOut?.map(l => l.name), ['password_hash', 'role', 'is_admin', 'permissions'], 'what decides who may do what is left out too');
   for (const [body, re] of [[{ model: 'codes' }, /The table codes has no column id INTEGER PRIMARY KEY/], [{ model: 'odd', fields: 'nmae', force: true }, /The table odd is there already and has no column nmae/]]) {
     const r = await crud(body);
     check(r.status >= 400 && re.test(r.json.error), `refused: ${JSON.stringify(body)}`, r.json);
@@ -100,6 +101,19 @@ try {
   same([plain(U.json.result.users_rows), /HASH|TOKEN/.test(U.text + (await page('/users')).text)], [[{ id: 1, name: 'Ann', email: 'ann@example.com' }], false], 'no hash and no token in what a visitor gets');
   same((await rpc(s, 'Ui.Pages.Users.list_users', ['HASH', 'password_hash', 'ASC', 1, 15])).json.result.users_total, 0, 'nor by searching for it');
   same((await page('/lists')).status, 200, 'a table whose rows have the name of a type of OCaml');
+  // every answer of the page and of its functions, read as it was sent, and what can be saved through them
+  const mem = (fn, args) => rpc(s, 'Ui.Pages.Members.' + fn, args);
+  const sent = { name: 'Bea', password_hash: 'HASH-mine', role: 'ROLE-mine', is_admin: '1', permissions: 'PERM-mine' };
+  const answers = [
+    await page('/members'), await mem('list_members', ['', 'id', 'ASC', 1, 15]), await mem('list_members', ['', 'role', 'ASC', 1, 15]),
+    await mem('save_member', [1, asList(sent)]), await mem('save_member', [0, asList(sent)]), await page('/members'), await mem('save_member', [1, asList({ ...sent, name: '' })]),
+    await mem('save_member', [99, asList(sent)]), await mem('list_members', ['ROLE', 'id', 'ASC', 1, 15]), await mem('delete_member', [99]),
+  ];
+  same(answers.map(a => a.status), [200, 200, 200, 200, 200, 200, 422, 422, 200, 422], 'the page of the members and its functions answer');
+  same(answers.map(a => a.text.match(/HASH-|ROLE-|PERM-|password_hash|is_admin|permissions/)?.[0]).filter(Boolean), [], 'none of them sends a hash, a role or a permission, or names its column');
+  same([answers[1].json.result.members_rows, answers[3].json.result, answers[4].json.result, answers[8].json.result.members_total], [[{ id: 1, name: 'Ann' }], 1, 2, 0], 'rows of the page\'s own columns, and the id of what was saved');
+  const kept = await ask(s, '/_lyn/studio/api/db/query', { method: 'POST', headers: S, body: JSON.stringify({ sql: 'SELECT name, substr(password_hash, 1) AS a, role, is_admin, permissions FROM members ORDER BY id' }) });
+  same(kept.json.rows?.map(r => Object.values(r)), [['Bea', 'HASH-of-ann', 'ROLE-boss', 1, 'PERM-all'], ['Bea', 'HASH-first', 'ROLE-member', 0, 'PERM-none']], 'and what is sent for these columns isn\'t saved', kept.json);
   // named by the developer, it is taken
   same((await crud({ model: 'users', fields: 'name, api_token', force: true })).json.leftOut?.map(l => l.name), ['password_hash'], 'a secret that the developer names is taken; what a new row needs is named');
   check(fs.readFileSync(path.join(dir, 'ui/pages/users.lyno'), 'utf8').includes('api_token : string option'), 'as named');

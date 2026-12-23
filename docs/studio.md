@@ -79,8 +79,9 @@ repository.
 **UI & Generator** writes a page that lists, searches, creates, edits and deletes the rows of a table. For a table that is there
 it takes its columns: `NULL` stays empty, and a column that has a default needn't be filled in. The table needs a column
 `id INTEGER PRIMARY KEY`. Left out, and named in a comment at the top of the page, are columns with a secret's name
-(`password_hash`, `remember_token`, `api_key` ...), bytes, and names that aren't one for a field (`"unit price"`). A field
-that you name yourself is taken as you name it.
+(`password_hash`, `remember_token`, `api_key` ...), those that decide who may do what (`role`, `roles`, `is_admin`, `is_staff`,
+`is_superuser`, `admin`, `permissions`), bytes, and names that aren't one for a field (`"unit price"`). A field
+that you name yourself is taken as you name it. The page's functions ask for its own columns only, and save no others.
 
 Without **only for who is signed in** anybody may read and change the rows.
 

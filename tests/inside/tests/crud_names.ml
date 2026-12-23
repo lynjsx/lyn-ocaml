@@ -49,6 +49,11 @@ let () = Test.case "what a page of a table that is there leaves out, and says so
   Test.check "a secret's name" (List.for_all (fun n -> Test.contains (why n) "a secret's") [ "password_hash"; "remember_token"; "api_key" ]);
   Test.same (List.filter (fun (_, w) -> Test.contains w "NOT NULL") left |> List.map fst) [ "password_hash"; "unit price" ];
   Test.check "bytes, and a name" (Test.contains (why "photo") "bytes" && Test.contains (why "unit price") "its name isn't one");
+  let rights = [ "role"; "roles"; "is_admin"; "is_staff"; "is_superuser"; "admin"; "permissions" ] in
+  let fields, left = fields_of (List.map (fun n -> col n "TEXT") ("name" :: "roll" :: rights)) in
+  Test.same (List.map (fun (f : K.field) -> f.name) fields, List.map fst left) ([ "name"; "roll" ], rights);
+  Test.check "who may do what" (List.for_all (fun (_, w) -> Test.contains w "who may do what" && Test.contains w "NOT NULL") left);
+  Test.same (List.map (fun (f : K.field) -> f.name) (fst (fields_of ~named:[ ("role", "string") ] [ col "role" "TEXT" ]))) [ "role" ];
   (* what the developer names is taken as named *)
   let fields, left = fields_of ~named:[ ("password_hash", "string") ] [ col "name" "TEXT"; col "password_hash" "TEXT"; col "born" "DATE" ~null:true ] in
   Test.same (List.map (fun (f : K.field) -> f.name) fields, List.map fst left) ([ "password_hash" ], [ "name" ]);

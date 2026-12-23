@@ -432,8 +432,11 @@ let kind_of name ty =
   if has "BOOL" then "bool" else if has "INT" then "int" else if has "REAL" || has "FLOA" || has "DOUB" || has "NUM" || has "DEC" then "float"
   else if ty = "DATE" then "date" else if name = "email" then "email" else "string"
 
+(** Columns that decide who may do what: a form that everybody may send must not set them *)
+let decides = [ "role"; "roles"; "is_admin"; "is_staff"; "is_superuser"; "admin"; "permissions" ]
+
 (** The fields of a table that is there: its columns (Studio's db/tables shape), but id; and those that are left out, with
-    the reason: one whose name OCaml can't take, bytes, and a secret's (Studio masks them too). named: the fields the
+    the reason: one whose name OCaml can't take, bytes, a secret's (Studio masks them too), and one that decides who may do what. named: the fields the
     developer gave, which are taken as they are. Fails when the table has no id to find a row by. *)
 let of_table ?named table (cols : Json.t list) =
   let str c k = Json.get_string c k and is c k = Json.get c k = Some (Bool true) in
@@ -458,6 +461,7 @@ let of_table ?named table (cols : Json.t list) =
         let n = str c "name" and ty = String.uppercase_ascii (str c "type") in
         if not (is_name n) || n = "_" then Either.Right (left c "its name isn't one for a field (small letters, digits and _)")
         else if Mask.sensitive n then Right (left c "its name is a secret's. To have it in the page, name it in the fields")
+        else if List.mem n decides then Right (left c "it decides who may do what. To have it in the page, name it in the fields")
         else if Http.find ty "BLOB" 0 <> None then Right (left c "it holds bytes")
         else Left (field c (kind_of n ty)) in
       List.partition_map sort cols
