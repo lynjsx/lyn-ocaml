@@ -306,6 +306,7 @@ try {
 // ---- the app and its cache are reached through links (a release folder, macOS's /var) ----
 const real = app('linked-real', { 'ui/index.lyno': '[@route "GET", "/"]\nlet Home () =\n  <p\n    class="x">\n    {failwith "here"}\n  </p>\n' });
 const [elsewhere, link] = [`${real}-cache`, `${real}-link`];
+for (const old of [elsewhere, link]) fs.rmSync(old, { recursive: true, force: true });
 fs.mkdirSync(elsewhere); fs.symlinkSync(elsewhere, path.join(real, '.lyn-cache')); fs.symlinkSync(real, link);
 const l = await serve(link, await freePort());
 try {
