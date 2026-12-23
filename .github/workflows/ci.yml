@@ -13,7 +13,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, ubuntu-24.04-arm, macos-latest]  # (what confines a live demo is another list on each)
+        os: [ubuntu-24.04, macos-latest]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     steps:
@@ -35,6 +35,26 @@ jobs:
       - run: make
       - run: make check-demos
       - run: make test
+
+  # What confines a live demo on Linux knows the system's calls by number, and ARM's are others. (There is no Chrome on
+  # these computers: the suites that need none.)
+  arm:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '22'
+      - run: |
+          sudo apt-get update
+          sudo apt-get install -y ocaml ocaml-dune libsqlite3-dev sqlite3 build-essential
+      - run: make
+      - run: node tests/test_demos.mjs
+      - run: node tests/test_inside.mjs
+      - run: node tests/test_parity.mjs
 
   # Line coverage of the whole suite (bisect_ppx, only here and in `make coverage`): tests/coverage.mjs fails when
   # the library, or the lines a pull request changes, are covered less than its minimums

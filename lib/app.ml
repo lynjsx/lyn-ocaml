@@ -42,9 +42,9 @@ let set (j : Json.t) =
 
 (** Before the app's own code runs: its settings *)
 let start text =
+  (match Sys.getenv_opt "LYN_ROOT" with Some d -> Sys.chdir d | None -> ());
   Confine.program ();
   Task_process.start ();
-  (match Sys.getenv_opt "LYN_ROOT" with Some d -> Sys.chdir d | None -> ());
   if Sys.getenv_opt "LYN_SOCKET" <> Some "1" then Config.fallback := "production";
   if Sys.file_exists ".env" then Config.load ".env";
   match Json.parse text with Ok j -> set j | Error e -> failwith ("lyn.json: " ^ e)

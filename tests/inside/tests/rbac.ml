@@ -99,3 +99,18 @@ let () = Test.case "slugs and keys with digits, capitals and underscores; a grou
   let b = R.save_group ~name:"Day shift" ~slug:"  " ~description:"" [] [] in
   Test.same (slug a, slug b) ("nights_2", "day-shift");
   List.iter (fun j -> ignore (R.delete_group (Json.get_int j "id"))) [ a; b ])
+
+let () = Test.case "no tables yet: nothing is there, and a change that is refused makes none" (fun () ->
+  Lyn.Sql.batch (String.concat ";" (List.map (fun t -> "DROP TABLE IF EXISTS lyn_rbac_" ^ t) [ "group_members"; "group_roles"; "role_permissions"; "groups"; "roles"; "permissions" ]));
+  R.present := false;
+  Test.same (R.role 1, R.group 1, R.roles (), R.groups (), R.custom_permissions (), R.has_role 1) (None, None, [], [], [], false);
+  Test.check "a role" (Test.contains (refused (fun () -> R.save_role ~id:9 ~name:"x" ~description:"" [])) "Role #9 not found");
+  Test.check "a group" (Test.contains (refused (fun () -> R.save_group ~id:9 ~name:"x" ~description:"" [] [])) "User group #9 not found");
+  Test.check "a group's role" (Test.contains (refused (fun () -> R.save_group ~name:"x" ~description:"" [ 8 ] [])) "Role #8 not found");
+  Test.same (Lyn.Sql.has_table "lyn_rbac_roles") false;
+  let r = R.save_role ~name:"x" ~description:"" [ "a.b" ] in
+  (* and with them, a role that isn't there takes back the whole change *)
+  Test.check "a role that isn't there" (Test.contains (refused (fun () -> R.save_group ~name:"y" ~description:"" [ Json.get_int r "id"; 99 ] [])) "Role #99 not found");
+  Test.same (R.groups ()) [];
+  Test.check "a role by its id" (Test.contains (refused (fun () -> R.save_role ~id:99 ~name:"x" ~description:"" [])) "Role #99 not found");
+  ignore (R.delete_role (Json.get_int r "id")))

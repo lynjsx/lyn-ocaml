@@ -181,3 +181,19 @@ let () = Test.case "Run now of a task that takes longer than Studio waits: it go
       let rec again n = match S.run_now t with { status = "skipped"; _ } when n > 0 -> Thread.delay 0.02; again (n - 1) | x -> x.status in
       Test.same_text (again 200) "ran";
       Test.same !ran 2))
+
+let () = Test.case "the host that is asked for, all of it" (fun () ->
+  let module V = Lyn.Server in
+  Test.same (List.map V.host_name [ "localhost:80"; "[::1]:80"; "[::1]"; "::1"; "shop.example"; "" ]) [ "localhost"; "[::1]"; "[::1]"; "::1"; "shop.example"; "" ];
+  Test.same (List.filter (fun h -> V.local_name (V.host_name h)) [ "localhost:80@evil.example"; "[::1].evil.example"; "[::1]evil"; "localhost:x.evil.example"; "evil.example"; "localhost.evil.example"; "[::1"; "a.localhost" ]) [ "a.localhost" ])
+
+let () = Test.case "whether somebody answers at a port" (fun () ->
+  let open Unix in
+  let s = socket ~cloexec:true PF_INET SOCK_STREAM 0 in
+  bind s (ADDR_INET (inet_addr_loopback, 0));
+  let port = match getsockname s with ADDR_INET (_, p) -> p | ADDR_UNIX _ -> 0 in
+  let quiet = Lyn.Server.taken inet_addr_loopback port in
+  listen s 9;
+  let answers = List.map (fun a -> Lyn.Server.taken a port) [ inet_addr_loopback; inet_addr_any ] in
+  close s;
+  Test.same_text (String.concat " " (List.map string_of_bool (quiet :: answers))) "false true true")

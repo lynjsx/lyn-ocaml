@@ -51,6 +51,10 @@ const refused = [
   ['the type of a pattern', 'let Demo () = <p>{match [] with [ (_ : Unix.tm) ] -> "a" | _ -> "b"}</p>', [1], 'Unix isn\'t'],
   ['the type of a result', 'let f () : Unix.tm option = None\nlet Demo () = <p>x</p>', [1], 'Unix isn\'t'],
   ['the type of an expression', 'let Demo () = <p>{match (None : Unix.tm option) with None -> "a" | _ -> "b"}</p>', [1], 'Unix isn\'t'],
+  ['a type in a list of patterns', 'let f = function `A (_ : Unix.tm) | `B -> 1\nlet Demo () = <p>x</p>', [1], 'Unix isn\'t'],
+  ['a field of a pattern', 'let f { Unix.tm_hour; _ } = tm_hour\nlet Demo () = <p>x</p>', [1], 'Unix isn\'t'],
+  ['a field that is set', 'let f x = x.Unix.tm_hour <- 1\nlet Demo () = <p>x</p>', [1], 'Unix isn\'t'],
+  ['a function that can\'t be read', 'let f = object end\nlet Demo () = <p>x</p>', [1], '.'],
   ['an exception', 'exception E = Unix.Unix_error\nlet Demo () = <p>x</p>', [1], 'Unix isn\'t'],
   ['a pattern', 'let Demo () = <p>{match () with exception Unix.Unix_error _ -> "a" | () -> "b"}</p>', [1], 'Unix isn\'t'],
   ['a field', 'let f x = x.Unix.tm_hour\nlet Demo () = <p>x</p>', [1], 'Unix isn\'t'],
@@ -70,6 +74,8 @@ for (const [what, source, lines, why] of refused) {
 }
 const component = await build('let Demo () = <Card />', { 'ui/components/card.lyno': 'let Card () =\n  <p>{Sys.getcwd ()}</p>\n' });
 check(component.code === 1 && component.out.includes('ui/components/card.lyno:2: Sys isn\'t'), 'the component is looked through too', component.out);
+const plain = await build('let Demo () = <p>x</p>', { 'helper.ml': 'let here = Sys.getcwd ()\n' });
+check(plain.code === 1 && plain.out.includes('helper.ml:1: a demo\'s code is in .lyno files'), 'a file of plain OCaml isn\'t looked through, so it isn\'t built', plain.out);
 const twice = await build('let Demo () = <p>{Sys.getcwd () ^ Sys.getcwd ()}{Unix.getlogin ()}</p>');
 check(/Sys isn't/.test(twice.out) && /Unix isn't/.test(twice.out), 'everything at once', twice.out);
 
@@ -82,6 +88,13 @@ exception Sold_out of string
 let items = [ { name = "Tea"; price = 2.5; tags = [ "Sys.argv"; "hot" ] }; { name = "Milk"; price = 1.; tags = [] } ]
 let total l = fold_left (fun sum i -> sum +. i.price) 0. l
 let buy ?(n = 1) i = if n > 3 then raise (Sold_out i.name) else String.uppercase_ascii i.name
+type box = { mutable count : int; label : string }
+let kind = function \`Hot | \`Cold -> "tea" | \`Other (n : int) -> string_of_int n
+let shape c = match c with 'a' .. 'z' as l -> String.make 1 l | _ -> "?"
+let sum = function (a, b) :: ((c, _) :: _ as rest) -> a + b + c + List.length rest | [ (a, _) ] | (a, 0) :: _ -> a | _ -> 0
+let count label = let b = { count = 0; label } in for i = 1 to 3 do b.count <- b.count + i done; let { count; label = l } = b in l ^ string_of_int count
+let safe f = try f () with Failure m | Invalid_argument m -> m | Not_found -> "none"
+let first [| a; _ |] = a [@@warning "-8"]
 let Box ~(title : string) ~children () = <section><h2>{title}</h2>{children}</section>
 let Demo () =
   let n = state 0 in
@@ -91,6 +104,7 @@ let Demo () =
   List.iter (fun i -> Hashtbl.replace seen i.name i.price; Buffer.add_string b (buy i)) items;
   <Box title="Shop">
     <p>{Printf.sprintf "%.2f %s %d" (total items) (Buffer.contents b) (Hashtbl.length seen)}</p>
+    <p>{String.concat " " [ kind \`Hot; kind (\`Other 3); shape 'q'; string_of_int (sum [ (1, 2); (3, 4) ]); count "six"; safe (fun () -> failwith "caught"); first [| "one"; "two" |] ]}</p>
     <p>{match buy ~n:4 (List.hd items) with s -> s | exception Sold_out w -> "no " ^ w}</p>
     <ul>{List.map (fun i -> <li key={i.name}>{i.name}{List.map (fun t -> <i key={t}>{t}</i>) i.tags}</li>) items}</ul>
     <input value={!text} onInput={fun e -> text := Event.value e} />
@@ -103,7 +117,7 @@ if (/^It isn't built: /.test(fine.out)) {
 } else {
   same([fine.code, fine.code ? fine.out : ''], [0, ''], 'an ordinary demo is built');
   const drawn = draw(fine.dir);
-  same([drawn.code, /3\.50 TEAMILK 2/.test(drawn.out), /no Tea/.test(drawn.out), /Sys\.argv/.test(drawn.out), /<body/.test(drawn.out)], [0, true, true, true, true], 'and drawn');
+  same([drawn.code, /3\.50 TEAMILK 2/.test(drawn.out), /tea 3 q 7 six6 caught one/.test(drawn.out), /no Tea/.test(drawn.out), /Sys\.argv/.test(drawn.out), /<body/.test(drawn.out)], [0, true, true, true, true, true], 'and drawn');
   same(fs.readdirSync(fine.dir).filter(f => !['lyn.json', 'ui', 'dist', '.lyn-cache'].includes(f)), [], 'and leaves nothing beside its program');
 
   const mistake = await build('let Demo () = <p>{1 + "a"}</p>');
@@ -120,6 +134,25 @@ if (/^It isn't built: /.test(fine.out)) {
   const early = await build('let x : int = failwith "before anything"\nlet Demo () = <p>x</p>');
   const before = draw(early.dir);
   check(before.code !== 0 && before.out === '' && before.err.includes('before anything'), 'also before it is asked for', before);
+
+  // the build is confined: what an ordinary build takes from elsewhere can't be read
+  const elsewhere = app('demo-elsewhere', { 'page.html': 'secret' });
+  const outside = make('let Demo () = <p>x</p>', { 'lyn.json': JSON.stringify({ name: 'x', public: '../demo-elsewhere' }) });
+  same([(await run(['build', outside])).code, fs.existsSync(path.join(outside, 'demo-elsewhere/page.html'))], [0, true], 'lyno build copies the folder of files');
+  for (const d of ['dist', 'demo-elsewhere']) fs.rmSync(path.join(outside, d), { recursive: true });
+  const kept = await run(['demo', outside]);
+  check(kept.code !== 0 && /not permitted|ermission denied/.test(kept.out) && !fs.existsSync(path.join(outside, 'demo-elsewhere/page.html')), 'lyno demo can\'t read it', kept.out);
+
+  // and so is the program, before the first line of the app's code: this one tries things (lyno demo wouldn't build it)
+  const tries = app('demo-tries', {
+    'tries.ml': `let secret = ${JSON.stringify(path.join(elsewhere, 'page.html'))}
+let said = List.map (fun (what, f) -> what ^ ": " ^ (match f () with () -> "yes" | exception (Sys_error _ | Unix.Unix_error _) -> "no"))
+  [ ("reads", (fun () -> close_in (open_in secret))); ("writes", (fun () -> close_out (open_out "new.txt"))); ("runs", (fun () -> if Sys.command "exit 0" <> 0 then raise (Sys_error "no shell"))); ("its folder", (fun () -> close_in (open_in "lyn.json"))) ]\n`,
+    'ui/index.lyno': '[@route "GET", "/"]\nlet P () = <p>{String.concat ", " Tries.said}</p>\n',
+  });
+  same((await run(['build', tries])).code, 0, 'an app that tries things');
+  const tried = env => /<p>(.*?)<\/p>/.exec(draw(tries, env).out)?.[1];
+  same([tried({ LYN_DEMO: '' }), tried()], ['reads: yes, writes: yes, runs: yes, its folder: yes', 'reads: no, writes: no, runs: no, its folder: yes'], 'as itself it may, as a demo it may not');
 
   // the folder it is given by a name that isn't its whole one
   const dir = make('let Demo () = <p>here</p>');

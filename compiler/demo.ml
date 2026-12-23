@@ -105,16 +105,17 @@ let refused src =
     !names;
   List.sort_uniq compare !found
 
-(** Every .lyno file of the folder, in its own words: file:line: what *)
+(** Every .lyno file of the folder, in its own words: file:line: what. There is no other code in it. *)
 let look dir =
   let rec files rel =
     Array.to_list (Sys.readdir (Filename.concat dir rel)) |> List.sort compare
     |> List.concat_map (fun n ->
            let rel = if rel = "" then n else rel ^ "/" ^ n in
-           if n.[0] = '.' then [] else if Sys.is_directory (Filename.concat dir rel) then files rel else if Filename.check_suffix n ".lyno" then [ rel ] else [])
+           if n.[0] = '.' then [] else if Sys.is_directory (Filename.concat dir rel) then files rel else if List.exists (Filename.check_suffix n) [ ".lyno"; ".ml"; ".mli" ] then [ rel ] else [])
   in
   List.concat_map
     (fun rel ->
+      if not (Filename.check_suffix rel ".lyno") then [ rel ^ ":1: a demo's code is in .lyno files" ] else
       let src = Project.read_file (Filename.concat dir rel) in
       let line at = 1 + String.fold_left (fun n c -> if c = '\n' then n + 1 else n) 0 (String.sub src 0 (min at (String.length src))) in
       match refused src with
