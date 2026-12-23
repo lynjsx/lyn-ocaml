@@ -152,3 +152,16 @@ let () = Test.case "a query tracer that fails doesn't fail the query; component 
   Sql.trace := Some (fun _ _ _ _ -> failwith "tracer");
   Fun.protect ~finally:(fun () -> Sql.trace := saved) (fun () -> Test.same (Sql.count "SELECT 2" []) 2);
   Test.same (Lyn.Ui_kit.components_in "let Card' () = <p />\nlet Card2_x () = <p />\nlet lower () = 1\nlet ") [ "Card'"; "Card2_x" ])
+
+let () = Test.case "a rollback that fails doesn't take the place of the error before it" (fun () ->
+  let db = Lyn.Sqlite.open_memory () in
+  let run sql = ignore (Lyn.Sqlite.execute db sql []) in
+  let said f = match f () with () -> "nothing" | exception Failure m -> m in
+  run "CREATE TABLE t (a INTEGER)";
+  (* the database did it already, as after a full disk *)
+  let lost () = Lyn.Sqlite.transaction db (fun () -> run "INSERT INTO t VALUES (1)"; Lyn.Sqlite.roll_back db; failwith "the disk is full") in
+  Test.same_text (said lost) "the disk is full";
+  Test.same_text (said (fun () -> Lyn.Sqlite.transaction db lost)) "the disk is full";
+  (* and a transaction can begin again *)
+  Lyn.Sqlite.transaction db (fun () -> Lyn.Sqlite.transaction db (fun () -> run "INSERT INTO t VALUES (2)"));
+  Test.same (List.length (Lyn.Sqlite.query db "SELECT a FROM t" [])) 1)
