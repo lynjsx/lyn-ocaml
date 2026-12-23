@@ -70,6 +70,16 @@ let () = Test.case "a request, as the profiler keeps it" (fun () -> recording @@
   Test.check "the password is masked in the body, the query and the SQL values" (not (Test.contains (Json.to_string e) "hunter2") && not (Test.contains (Json.to_string e) "abc"));
   Test.check "the cookie too" (not (Test.contains (Json.to_string e) "s=1"));
   Test.check "the answer's token" (Test.contains (Json.to_string (Option.get (Json.get e "response"))) P.mask);
+  (* a secret of an address in an address: in the query, a field, JSON, a header, an answer, an error *)
+  let once = "%2Freset%3Ftoken%3DS3cr" and twice = "%252Freset%253Ftoken%253DS3cr" in
+  List.iter (fun next ->
+      let e = keep ~path:("/login?next=" ^ next ^ "&page=2") ~kind:"application/x-www-form-urlencoded" ("page=2&next=" ^ next) ~queries:[ q "SELECT ?" [ Text ("/reset?token=S3cr") ] ] ~error:(Some ("no page at /login?next=" ^ next))
+          ~answer:(H.Response.with_header "Location" ("/login?next=" ^ next) (H.Response.html ("<a href=\"/login?next=" ^ next ^ "\">in</a> S3cr"))) in
+      let all = Json.to_string e in
+      Test.check (next ^ ": " ^ all) (not (Test.contains all "S3cr") && not (Test.contains all "PW9") && Test.contains (Json.get_string e "uri") "page=2"))
+    [ "/reset?token=S3cr"; once; twice; "http://a:PW9@h/?token=S3cr" ];
+  let e = keep (Printf.sprintf {|{"next":"/login?next=%s","deep":{"at":"see https://h/x?api_key=S3cr&page=2 for more"}}|} twice) in
+  Test.check "JSON" (not (Test.contains (Json.to_string e) "S3cr") && Test.contains (Json.to_string e) "&page=2 for more");
   let form = keep ~kind:"application/x-www-form-urlencoded" "name=ann&password=hunter2" in
   Test.check "a form" (not (Test.contains (Json.to_string form) "hunter2") && Test.contains (Json.to_string form) "ann");
   let text = keep ~kind:"text/plain" ~answer:(H.Response.text (String.make 5000 't')) "plain body" in

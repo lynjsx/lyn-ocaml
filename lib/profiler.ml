@@ -28,7 +28,9 @@ let rec collect (s : secrets) ?(key = "") (j : Json.t) =
   match j with
   | Obj l -> List.iter (fun (k, v) -> collect s ~key:(if key <> "" && sensitive key then key else k) v) l
   | Arr l -> List.iter (collect s ~key) l
-  | j -> if key <> "" && sensitive key then remember s j
+  | j -> (
+      if key <> "" && sensitive key then remember s j
+      else match j with Str t when String.length t <= 8000 -> List.iter (fun v -> remember s (Str v)) (Option.value ~default:[] (Mask.held t)) | _ -> ())
 
 (** A text without them, as they are or as they stand in a URL, in JSON or in a page. (Not the shortest: those are in every
     text.) *)
@@ -225,14 +227,14 @@ let rec clean ?(secrets = Hashtbl.create 1) ?(depth = 0) (j : Json.t) : Json.t =
         let more = List.length l - 100 in
         Obj (List.map (fun (k, v) -> (k, if sensitive k then Json.Str mask else clean ~secrets ~depth:(depth + 1) v)) (List.filteri (fun i _ -> i < 100) l) @ if more > 0 then [ ("…", Json.Str (Printf.sprintf "(%d more)" more)) ] else [])
     | Arr l -> Arr (List.map (clean ~secrets ~depth:(depth + 1)) (List.filteri (fun i _ -> i < 100) l))
-    | Str s -> Str (cut 1000 (forget secrets (fst (Mask.start 8000 s))))
+    | Str s -> Str (cut 1000 (Mask.addresses (forget secrets (fst (Mask.start 8000 s)))))
     | j -> j
 
 let headers ?(secrets = Hashtbl.create 1) l : Json.t =
-  Obj (List.map (fun (k, v) -> (k, Json.Str (if List.mem (String.lowercase_ascii k) redact_headers || sensitive k then mask else cut 500 (redact_text secrets v)))) l)
+  Obj (List.map (fun (k, v) -> (k, Json.Str (if List.mem (String.lowercase_ascii k) redact_headers || sensitive k then mask else cut 500 (Mask.addresses (redact_text secrets v))))) l)
 
 let value : Sqlite.sql_val -> Json.t = function
-  | Null -> Null | Int i -> Int i | Float f -> Float f | Text s -> Str (cut 200 (fst (Mask.start 800 s))) | Blob b -> Str (Printf.sprintf "<%d bytes>" (String.length b))
+  | Null -> Null | Int i -> Int i | Float f -> Float f | Text s -> Str (cut 200 (Mask.addresses (fst (Mask.start 800 s)))) | Blob b -> Str (Printf.sprintf "<%d bytes>" (String.length b))
 
 (** An RPC's values: those whose parameter has a secret's name are masked, and texts whose parameter isn't known *)
 let rpc_args ?(secrets = Hashtbl.create 1) names (j : Json.t) : Json.t =
@@ -298,7 +300,7 @@ let record ?count ?total ?(impersonating = false) (r : Http.Request.t) (a : Http
   let akind = String.lowercase_ascii (Option.value ~default:"" (Http.Response.header a "content-type")) in
   let preview : Json.t =
     (* the secrets before the cut, which could leave half of one *)
-    let text () = Json.Str (redact_text secrets (cut 512 (forget secrets (fst (Mask.start 65536 a.body))))) in
+    let text () = Json.Str (Mask.addresses (redact_text secrets (cut 512 (forget secrets (fst (Mask.start 65536 a.body)))))) in
     if String.starts_with ~prefix:"application/json" akind then match Json.parse a.body with Ok j -> clean ~secrets j | Error _ -> text ()
     else if String.starts_with ~prefix:"text/" akind then text ()
     else Null
@@ -306,7 +308,7 @@ let record ?count ?total ?(impersonating = false) (r : Http.Request.t) (a : Http
   let t = Unix.gettimeofday () in
   let tm = Unix.localtime t in
   let round x = Float.round (x *. 100.) /. 100. in
-  let path = forget secrets r.path and hide k v = if sensitive k then mask else forget secrets v in
+  let path = forget secrets r.path and hide k v = if sensitive k || Mask.holds_secret v then mask else forget secrets v in
   let entry : Json.t =
     Obj
       [ ("id", Str (Crypto.random_hex 4)); ("time", Str (Printf.sprintf "%02d:%02d:%02d" tm.tm_hour tm.tm_min tm.tm_sec)); ("timestamp", Float t); ("method", Str r.meth);

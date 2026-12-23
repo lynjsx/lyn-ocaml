@@ -17,6 +17,22 @@ let () = Test.case "addresses: what is before the last @" (fun () ->
   stays
     [ "ann@x.example"; "Ann <ann@x.example> said: no"; {|{"id":7,"to":"ann@x.example"}|}; {|"{\"id\":7,\"to\":\"ann@x.example\"}"|}; "http://example.com/a:b"; "a:@b"; "@"; ""; "12:30"; "to: ann@x.example"; "a: b@c" ])
 
+let () = Test.case "secrets in an address, and in an address in it, however often it is encoded" (fun () ->
+  let url s want = Test.same_text (M.url s) want in
+  url "/a?page=1#token=x" "/a?page=1#token=x";
+  url "/a?api_key=1&x=1&reset%5Ftoken=2" ("/a?api_key=" ^ dots ^ "&x=1&reset%5Ftoken=" ^ dots);
+  url "/a?token=&b" "/a?token=&b";
+  url "<a href=\"/a?x=1&amp;token=abc\">token=abc</a>" ("<a href=\"/a?x=1&amp;token=" ^ dots ^ "\">token=abc</a>");
+  let deep n = List.fold_left (fun s _ -> Lyn.Http.url_encode s) "/x?a=1&token=abc" (List.init n Fun.id) in
+  List.iter (fun next -> url ("/login?next=" ^ next ^ "&b=2") ("/login?next=" ^ dots ^ "&b=2"))
+    [ "/x?token=abc"; "%2Fx%3Ftoken%3Dabc"; "%252Fx%253Fa%253D1%2526token%253Dabc"; "/x?a=1%26token=abc"; deep 1; deep 2; deep 3; deep 4; deep 7; "http://a:PW@h/"; "http%3A%2F%2Fa%3APW%40h%2F" ];
+  List.iter (fun next -> url ("/login?next=" ^ next ^ "&b=2") ("/login?next=" ^ next ^ "&b=2")) [ "/x?page=2"; "%2Fx%3Fpage%3D2"; "100%25"; "a%"; "%2Ftoken%3Dabc"; "/x?token="; "ann@x.example"; "http://h/@ann"; "a%20b" ];
+  Test.same (Option.map (List.sort_uniq compare) (M.held "/x?token=abc&page=2")) (Some [ "abc" ]);
+  Test.same (Option.map (List.sort_uniq compare) (M.held "http://a:P%40W@h/")) (Some [ "P%40W"; "P@W" ]);
+  Test.same (M.held (deep 7), M.held "plain") (None, Some []);
+  each [ ("GET /login?next=%2Freset%3Ftoken%3Dabc failed", "GET /login?next=" ^ dots ^ " failed"); ("no answer from https://h/x?api_key=K1&page=2", "no answer from https://h/x?api_key=" ^ dots ^ "&page=2"); ("%2Freset%3Ftoken%3Dabc", dots) ];
+  stays [ "SELECT * FROM t WHERE a=1 AND b LIKE '%x%'"; "50% of token = x"; "/orders?page=2&sort=name" ])
+
 let () = Test.case "password= and the like" (fun () ->
   each
     [ ("host=h password=s3cret;user=u", "host=h password=" ^ dots ^ ";user=u"); ("PWD = 'a b' x", "PWD = " ^ dots ^ " x"); ("passwd=\"a b", "passwd=" ^ dots); ("(pwd=x)", "(pwd=" ^ dots ^ ")"); ("a,password=b,c", "a,password=" ^ dots ^ ",c") ];

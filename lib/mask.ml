@@ -171,11 +171,66 @@ let assignments s =
   go 0;
   Buffer.contents b
 
+(* ---- secrets in an address, and in an address in it ---- *)
+
+(* what ends a name or a value of a query, also of one in a page or in JSON *)
+let ends_value c = space c || String.contains "&;#\"'<>" c
+
+(** s with by name value instead of the value of each name=value behind a ?, & or ; *)
+let query by s =
+  let n = String.length s in
+  let b = Buffer.create n in
+  let rec skip f i = if i < n && f s.[i] then skip f (i + 1) else i in
+  let rec go i =
+    if i < n then (
+      Buffer.add_char b s.[i];
+      if String.contains "?&;" s.[i] then (
+        let e = skip (fun c -> not (c = '=' || c = '?' || ends_value c)) (i + 1) in
+        if e > i + 1 && e < n && s.[e] = '=' then (
+          let stop = skip (fun c -> not (ends_value c)) (e + 1) in
+          Buffer.add_string b (String.sub s (i + 1) (e - i));
+          if stop > e + 1 then Buffer.add_string b (by (String.sub s (i + 1) (e - i - 1)) (String.sub s (e + 1) (stop - e - 1)));
+          go stop)
+        else go (i + 1))
+      else go (i + 1))
+  in
+  go 0;
+  Buffer.contents b
+
+let decoded s = Http.url_decode ~plus:false s
+
+(** What is secret in a value that is an address: the values of secret names in its query, however often it is encoded, and
+    those of an address with a password in it. None when it is encoded more often than any program does it: then what it says isn't known. *)
+let held value =
+  let found = ref [] in
+  let look s =
+    ignore (query (fun k v -> (if v <> hidden && sensitive (decoded k) then found := v :: !found); v) s);
+    each_word (fun w -> (match Http.find w "://" 0 with
+      | Some i -> (match String.rindex_opt w '@' with
+          | Some at when at > i + 3 -> let who = String.sub w (i + 3) (at - i - 3) in
+              if who <> hidden then Option.iter (fun c -> found := String.sub who (c + 1) (String.length who - c - 1) :: !found) (String.index_opt who ':')
+          | _ -> ())
+      | None -> ()); w) s |> ignore
+  in
+  let rec go i s = look s; let d = decoded s in if d = s then Some !found else if i = 0 then None else go (i - 1) d in
+  if String.contains value '%' || String.contains value '=' || String.contains value '@' then go 4 value else Some []
+
+let holds_secret value = held value <> Some []
+
+(** An address without the values of secret names in its query (/reset?token=), nor those of an address in it
+    (/login?next=/reset?token=) *)
+let url = query (fun k v -> if sensitive (decoded k) || holds_secret v then hidden else v)
+
+(** A text whose words may be addresses, without their secrets; a word that holds one in another way is hidden whole *)
+let addresses = each_word (fun w ->
+  if not (String.contains w '=' || String.contains w '@' || String.contains w '%') then w
+  else let w = address (url w) in if holds_secret w then hidden else w)
+
 (* ---- messages ---- *)
 
 (** The message without the user and password of an address (also one that can't be parsed, or without a scheme), the
     values of password= and the like, and the values of secret settings *)
-let secrets s = Json.sanitize_utf8 s |> replace (List.map (fun v -> (v, hidden)) (secret_values ())) |> each_word address |> assignments
+let secrets s = Json.sanitize_utf8 s |> replace (List.map (fun v -> (v, hidden)) (secret_values ())) |> addresses |> assignments
 
 (** What secrets leaves of a message, at most 1,000 characters of it. More than 64 KiB of one isn't even looked at. *)
 let message s = cut 1000 (secrets (fst (start 65536 s)))
