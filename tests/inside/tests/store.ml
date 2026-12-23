@@ -69,8 +69,11 @@ let () = Test.case "a folder that others can open, or that is something else, is
       mail "no folder" A.Sent;
       Test.same (subjects ()) [];
       Sys.remove (studio / "mail");
+      mail "there" A.Sent;
       Unix.chmod studio 0o755;
       Test.same (subjects ()) [];
+      Unix.chmod studio 0o700;
+      Test.same (subjects ()) [ "there" ];
       Test.check "not a folder" (not (A.is_private (root / "nothing")));
       if Unix.geteuid () <> 0 then (
         Unix.chmod studio 0o700;
