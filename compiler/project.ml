@@ -285,7 +285,7 @@ type role_ =
 
 type annotated = { guards : guard list; role : role_; at : int }
 
-let names = [ "server"; "route"; "endpoint"; "job"; "schedule"; "admin"; "auth"; "permission"; "role"; "rate_limit"; "public" ]
+let names = Lexer.lyn_names
 
 let admin_kinds = [ "panel"; "action" ]
 let methods = [ "GET"; "POST"; "PUT"; "PATCH"; "DELETE" ]

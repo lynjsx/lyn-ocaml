@@ -40,6 +40,7 @@ needs `LYN_ADMIN_HOSTS=shop.example` in `.env`; the 403 says so.
 - lyn.json is read strictly: `"port": "8080"` (a number has no quotes) and `"login": null` (leave the key out).
 - on a tag, a name one or two letters away from `permission`, `key` or an event (`permision`, `onClik`). It was an attribute
   without a meaning, and what it should hide was shown.
+- one of Lyn's annotations inside a function (`let f () = [@auth] ...`). It did nothing there. Write it above the function.
 
 **`.env`** has comments behind values now: put a value with ` #` in it in quotes. A quote that isn't closed is a mistake, a
 byte order mark and the line ends of any system are read, and a file that can't be read stops the start

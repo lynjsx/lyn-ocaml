@@ -15,6 +15,7 @@ let start p = skip p.src p.pos
 let peek p = fst (token p.src (start p))
 let next p =
   let i = start p in
+  if i > p.pos then refuse_annotation p.src p.pos i;
   let t, e = token p.src i in
   p.pos <- e;
   p.ended <- e;

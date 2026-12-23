@@ -28,6 +28,8 @@ const cases = [
   ['a misspelled event', page('  <b onClik={fun _ -> ()}>x</b>'), 3, /`onClik` isn't an attribute\. Did you mean onClick\?/],
   ['another misspelled event', page('  <b onKeyDwon={fun _ -> ()}>x</b>'), 3, /Did you mean onKeyDown/],
   ['a guard on nothing', '[@auth]\nlet f () = 1\n', 1, /guard is for/],
+  ['a guard inside a function', '[@endpoint "GET", "/api/x"]\nlet f () = [@auth] Response.text "x"\n', 2, /\[@auth\] does nothing here: it belongs above the function/],
+  ['a guard inside a function, further on', '[@endpoint "GET", "/api/x"]\nlet f () =\n  let a = "x" in\n  Response.text a [@@@lyn.permission "notes.edit"]\n  |> fun r -> r\n', 4, /\[@permission\] does nothing here/],
   ['public and another guard', '[@server] [@public] [@auth]\nlet f () = 1\n', 1, /public/],
   ['no guard', page('  <button onClick={fun _ -> drop ()}>x</button>', '[@server]\nlet drop () = ()\n'), 1, /nothing says who may/],
   ['only a rate limit', page('  <button onClick={fun _ -> drop ()}>x</button>', '[@server] [@rate_limit 5, 60]\nlet drop () = ()\n'), 1, /nothing says who may/],
