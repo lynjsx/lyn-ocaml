@@ -19,6 +19,46 @@ let () = Test.case "what is due: a day, a weekday, either of both; Sunday is 0 a
   Test.same (List.map (fun c -> (due c sunday, due c monday)) [ "30 9 * * 0"; "30 9 * * 7"; "30 9 3 * *"; "30 9 3 * 1"; "30 9 5 * 1"; "30 9 5 * 2"; "31 9 * * *"; "30 9 * 2 *"; "*/15 8-10 * 1 1-5" ])
     [ (true, false); (true, false); (true, false); (true, true); (false, true); (false, false); (false, false); (false, false); (false, true) ])
 
+let () = Test.case "a day and a weekday of which one begins with a *: both have to match; and steps are digits" (fun () ->
+  (* the 3rd is a Sunday, the 5th a Tuesday, the 10th the next Sunday *)
+  let days = List.map (fun d -> at 2027 1 d 9 30) [ 3; 5; 10 ] in
+  Test.same (List.map (fun c -> List.map (due c) days) [ "30 9 */2 * 0"; "30 9 1-31/2 * 0"; "30 9 3 * */2"; "30 9 *,3 * 2" ])
+    [ [ true; false; false ]; [ true; true; true ]; [ true; false; false ]; [ false; true; false ] ];
+  Test.same (List.filter (fun step -> Result.is_ok (S.parse ("*/" ^ step ^ " * * * *"))) [ "5"; "05"; "0"; "+5"; "0x5"; "1_0"; "-5"; ""; "5/5"; "99999999999999999999" ]) [ "5"; "05" ])
+
+let () = Test.case "when the clocks change, a task at a fixed time runs once that day, and never twice" (fun () ->
+  let zone = Option.value ~default:":/etc/localtime" (Sys.getenv_opt "TZ") in
+  (* in: the first night that a cron runs, and the time that is shown for it *)
+  let night y mo d cron =
+    let t = match S.parse cron with Ok t -> t | Error m -> raise (Test.Wrong m) in
+    let midnight = at y mo d 0 0 -. 30. in
+    let time at = let tm = Unix.localtime at in Printf.sprintf "%d:%02d" tm.tm_hour tm.tm_min in
+    let ran = List.filter (S.due_at t) (List.init 301 (fun i -> midnight +. 7. +. (60. *. float_of_int i))) in
+    let next = match S.next t (midnight -. 1.) with Some n -> time n | None -> "never" in
+    String.concat " " (List.map time ran) ^ ", next " ^ next
+  in
+  let same got want = Test.same_text (String.concat "; " got) (String.concat "; " want) in
+  Fun.protect ~finally:(fun () -> Unix.putenv "TZ" zone) (fun () ->
+      Unix.putenv "TZ" "CET-1CEST,M3.5.0,M10.5.0/3";
+      (* 1:59 and then 3:00 *)
+      same (List.map (night 2026 3 29) [ "30 2 * * *"; "0 2 * * *"; "0,30 1-3 * * *"; "30 1 * * *"; "30 2 * * 1"; "30 * * * *"; "*/30 2 * * *" ])
+        [ "3:00, next 3:00"; "3:00, next 3:00"; "1:00 1:30 3:00 3:30, next 1:00"; "1:30, next 1:30"; ", next 2:30"; "0:30 1:30 3:30 4:30 5:30, next 0:30"; ", next 2:00" ];
+      (* 2:59 and then 2:00 *)
+      same (List.map (night 2026 10 25) [ "30 2 * * *"; "0,59 2 * * *"; "0 3 * * *"; "30 * * * *"; "*/30 2 * * *" ])
+        [ "2:30, next 2:30"; "2:00 2:59, next 2:00"; "3:00, next 3:00"; "0:30 1:30 2:30 2:30 3:30, next 0:30"; "2:00 2:30 2:00 2:30, next 2:00" ];
+      let second = at 2026 10 25 1 0 +. (2. *. 3600.) -. 30. in
+      Test.same (Option.map (fun t -> (t -. second) /. 3600.) (S.next (Result.get_ok (S.parse "30 2 * * *")) second)) (Some 24.5);
+      (* and the scheduler itself *)
+      alone (fun () ->
+          let ran = ref 0 in
+          S.add "inside late" "30 2 * * *" (fun () -> incr ran);
+          S.tick (at 2026 3 29 3 0);
+          until "it ran at 3:00" (fun () -> !ran = 1);
+          until "it ended" (fun () -> not (Hashtbl.mem S.busy "inside late")));
+      (* half an hour, at midnight: 23:59 and then 0:30; west of UTC *)
+      Unix.putenv "TZ" "XST3:30XDT3,M9.1.0/0,M4.1.0/0";
+      same (List.map (night 2026 9 6) [ "15 0 * * *"; "45 0 * * *"; "0 0 * * *" ]) [ "0:30, next 0:30"; "0:45, next 0:45"; "0:30, next 0:30" ]))
+
 let () = Test.case "a minute: each due task once, and the others when one can't be asked for" (fun () ->
   alone (fun () ->
       let ran = Hashtbl.create 4 and lock = Mutex.create () in

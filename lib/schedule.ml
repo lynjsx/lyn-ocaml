@@ -1,15 +1,17 @@
 (** [@schedule "0 3 * * *"]: minute, hour, day of the month, month, day of the week (0 and 7 are Sunday), in the
     server's time zone *)
 
-type t = { minute : int -> bool; hour : int -> bool; day : int -> bool; month : int -> bool; weekday : int -> bool; any_day : bool; any_weekday : bool }
+type t = { minute : int -> bool; hour : int -> bool; day : int -> bool; month : int -> bool; weekday : int -> bool; any_day : bool; any_weekday : bool; fixed : bool }
+
+let digits s = if String.for_all (fun c -> c >= '0' && c <= '9') s then int_of_string_opt s else None
 
 let field what lo hi s : (int -> bool, string) result =
-  let number n = match int_of_string_opt n with Some i when i >= lo && i <= hi && String.for_all (fun c -> c >= '0' && c <= '9') n -> i | _ -> failwith (Printf.sprintf "%s goes from %d to %d, not %S" what lo hi n) in
+  let number n = match digits n with Some i when i >= lo && i <= hi -> i | _ -> failwith (Printf.sprintf "%s goes from %d to %d, not %S" what lo hi n) in
   let part p =
     let range, step =
       match String.split_on_char '/' p with
       | [ r ] -> (r, 1)
-      | [ r; s ] -> (r, match int_of_string_opt s with Some i when i > 0 -> i | _ -> failwith (Printf.sprintf "%S isn't a step" s))
+      | [ r; s ] -> (r, match digits s with Some i when i > 0 -> i | _ -> failwith (Printf.sprintf "%S isn't a step" s))
       | _ -> failwith (Printf.sprintf "%S isn't understood" p)
     in
     let a, b =
@@ -29,30 +31,50 @@ let parse s : (t, string) result =
   match List.filter (( <> ) "") (String.split_on_char ' ' s) with
   | [ m; h; d; mo; w ] -> (
       match (field "The minute" 0 59 m, field "The hour" 0 23 h, field "The day" 1 31 d, field "The month" 1 12 mo, field "The weekday" 0 7 w) with
-      | Ok minute, Ok hour, Ok day, Ok month, Ok wd -> Ok { minute; hour; day; month; weekday = (fun x -> wd x || (x = 0 && wd 7)); any_day = d = "*"; any_weekday = w = "*" }
+      | Ok minute, Ok hour, Ok day, Ok month, Ok wd -> Ok { minute; hour; day; month; weekday = (fun x -> wd x || (x = 0 && wd 7)); any_day = d.[0] = '*'; any_weekday = w.[0] = '*'; fixed = m.[0] <> '*' && h.[0] <> '*' }
       | Error e, _, _, _, _ | _, Error e, _, _, _ | _, _, Error e, _, _ | _, _, _, Error e, _ | _, _, _, _, Error e -> Error e)
   | _ -> Error "it has five parts: minute, hour, day, month, weekday"
 
-(** As cron does it: with both a day and a weekday, either one is enough *)
+(** As cron does it: with both a day and a weekday, either one is enough. One that begins with a * (also */2) isn't such a
+    day: then both have to match. *)
 let day_due t (tm : Unix.tm) =
   t.month (tm.tm_mon + 1) && (let d = t.day tm.tm_mday and w = t.weekday tm.tm_wday in if t.any_day || t.any_weekday then d && w else d || w)
 
 let due t (tm : Unix.tm) = t.minute tm.tm_min && t.hour tm.tm_hour && day_due t tm
 
-(** The next minute after this time that the schedule matches, in Unix seconds; None when there is none in four years
-    (31 February) *)
+(** How far the clock of this computer is ahead of UTC at a time, in minutes *)
+let ahead at =
+  let l = Unix.localtime at and g = Unix.gmtime at in
+  let day = match compare (l.tm_year, l.tm_yday) (g.tm_year, g.tm_yday) with 0 -> 0 | c -> if c > 0 then 1 else -1 in
+  (1440 * day) + (60 * (l.tm_hour - g.tm_hour)) + l.tm_min - g.tm_min
+
+(** Whether it runs in the minute of this time. As in cron, a task at a fixed hour and minute runs once also on the day the
+    clocks change: not again in the hour that comes twice, and in the first minute after an hour that is left out. *)
+let due_at t at =
+  let wall = due t (Unix.localtime at) in
+  let time minute = 60. *. float_of_int minute and minute = int_of_float at / 60 in
+  let before = ahead (time (minute - 180)) in
+  let by = ahead at - before in
+  if by = 0 || not t.fixed then wall
+  else
+    (* the first minute of the new time: the clocks changed in these three hours *)
+    let rec change old now = if now - old < 2 then now else let m = (old + now) / 2 in if ahead (time m) = before then change m now else change old m in
+    let since = minute - change (minute - 180) minute in
+    if by < 0 then wall && since >= -by else wall || (since = 0 && List.exists (fun left_out -> due t (Unix.gmtime (time (minute + before + left_out)))) (List.init by Fun.id))
+
+(** The next minute after this time in which it runs, in Unix seconds; None when there is none in four years (31 February) *)
 let next t from =
   let minute = 60. *. (Float.of_int (int_of_float from / 60) +. 1.) in
   let last = from +. (1461. *. 86400.) in
   let rec go at =
     if at > last then None
+    else if due_at t at then Some at
     else
       let tm = Unix.localtime at in
       if not (day_due t tm) then
         (* midnight, or the first minute there is where the clocks change at that time *)
         go (Float.max (at +. 60.) (fst (Unix.mktime { tm with tm_mday = tm.tm_mday + 1; tm_hour = 0; tm_min = 0; tm_sec = 0 })))
       else if not (t.hour tm.tm_hour) then go (at +. (60. *. float_of_int (60 - tm.tm_min)))
-      else if t.minute tm.tm_min then Some at
       else go (at +. 60.)
   in
   go minute
@@ -116,11 +138,10 @@ let not_run t m =
 
 (** Starts what is due in this minute. One that can't be asked for (the database is down) has failed; the others run. *)
 let tick at =
-  let tm = Unix.localtime at in
   List.iter
     (fun t ->
       match t.at with
-      | Ok s when due s tm -> (
+      | Ok s when due_at s at -> (
           match claim t (int_of_float at / 60) with
           | true -> ignore (Thread.create run t)
           | false -> ()

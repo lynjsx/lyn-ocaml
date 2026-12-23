@@ -63,6 +63,12 @@ let sweep () =
 ```
 
 Minute, hour, day, month, weekday, in the time of the computer: `*/15 * * * *` every quarter of an hour, `0 9 * * 1-5` at nine on
-working days. If it still runs from the last time, it is left out this time. While the app is stopped, nothing runs. One that
-fails is logged, and the others run. [Studio's Schedules](studio.md#activity-what-the-app-does-when-nobody-looks) shows when each runs
-next and how it went, and **Run now** runs one while you write it.
+working days. With both a day and a weekday, either is enough: `0 3 1 * 1` is the 1st and each Monday. One of them that begins
+with `*`, such as `*/2`, has to match as well.
+
+On the day the clocks change, a task at a fixed hour and minute still runs once: `30 2 * * *` at the first 2:30, or at 3:00 in the
+night that has no 2:30. One whose hour or minute begins with `*` follows the clock.
+
+If it still runs from the last time, it is left out this time. While the app is stopped, nothing runs. One that fails is logged,
+and the others run. [Studio's Schedules](studio.md#activity-what-the-app-does-when-nobody-looks) shows when each runs next and how it
+went, and **Run now** runs one while you write it.
