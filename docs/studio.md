@@ -11,7 +11,7 @@ http://127.0.0.1:8080/_lyn/studio, while `lyno serve` runs. It is the same page 
 | Database | every table and its rows, a SQL box (only reading, unless you allow writing), the migrations, the queue's jobs |
 | Activity | the channels of `Live.send` and what was sent, the scheduled tasks and how they went, and the mail |
 | UI & Generator | components to add from Lyn's kit or from a GitHub repository, with a preview; a page with a table from a model (CRUD) |
-| Profiler | the last 80 requests: time, SQL and its time, the answer; passwords and cookies are masked |
+| Profiler | the last 80 requests: time, SQL and its time, the answer; passwords and cookies are masked, and in the SQL each value whose column has a secret's name, or each text whose column can't be told (`INSERT INTO t VALUES (?)`: name the columns to see it) |
 | Diagnostics | what `lyno check` says, and every file it read |
 
 It has no password. That is why it is only there in development, and only for a browser on the same computer, not through a

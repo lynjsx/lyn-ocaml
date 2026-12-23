@@ -55,6 +55,26 @@ let () = Test.case "Run now of a task that fails, with a database in memory" (fu
       let x = S.run_now (List.hd !S.tasks) in
       Test.same (x.status, x.ms <> None, x.error) ("failed", true, Some "no tea")))
 
+let () = Test.case "Run now when the app's folder is gone: failed, with the reason, and the task is free again" (fun () ->
+  alone (fun () ->
+      let here = Sys.getcwd () and dir = Filename.temp_file "lyn-gone" "" in
+      Sys.remove dir;
+      Unix.mkdir dir 0o700;
+      S.add "inside gone" "0 0 1 1 *" ignore;
+      Hashtbl.replace Lyn.Config.file "DATABASE" (Filename.concat here "app.sqlite");
+      Fun.protect ~finally:(fun () -> Hashtbl.remove Lyn.Config.file "DATABASE"; Sys.chdir here; Lyn.Remote.remove dir) (fun () ->
+          Sys.chdir dir;
+          Unix.rmdir dir;
+          let t = List.hd !S.tasks in
+          (* the number that the next file gets: it stays the same when nothing is left open *)
+          let next () = let fd = Unix.openfile "/dev/null" [ O_RDONLY ] 0 in Unix.close fd; fd in
+          let before = next () in
+          let x = S.run_now t in
+          Test.check "nothing is left open" (next () = before);
+          Test.same (x.status, x.ms, Option.map (fun m -> Test.contains m "No such file or directory") x.error) ("failed", None, Some true);
+          Test.check "free" (S.take t);
+          S.free t)))
+
 let () = Test.case "how a process ended, in words" (fun () ->
   Test.same (List.map S.ended_itself [ WEXITED 0; WSIGNALED Sys.sigsegv; WSIGNALED Sys.sigkill; WSIGNALED Sys.sigabrt; WSIGNALED Sys.sigterm; WSTOPPED (-1000) ])
     (List.map (Printf.sprintf "The task ended its process (%s)") [ "exit code 0"; "it crashed"; "it was killed"; "it was aborted"; "signal " ^ string_of_int (abs Sys.sigterm); "signal 1000" ]))

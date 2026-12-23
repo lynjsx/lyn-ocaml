@@ -23,6 +23,11 @@ let sensitive k =
   in
   List.exists (fun w -> Http.find bare w 0 <> None) sensitive_words || String.ends_with ~suffix:"_key" low || ssn 0
 
+(** The same, asking once for each name: one statement can have the same few in thousands of places *)
+let sensitives () =
+  let asked = Hashtbl.create 64 in
+  fun k -> match Hashtbl.find_opt asked k with Some x -> x | None -> let x = sensitive k in Hashtbl.replace asked k x; x
+
 (* ---- cutting ---- *)
 
 (** At most this many bytes of a UTF-8 text, then an ellipsis when there was more *)

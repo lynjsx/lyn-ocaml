@@ -130,15 +130,18 @@ let () = Test.case "a database file that isn't one is an error, never an empty d
       Test.same (Auth.has_table "users") false))
 
 let () = Test.case "a database file that isn't there yet: nothing in it, and looking doesn't make it" (fun () ->
-  let opened = !Sql.opened and present = !Lyn.Rbac.present in
+  let opened = !Sql.opened and present = !Lyn.Rbac.present and ready = !Auth.ready in
   let file = Filename.concat (Filename.get_temp_dir_name ()) (Printf.sprintf "lyn-none-%d/app.sqlite" (Unix.getpid ())) in
   Sql.opened := None;
   Lyn.Rbac.present := false;
+  Auth.ready := false;
   Hashtbl.replace Lyn.Config.file "DATABASE" file;
   Fun.protect
-    ~finally:(fun () -> Sql.opened := opened; Lyn.Rbac.present := present; Hashtbl.remove Lyn.Config.file "DATABASE")
+    ~finally:(fun () -> Sql.opened := opened; Lyn.Rbac.present := present; Auth.ready := ready; Hashtbl.remove Lyn.Config.file "DATABASE")
     (fun () ->
       Test.same (Auth.has_table "users", Auth.columns "users", Lyn.Rbac.roles_of ~id:"1" ~role:"admin", Lyn.Rbac.groups_of "1") (false, [], [], []);
+      let who headers = Lyn.Ctx.run (fun _ -> Lyn.Request.Slot.set (H.Request.make ~headers "GET" "/"); Auth.current ()) in
+      Test.same (who [ ("Authorization", "Bearer " ^ String.make 40 'a') ], who [ ("Cookie", Auth.cookie ^ "=" ^ String.make 40 'a') ]) (None, None);
       Test.check "and no file" (not (Sys.file_exists file) && not (Sys.file_exists (Filename.dirname file)))))
 
 let () = Test.case "the visitor's address behind a proxy: only proxies, or something too long to be an address, is the proxy's" (fun () ->

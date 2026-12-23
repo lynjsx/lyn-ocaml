@@ -160,12 +160,12 @@ let ended_itself = function
     this program with the same settings and folder. Its output goes where the server's output goes, not to its errors:
     `lyno serve` reads those until the last program that has them is gone. *)
 let in_a_process t =
-  let r, w = Unix.pipe ~cloexec:true () in
-  let dropped = [ Task_process.variable; "LYN_ROOT"; "LYN_RENDER"; "APP_KEY" ] in
+  let folder = Sys.getcwd () and dropped = [ Task_process.variable; "LYN_ROOT"; "LYN_RENDER"; "APP_KEY" ] in
   let env = List.filter (fun s -> not (List.exists (fun k -> String.starts_with ~prefix:(k ^ "=") s) dropped)) (Array.to_list (Unix.environment ())) in
   (* (the key: links that the task signs are for this server) *)
-  let env = Array.of_list (env @ [ Task_process.variable ^ "=" ^ t.id; "LYN_ROOT=" ^ Sys.getcwd (); "APP_KEY=" ^ Config.key () ]) in
-  match Fun.protect ~finally:(fun () -> Unix.close w) (fun () -> spawn [| exe |] env (Sys.getcwd ()) (w, Unix.stdout, Unix.stdout) (0, 0, 0)) with
+  let env = Array.of_list (env @ [ Task_process.variable ^ "=" ^ t.id; "LYN_ROOT=" ^ folder; "APP_KEY=" ^ Config.key () ]) in
+  let r, w = Unix.pipe ~cloexec:true () in
+  match Fun.protect ~finally:(fun () -> Unix.close w) (fun () -> spawn [| exe |] env folder (w, Unix.stdout, Unix.stdout) (0, 0, 0)) with
   | exception e -> Unix.close r; raise e
   | pid ->
       let t0 = Unix.gettimeofday () in
@@ -206,7 +206,7 @@ let in_a_process t =
           x
       | None, st ->
           Unix.close r;
-          let m = ended_itself (Option.get st) in
+          let m = match Option.get st with WEXITED 127 when not !started -> exe ^ " can't be started" | st -> ended_itself st in
           Log.error "schedule %s: %s" t.name m;
           let ms = (Unix.gettimeofday () -. t0) *. 1000. in
           (* one that didn't come to its task left no mark *)

@@ -194,6 +194,13 @@ try {
   same(await go('Work.sweep'), [200, false, 'failed', 'The task ended its process (exit code 4)'], 'a program that ends before it comes to its task');
   same([(await task('Work.sweep')).lastRun.status, (await task('Work.sweep')).lastRun.error], ['failed', 'The task ended its process (exit code 4)'], 'is a run that failed too');
   fs.rmSync(path.join(dir, 'broken'));
+  // the program itself is gone, as when a new one is being put in its place
+  const program = path.join(dir, '.lyn-cache/build/app');
+  fs.renameSync(program, program + '.away');
+  const away = await go('Work.sweep');
+  fs.renameSync(program + '.away', program);
+  same([away.slice(0, 3), away[3].endsWith(".lyn-cache/build/app can't be started"), (await task('Work.sweep')).lastRun.error === away[3]], [[200, false, 'failed'], true, true], 'a program that is gone: failed, and it says which', away[3]);
+  same(await go('Work.sweep'), [200, true, 'ran', null], 'once it is back, the task runs');
 
   // twice at once: one effect; two different ones run beside each other
   const slow = Promise.allSettled([post('schedules/run', { id: 'Work.slow' }), post('schedules/run', { id: 'Work.slow' })]); // the server that they ask is replaced meanwhile
@@ -348,7 +355,8 @@ await alone({ LYN_ENV: 'development', DATABASE: junk, MAIL_COMMAND: '' }, async 
   same([(await post('schedules/run', { id: 'Work.sweep' })).json.error, (await call('send', ['e@example.com'])).ok, (await sent())[0].error], [no, false, no], 'a task and a mail say it too');
   const admin = await ask('/_lyn/admin/api/schema', { headers: { 'X-Lyn-Admin': '1' } });
   same([admin.status, admin.json], [500, { ok: false, error: no }], 'the Admin Console lets nobody in');
-  // it is tried again: no restart
+  // it is tried again: no restart. The queue tries every 2 seconds: its first new try finds the file as it was too
+  await sleep(2300);
   fs.rmSync(junk);
   await run(['-batch', junk, 'CREATE TABLE back (x)'], { bin: 'sqlite3' });
   same([(await get('overview')).json.dbConnected, (await get('db/tables')).json.tables.map(t => t.name)], [true, ['back']], 'once it is back, so is Studio');
@@ -361,6 +369,15 @@ await alone({ LYN_ENV: 'development', DATABASE: junk, MAIL_COMMAND: '' }, async 
   same([r.status, /missing/.test(r.json.error)], [500, true], 'its rows: 500, not 404 and not an empty list');
   const b = (await get('db/tables')).json.tables.find(t => t.name === 'broken');
   same([b.rows, /missing/.test(b.error)], [null, true], 'the list is there, and says it of that table');
+  // the queue's table goes while the app runs: the log says why, once in 2 seconds, and the app goes on
+  same((await post('db/query', { sql: 'DROP TABLE lyn_jobs', allowWrite: true })).status, 200, 'the queue\'s table is dropped');
+  const lines = () => s.log.split('\n').filter(l => /queue: .*no such table: lyn_jobs/.test(l) && !l.includes('Failure('));
+  await until('the log says it', () => lines().length >= 1);
+  await sleep(1000);
+  check(lines().length <= 2, 'not more often than that', lines());
+  await until('and tries again', () => lines().length >= 2);
+  const q = await get('queue'), w = await post('queue/work');
+  same([(await ask('/')).status, q.status, q.json.stats.pending, w.status, /no such table: lyn_jobs/.test(w.json.error)], [200, 200, 0, 500, true], 'the pages are served; Studio has no jobs to show, and says why none can be run');
 }, down);
 const bare = app('activity-bare', { 'ui/pages/index.lyno': '[@route "GET", "/"]\nlet Index () = <p>x</p>\n' }, { name: 'bare' });
 s = await serve(bare, PORT, { env: { LYN_ENV: '' } });

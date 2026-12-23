@@ -558,18 +558,20 @@ let live_send r =
 
 let schedules () = json (Obj [ ("scope", Str "process"); ("tasks", Schedule.json ()) ])
 
+(** What Run now says of a run. One that goes on after the answer ("running") is no error. *)
+let how_it_went (x : Schedule.ended) =
+  json
+    (Obj
+       [ ("ok", Bool (x.status = "ran" || x.status = "running")); ("status", Str x.status); ("durationMs", match x.ms with Some ms -> Float (round2 ms) | None -> Null);
+         ("error", match x.error with Some m -> Str m | None -> Null) ])
+
 let schedules_run r =
   match sent_id (body_json r) with
   | None -> error 400 "An id is required"
   | Some (_, id) -> (
       match List.find_opt (fun (t : Schedule.task) -> t.id = id) !Schedule.tasks with
       | None -> error 404 "No task has this id"
-      | Some t ->
-          let x = Schedule.run_now t in
-          json
-            (Obj
-               [ ("ok", Bool (x.status = "ran" || x.status = "running")); ("status", Str x.status); ("durationMs", match x.ms with Some ms -> Float (round2 ms) | None -> Null);
-                 ("error", match x.error with Some m -> Str m | None -> Null) ]))
+      | Some t -> how_it_went (Schedule.run_now t))
 
 (** A mail for the list: without its texts *)
 let mail () =

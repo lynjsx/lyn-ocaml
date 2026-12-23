@@ -44,6 +44,18 @@ let recording f =
   P.file := Filename.concat dir "profiler.json";
   Fun.protect ~finally:(fun () -> P.on := false; Lyn.Sql.trace := None; P.file := file; Lyn.Remote.remove dir) f
 
+let () = Test.case "a statement's values: hidden by their column's name, as one of the request's secrets, or as a password's hash" (fun () ->
+  let secrets = Hashtbl.create 4 in
+  List.iter (fun s -> Hashtbl.replace secrets s ()) [ "hunter2"; "12345678" ];
+  let values sql bindings = match Json.get (P.query_json secrets { sql; bindings; rows = 0; ms = 0.; at = 0. }) "bindings" with Some (Json.Arr l) -> l | _ -> [] in
+  let m = Json.Str P.mask in
+  Test.same (values "UPDATE users SET name = ?, password = ?, api_token = ? WHERE id = ?" [ Text "Ann"; Text "tea"; Int 1234L; Int 7L ]) [ Str "Ann"; m; m; Int 7L ];
+  Test.same (values "INSERT INTO users (email, secret, ssn, note) VALUES (?, ?, ?, ?)" [ Text "ann@x.example"; Null; Blob "123"; Float 1.5 ]) [ Str "ann@x.example"; Null; m; Float 1.5 ];
+  Test.same (values "SELECT * FROM users WHERE token = ? OR name = ?" [ Text "abc"; Text "abc" ]) [ m; Str "abc" ];
+  (* by what it is, wherever it goes *)
+  Test.same (values "UPDATE users SET name = ?, age = ?, size = ?, note = ?" [ Text "hunter2"; Int 12345678L; Int 1234567L; Text "$2y$10$abcdefghijklmnopqrstuv" ]) [ m; m; Int 1234567L; m ];
+  Test.same (values "UPDATE users SET name = ?" [ Text "it says hunter2 here" ]) [ Str ("it says " ^ P.mask ^ " here") ])
+
 let () = Test.case "a request, as the profiler keeps it" (fun () -> recording @@ fun () ->
   P.on := true;
   P.entries := [];

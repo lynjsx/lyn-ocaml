@@ -96,7 +96,12 @@ let cases =
     ({q|UPDATE t SET secret = u.s FROM unnest(?, ?) AS u (id, s) WHERE t.id = u.id AND b = ?|q}, {q|id+s+? id+s+? b|q});
     ({q|SELECT * FROM login(?, LOWER(?)) WHERE a = ?|q}, {q|? ? a|q});
     ({q|SELECT 1 FROM t WHERE a$b = ? AND (SELECT ALL * FROM u) = ?|q}, {q|a$b ?|q});
+    ({q|SELECT 1 FROM t WHERE a = ARRAY[] || ? AND [b c] = ?|q}, {q|a b c|q});
     ({q|INSERT INTO t (a, b) VALUES (a = ?, b)|q}, {q|a|q});
+    ({q|WITH u AS (SELECT ?) INSERT INTO t (a, b|q}, {q|?|q});
+    (* where no value can stand *)
+    ({q|INSERT INTO t (a, secret) ? VALUES (1, ?)|q}, {q|? secret|q});
+    ({q|SELECT 1 WHERE b = ?1; INSERT INTO t (a, secret) ?1 VALUES (1, ?)|q}, {q|b+? secret|q});
     ({q|INSERT INTO t (a, , secret) VALUES (?, ?, ?)|q}, {q|a ? secret|q});
     ({q|SELECT 1 WHERE a = (WITH u AS (SELECT 1 WHERE secret = ?) SELECT 1) AND b = ?|q}, {q|secret b|q}); ]
 
@@ -107,12 +112,28 @@ let () = Test.case "the columns of placeholders" (fun () ->
   is ({q|UPDATE t SET a = 'x\', secret = ?|q}, "secret");
   is ({q|SELECT 'it''s ?' = a, "a""?" = ? FROM t WHERE b ISNULL AND c = ?|q}, {q|a"? c|q});
   is ({q|SELECT 1 FROM t WHERE b IS ? /* ? ' */ -- ? '|q}, "b");
-  is ("SELECT '" ^ String.concat "" (List.init 40 (fun _ -> "secret")) ^ "' || ?", "");
-  is ("SELECT " ^ String.concat ", " (List.init 60 (fun i -> Printf.sprintf "c%d AS k" (i + 1))) ^ " WHERE k = ?", "k+" ^ String.concat "+" (List.init 49 (fun i -> Printf.sprintf "c%d" (i + 1))) ^ "+?"))
+  is ("SELECT '" ^ String.concat "" (List.init 40 (fun _ -> "secret")) ^ "' || ?", ""))
+
+let () = Test.case "a name in brackets is one up to 512 characters" (fun () ->
+  let of_ n = (C.of_values ("UPDATE t SET [" ^ String.make n 'n' ^ "] = ?") 1).(0) in
+  Test.same (of_ 512, List.mem "?" (of_ 513), List.exists (fun c -> String.length c > 512) (of_ 513)) ([ String.make 512 'n' ], true, false))
+
+let () = Test.case "the name of a secret is kept, however many others there are: a number is hidden only by it" (fun () ->
+  let names n = String.concat " + " (List.init n (fun i -> Printf.sprintf "c%d" i)) in
+  let k = "SELECT " ^ String.concat ", " (List.init 60 (fun i -> Printf.sprintf "c%d AS k" i)) in
+  let has name sql = let l = (C.of_values sql 1).(0) in Test.check (Printf.sprintf "%s in: %s" name (String.concat " " l)) (List.mem name l && List.length l <= 53) in
+  List.iter (has "token")
+    [ "SELECT 1 WHERE " ^ names 60 ^ " + token = ?"; "SELECT 1 WHERE " ^ names 60 ^ " + token + secret + ssn = ?"; "SELECT 1 WHERE " ^ names 49 ^ " + token = ?"; "SELECT 1 WHERE " ^ names 50 ^ " + token = ?";
+      k ^ " WHERE k + token = ?"; k ^ ", token AS k WHERE k = ?"; k ^ ", token AS t WHERE k + t = ?"; k ^ " WHERE k = ?1 OR token = ?1"; "SELECT 1 WHERE " ^ names 60 ^ " = (token + (?))"; "SELECT 1 WHERE token = (" ^ names 60 ^ " + (?))" ];
+  (* and that some aren't told is said too *)
+  List.iter (has "?") [ "SELECT 1 WHERE " ^ names 60 ^ " + token = ?"; k ^ " WHERE k + token = ?"; "SELECT 1 WHERE " ^ names 51 ^ " = ?" ];
+  Test.check "50 are all told" (not (List.mem "?" (C.of_values ("SELECT 1 WHERE " ^ names 50 ^ " = ?") 1).(0)));
+  let l = (C.of_values (k ^ " WHERE k = ?") 1).(0) in
+  Test.same (List.length l >= 50, List.mem "k" l, List.mem "?" l, List.for_all (fun n -> n = "k" || n = "?" || n.[0] = 'c') l) (true, true, true, true))
 
 let () = Test.case "one value in more places than are kept" (fun () ->
   match C.of_values ("SELECT 1 WHERE " ^ String.concat " OR " (List.init 70 (fun i -> Printf.sprintf "c%d = ?1" i))) 1 with
-  | [| l |] -> Test.same (List.length l, List.mem "?" l, List.mem "c0" l, List.mem "c69" l) (52, true, true, false)
+  | [| l |] -> Test.same (List.length l, List.mem "?" l) (51, true)
   | _ -> raise (Test.Wrong "one value"))
 
 let () = Test.case "words and brackets where they can't be: nothing is told" (fun () ->
@@ -163,6 +184,24 @@ let () = Test.case "long statements are read in under a second" (fun () ->
   soon "many names for one, each time in another expression" (fun () ->
       let sql = "SELECT " ^ String.concat ", " (List.init 60 (fun i -> Printf.sprintf "c%d AS k" i)) ^ " WHERE " ^ String.concat " OR " (List.init 10_000 (fun i -> Printf.sprintf "k + b%d = ?" i)) in
       ignore (C.of_values sql 10_000));
+  (* names that stand for many others, around thousands of brackets, or one after the other *)
+  let each n f = String.concat "+" (List.init n f) in
+  let stands names columns = "SELECT " ^ String.concat ", " (List.concat (List.init names (fun i -> List.init columns (fun j -> Printf.sprintf "c%d AS k%d" ((i * columns) + j) i)))) ^ " WHERE " in
+  let all = stands 50 50 and sum = each 50 (Printf.sprintf "k%d") in
+  List.iter
+    (fun (what, sql, values) ->
+      soon what (fun () ->
+          let l = C.of_values sql values in
+          Test.check (what ^ ": it was read") (List.length l.(values - 1) >= 50)))
+    (List.map (fun (what, sql) -> (what, sql, if what = "a value in many" then 1 else marks sql))
+    [ ("brackets", all ^ sum ^ " = " ^ each 15_000 (Printf.sprintf "(b%d=?)")); ("short brackets", all ^ sum ^ " = " ^ each 40_000 (fun _ -> "(?)")); ("sums", all ^ String.concat " OR " (List.init 750 (fun i -> Printf.sprintf "%s+b%d = ?" sum i)));
+      ("new names", stands 40 49 ^ each 3_000 (Printf.sprintf "k%d AS k%d + (b%d = ?)" 1 2)); ("one after the other", "SELECT " ^ each 60 (Printf.sprintf "c%d") ^ String.concat "" (List.init 20_000 (Printf.sprintf " AS k%d")) ^ " WHERE k5 = ?");
+      ("a value in many", "SELECT 1 WHERE " ^ String.concat " OR " (List.init 700 (fun i -> each 50 (fun j -> Printf.sprintf "c%d" (i + j)) ^ Printf.sprintf " + b%d = ?1" i))) ]);
+  (* names for names for names …: a statement that would take too long is left, as a longer one is *)
+  let chain n = "SELECT " ^ String.concat ", " (List.init n (fun i -> "?" ^ String.concat "" (List.init 51 (fun j -> Printf.sprintf " AS k%d" ((51 * i) + j))))) in
+  Test.check "a short one is read" (List.mem "k0" (C.of_values (chain 40) 40).(0));
+  Test.check "a long one is left, and it isn't for its length" (String.length (chain 380) < C.longest && match C.read (chain 380) with _ -> false | exception C.Too_much -> true);
+  soon "a long one" (fun () -> Test.same (C.of_values (chain 380) 380).(0) [ "?" ]);
   let names = String.concat "," (List.init 20_000 (fun i -> Printf.sprintf "b%d=?" i)) in
   let sql = String.concat "" (List.init 490 (fun i -> Printf.sprintf "a%d = (" i)) ^ names in
   soon "nested names" (fun () -> ignore (C.of_values sql 20_000)))

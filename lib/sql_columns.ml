@@ -13,7 +13,12 @@ let longest = 200_000
 (** Nor are those with more brackets in one another *)
 let deepest = 500
 
-(** An expression with more columns than this has [unknown] for the rest *)
+(** Nor those whose names stand for so many others, by way of others again, that putting them together takes more steps
+    (the longest ordinary ones take fewer than 20,000) *)
+let most_work = 250_000
+
+(** An expression with more columns than this has [unknown] for the rest, and one that is a secret's if there is any: a
+    number is hidden only by the name of its column *)
 let most = 50
 
 (** A longer name isn't one *)
@@ -129,18 +134,44 @@ type frame = {
   mutable gives : bool; mutable tables : string; mutable fresh : bool (* a SELECT can follow *);
 }
 
-let add (l : names) name bracket : names =
-  let name = if List.mem_assoc name l || List.length l < most then name else unknown in
+let add sensitive (l : names) name bracket : names =
+  let name = if List.mem_assoc name l || List.length l < most || (List.length l <= most + 1 && sensitive name) then name else unknown in
   match List.assoc_opt name l with
   | None -> l @ [ (name, bracket) ]
   | Some b when b = bracket -> l
   | Some _ -> List.map (fun (n, b) -> if n = name then (n, -1) else (n, b)) l
+
+module Names = Set.Make (String)
+
+(** Names without doubles, and whether one is a secret's. Expressions share them: thousands can stand between the same
+    names. *)
+type group = { named : string list; count : int; known : Names.t; secret : bool }
+
+let nobody = { named = []; count = 0; known = Names.empty; secret = false }
+
+let put sensitive g name =
+  if Names.mem name g.known then g
+  else
+    let secret = (not g.secret) && sensitive name in
+    let name = if g.count < most || secret then name else unknown in
+    if Names.mem name g.known then g else { named = name :: g.named; count = g.count + 1; known = Names.add name g.known; secret = g.secret || secret }
+
+(** Whether names of others change nothing in it any more *)
+let full g others = g.count >= most && Names.mem unknown g.known && (g.secret || not others.secret)
+
+(** Those of both: the fewer are put to the others *)
+let join put a b =
+  let a, b = if a.count < b.count then (b, a) else (a, b) in
+  if full a b then a else List.fold_left put a b.named
 
 (** The columns of each value of the statement, by its number; None when that can't be told *)
 let read sql =
   match if String.length sql > longest then None else tokens sql with
   | None -> None
   | Some (toks, highest) ->
+      let sensitive = Mask.sensitives () and work = ref 0 in
+      let add = add sensitive and put g name = incr work; if !work > most_work then raise Too_much; put sensitive g name in
+      let join = join put in
       let count = Array.length toks in
       let expressions = ref (Array.make 64 { its = []; inside = -1; bracket = 0; all = true }) and used = ref 0 in
       let reserve () = (* a place for an expression that is told later *)
@@ -153,9 +184,12 @@ let read sql =
       (* something is where it can't be: a bracket or CASE that ends without a beginning or the other way round, or a
          query's word in a CASE. The statement is wrong, or was misread. *)
       let broken = ref false in
-      let aliases : (string, names) Hashtbl.t = Hashtbl.create 4 in (* the columns another name stands for: SELECT token AS t *)
+      let aliases : (string, group) Hashtbl.t = Hashtbl.create 4 in (* the columns another name stands for: SELECT token AS t *)
       let open_ : frame list ref = ref [] and depth = ref 0 and brackets = ref 0 in
       let later : (int, string array) Hashtbl.t = Hashtbl.create 4 in
+      (* the names of an expression as a group: the same one as long as they are the same (a AS b AS c AS d …) *)
+      let last = ref ([], nobody) in
+      let group (l : names) = if fst !last != l then last := (l, List.fold_left (fun g (n, _) -> put g n) nobody l); snd !last in
       let top () = List.hd !open_ in
       let is i text = i >= 0 && i < count && match toks.(i) with Word w -> String.uppercase_ascii w = text | Sign s -> s = text | Text _ | Quoted _ | Mark _ -> false in
       let push is_ (list : columns) =
@@ -273,10 +307,10 @@ let read sql =
         if not (is (i + 1) "(" || is (i + 1) "." || is (i - 1) "::") then (
           if t.query && t.tables = "" && t.names <> [] && is (i - 1) "AS" then (
             let key = String.uppercase_ascii name in
-            Hashtbl.replace aliases key (List.fold_left (fun l (n, _) -> add l n 0) (Option.value ~default:[] (Hashtbl.find_opt aliases key)) t.names));
+            Hashtbl.replace aliases key (join (group t.names) (Option.value ~default:nobody (Hashtbl.find_opt aliases key))));
           t.names <- add t.names name 0;
           t.fresh <- false)
-        else if is (i + 1) "(" && Mask.sensitive name then t.names <- add t.names name 0 (* set_password(?, ?) *)
+        else if is (i + 1) "(" && sensitive name then t.names <- add t.names name 0 (* set_password(?, ?) *)
       and word i w =
         let t = top () in
         let up = String.uppercase_ascii w in
@@ -364,8 +398,8 @@ let read sql =
       end_of_expression ();
       (* ---- what each expression has from those around it ---- *)
       let n = !used in
-      let around = Array.make (max n 1) [] and told = Array.make (max n 1) [] in
-      let memo : (int * int * bool, names) Hashtbl.t = Hashtbl.create 64 in
+      let around = Array.make (max n 1) nobody and told = Array.make (max n 1) nobody in
+      let memo : (int * int * bool, group) Hashtbl.t = Hashtbl.create 64 in
       let told_name s =
         if s <> "" && s.[0] = '\000' then
           match String.split_on_char ' ' (String.sub s 1 (String.length s - 1)) with
@@ -373,6 +407,26 @@ let read sql =
           | _ -> unknown
         else s
       in
+      let columns_of name = if Hashtbl.length aliases = 0 then None else Hashtbl.find_opt aliases (String.uppercase_ascii name) in
+      let meanings : (string, group) Hashtbl.t = Hashtbl.create 16 in
+      (* a name and all that it stands for, by way of others too: SELECT token AS t, t AS u *)
+      let meaning name =
+        match Hashtbl.find_opt meanings name with
+        | Some g -> g
+        | None ->
+            let next = Stdlib.Queue.create () in
+            let add g name =
+              match if Names.mem name g.known then Some g else Option.map (join g) (Hashtbl.find_opt meanings name) with
+              | Some g -> g
+              | None -> let more = put g name in if more != g then Stdlib.Queue.add name next; more
+            in
+            let rec go g = match Stdlib.Queue.take_opt next with None -> g | Some name -> go (match columns_of name with Some l when not (full g l) -> List.fold_left add g l.named | _ -> g) in
+            let g = go (add nobody name) in
+            Hashtbl.replace meanings name g;
+            g
+      in
+      (* (one that is there already came with all that it stands for) *)
+      let with_name g name = let name = told_name name in if Names.mem name g.known then g else if columns_of name = None then put g name else join g (meaning name) in
       for at = 0 to n - 1 do
         let e = !expressions.(at) in
         (* (what a bracket is in has a lower number, so it is known by now) *)
@@ -383,35 +437,19 @@ let read sql =
            let key = (e.inside, bracket, e.all) in
            around.(at) <-
              (match Hashtbl.find_opt memo key with
-              | Some l -> l
+              | Some g -> g
               | None ->
-                  let l = List.fold_left (fun l (name, from) -> if (bracket = 0 || from <> bracket) && (e.all || from <> 0) then add l (told_name name) 0 else l) around.(e.inside) outer in
-                  Hashtbl.replace memo key l;
-                  l));
-        told.(at) <- List.fold_left (fun l (s, _) -> let s = told_name s in if List.mem s l then l else s :: l) (List.map fst around.(at)) e.its;
-        (* what other names stand for *)
-        if Hashtbl.length aliases > 0 then
-          let rec go done_ (all : names) =
-            match List.nth_opt all done_ with
-            | None -> List.map fst all
-            | Some (n, _) -> go (done_ + 1) (match Hashtbl.find_opt aliases (String.uppercase_ascii n) with Some l -> List.fold_left (fun all (n, _) -> if List.mem_assoc n all then all else add all n 0) all l | None -> all)
-          in
-          told.(at) <- go 0 (List.map (fun n -> (n, 0)) told.(at))
+                  let g = List.fold_left (fun g (name, from) -> if (bracket = 0 || from <> bracket) && (e.all || from <> 0) then with_name g name else g) around.(e.inside) outer in
+                  Hashtbl.replace memo key g;
+                  g));
+        told.(at) <- List.fold_left (fun g (name, _) -> with_name g name) around.(at) e.its
       done;
-      let out = Array.make highest [] and seen = Array.make highest false in
-      let last = Array.make highest (-1) in
-      Array.iteri
-        (fun i t -> match t with
-          | Mark k ->
-              seen.(k - 1) <- true;
-              (* (a number may stand in thousands of places) *)
-              if last.(k - 1) <> places.(i) then (
-                last.(k - 1) <- places.(i);
-                let add l c = if List.mem c l then l else if List.length l <= most then c :: l else if List.mem unknown l then l else unknown :: l in
-                out.(k - 1) <- List.fold_left add out.(k - 1) told.(places.(i)))
-          | _ -> ())
-        toks;
-      Some (Array.mapi (fun k l -> if seen.(k) then List.rev l else [ unknown ]) out))
+      (* a value has the names of each expression it is in: its number may stand in thousands of places. One that isn't
+         in the statement, or in no expression of it (INSERT INTO t (a) ? VALUES (1)), can be anything. *)
+      let its = Array.make highest [] in
+      Array.iteri (fun i t -> match t with Mark k -> its.(k - 1) <- places.(i) :: its.(k - 1) | _ -> ()) toks;
+      let names at = if at < 0 then put nobody unknown else told.(at) in
+      Some (Array.map (fun l -> match List.sort_uniq compare l with [] -> [ unknown ] | first :: others -> (List.fold_left (fun g at -> join g (names at)) (names first) others).named) its))
 
 (** The columns of each of these values. A statement that has another number of them was misread, or is wrong, and then
     nothing is said about any of them. *)

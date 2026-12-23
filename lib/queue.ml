@@ -147,18 +147,18 @@ let start () =
     ignore (Sql.run "UPDATE lyn_jobs SET status = 'waiting' WHERE status = 'running'" []);
     ignore (Sql.run "DELETE FROM lyn_jobs WHERE status = 'done' AND created < ?" [ `Int (int_of_float (Unix.time ()) - (7 * 86400)) ])
   in
+  let failed e = Log.error "queue: %s" (Mask.error e) in
   let workers () =
     for _ = 1 to Config.int ~default:1 "QUEUE_WORKERS" do
       ignore
         (Thread.create
            (fun () ->
              while true do
-               (match work_one () with true -> () | false -> Thread.delay 0.3 | exception e -> Log.error "queue: %s" (Printexc.to_string e); Thread.delay 2.)
+               (match work_one () with true -> () | false -> Thread.delay 0.3 | exception e -> failed e; Thread.delay 2.)
              done)
            ())
     done
   in
-  let failed e = Log.error "queue: %s" (match e with Failure m -> m | e -> Printexc.to_string e) in
   if Hashtbl.length defs > 0 then
     match prepare () with
     | () -> workers ()

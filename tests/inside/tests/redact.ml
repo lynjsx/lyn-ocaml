@@ -29,12 +29,12 @@ let () = Test.case "secrets in the parts of a form with files, and in the fields
       ("name=\"token\"\n\nabc\n--b", "name=\"token\"\n\n" ^ m ^ "\n--b"); ("name=\"token\"\n\ncut o", "name=\"token\"\n\n" ^ m);
       ({|<input name="csrf_token" type="hidden" value="abc"><p>|}, {|<input name="csrf_token" type="hidden" value="|} ^ m ^ {|"><p>|}); ({|<meta name="api_key" content="abc">|}, {|<meta name="api_key" content="|} ^ m ^ {|">|});
       ({|<input name="password" value="cut o|}, {|<input name="password" value="|} ^ m) ];
-  stays P.redact_fields [ part "note" "a"; {|<input name="password">|}; {|<input name="password" value="">|}; {|name="password|}; {|name="password"|}; "name=\"password\"\r\nX: y"; {|filename="password" value="x"|}; {|<input value="x" name="title">|} ])
+  stays P.redact_fields [ part "note" "a"; {|<input name="password">|}; {|<input name="password" value="">|}; {|name="password|}; {|name="password"|}; "name=\"password\"\r\nX: y"; {|filename="password" value="x"|}; {|_name="password" value="x"|}; {|1name="password" value="x"|}; {|<input value="x" name="title">|} ])
 
 let () = Test.case "password hashes and signed tokens" (fun () ->
   each P.redact_tokens
     [ ("$2y$10$abc./def x", m ^ " x"); ("<b>$argon2id$v=19$m=1$a$b</b>", "<b>" ^ m ^ "</b>"); ("'$lyn$pbkdf2$1$a$b'", "'" ^ m ^ "'"); ("Bearer eyJhbGc.eyJzdWI.s-i_g;", "Bearer " ^ m ^ ";"); ("eyJa.b.", m) ];
-  stays P.redact_tokens [ "$5 and $2"; "costs $"; "eyJ"; "eyJabc"; "eyJabc.def"; "eyJ.a.b"; "eyJa..b"; "keyJa.b.c"; "_eyJa.b.c" ])
+  stays P.redact_tokens [ "$5 and $2"; "costs $"; "eyJ"; "eyJabc"; "eyJabc.def"; "eyJ.a.b"; "eyJa..b"; "keyJa.b.c"; "_eyJa.b.c"; "1eyJa.b.c" ])
 
 let () = Test.case "a request's own secrets, wherever they stand and however they are written" (fun () ->
   let s = Hashtbl.create 4 in

@@ -238,7 +238,7 @@ let sql_characters = 100_000
 let query_json secrets q : Json.t =
   let kept = fst (Mask.start ((4 * sql_characters) + 4) (forget secrets q.sql)) in
   let sql = match Mask.cut sql_characters kept with s when s = kept -> s | s -> s ^ " (cut at 100,000 characters)" in
-  let columns = Sql_columns.of_values q.sql (List.length q.bindings) in
+  let columns = Sql_columns.of_values q.sql (List.length q.bindings) and sensitive = Mask.sensitives () in
   let binding i (v : Sqlite.sql_val) =
     let of_ = columns.(i) in
     let text = match v with Text s -> Some s | Int n -> Some (Int64.to_string n) | _ -> None in

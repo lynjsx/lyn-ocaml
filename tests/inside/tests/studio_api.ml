@@ -258,6 +258,32 @@ let () = Test.case "numbers past 2^53 and the smallest one, the overview's error
       Unix.putenv "LYN_STUDIO_DATA" f;
       Test.same (S.project_files ()) [ "ui/pages/index.lyno" ]))
 
+let () = Test.case "the overview when a migration that runs as the database opens fails: the database is there all the same" (fun () ->
+  let opened = !Sql.opened and on_open = !Sql.on_open in
+  let file = Filename.temp_file "lyn-opens" ".sqlite" in
+  let d = Lyn.Sqlite.open_db file in
+  Lyn.Sqlite.exec_batch d "CREATE TABLE one (id INTEGER); CREATE TABLE two (id INTEGER)";
+  Lyn.Sqlite.close d;
+  Sql.opened := None;
+  Sql.on_open := (fun () -> failwith "002_bad.sql: syntax error");
+  Hashtbl.replace Lyn.Config.file "DATABASE" file;
+  Fun.protect
+    ~finally:(fun () ->
+      Option.iter Lyn.Sqlite.close !Sql.opened;
+      Sql.opened := opened;
+      Sql.on_open := on_open;
+      Hashtbl.remove Lyn.Config.file "DATABASE";
+      List.iter (fun s -> Lyn.Remote.remove (file ^ s)) [ ""; "-wal"; "-shm" ])
+    (fun () ->
+      let s, j = api "overview" in
+      Test.same (s, Json.get j "dbConnected", Json.get j "dbDriver", Json.get j "tablesCount") (200, Some (Json.Bool true), Some (Json.Str "sqlite"), Some (Json.Int 2L))))
+
+let () = Test.case "what Run now says of a run: one that goes on after the answer is no error" (fun () ->
+  let said status ms error = (S.how_it_went { status; ms; error }).body in
+  Test.same (List.map (fun (s, ms, e) -> said s ms e) [ ("ran", Some 1.234, None); ("running", None, None); ("failed", Some 2., Some "no tea"); ("skipped", None, Some "Not run") ])
+    [ {|{"ok":true,"status":"ran","durationMs":1.23,"error":null}|}; {|{"ok":true,"status":"running","durationMs":null,"error":null}|}; {|{"ok":false,"status":"failed","durationMs":2,"error":"no tea"}|};
+      {|{"ok":false,"status":"skipped","durationMs":null,"error":"Not run"}|} ])
+
 let () = Test.case "a cache that can't say its keys: Studio says why, and lists none" (fun () ->
   let module C = Lyn.Cache in
   let saved = !C.caches in
