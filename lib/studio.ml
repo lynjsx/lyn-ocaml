@@ -295,8 +295,7 @@ let overview () =
   (* the first thing the page asks for, and without it it shows nothing: a database that can't be reached is no error here *)
   let there = connected () in
   let count () = try Some (List.length (Sql.tables ())) with _ -> None in
-  (* (asked again when it is open all the same: what failed was a migration that runs as it opens) *)
-  let tables = if not there then None else match count () with None when !Sql.opened <> None -> count () | n -> n in
+  let tables = if there then count () else None in
   json
     (Obj
        [ ("root", Str (Sys.getcwd ())); ("navigation", Str (if App.it.spa then "spa" else "mpa")); ("filesCount", Json.int (List.length (list d "files")));
@@ -336,7 +335,7 @@ let builtin : Json.t =
          ("[@permission]", "[@permission \"tasks.edit\"]", "Needs the permission (lyn.json's \"roles\", or the Admin Console's Access Control): 403 otherwise");
          ("[@role]", "[@role \"admin\"]", "Only for users whose role is one of those named: 403 otherwise");
          ("[@rate_limit]", "[@rate_limit 5, 60]", "At most 5 calls in 60 seconds from one address: 429 otherwise");
-         ("[@public]", "[@server] [@public] let search q = ...", "For everybody, on purpose: a server function or endpoint without a guard is a mistake");
+         ("[@public]", "[@server] [@public] let search q = ...", "For everybody, on purpose: a server function without a guard is a mistake");
          ("Security headers", "(always on)", "Content-Security-Policy with a nonce per page, X-Content-Type-Options, X-Frame-Options, Referrer-Policy, and HSTS over HTTPS");
          ("Middleware.use", "Middleware.use ~name:\"timing\" (fun next r -> next r)", "Runs your function around every request") ])
 
@@ -443,19 +442,22 @@ let rec not_a_read ?(explained = false) s i =
   | _, ("INSERT" | "UPDATE" | "DELETE" | "REPLACE" | "CREATE" | "DROP" | "ALTER") -> Some "it changes the database"
   | _ -> Some "it isn't a SELECT"
 
+(** How long one of its statements may take. One that has no end would hold the database, and outlive the server. *)
+let query_seconds = ref 10.
+
 (** SQL Runner: one statement that only reads runs at once; anything else only with "Allow write queries" *)
 let db_query r =
   let b = body_json r in
   let sql = arg_string b "sql" and allow = arg_bool b "allowWrite" in
+  let too_long () = stop 422 (Printf.sprintf "Stopped after %g seconds: that is the most a statement has here" !query_seconds) in
   connection (arg_string b "connection");
   need_database ();
   if sql = "" then error 400 "SQL query is required"
   else
-    let db = Sql.db () in
     let problem =
       match not_a_read sql 0 with
       | Some p -> Some p
-      | None -> let count, readonly = Sqlite.inspect db sql in if count > 1 then Some "it is more than one statement" else if not readonly then Some "it changes the database" else None
+      | None -> let count, readonly = Sql.looking ~apart:true (fun () -> Sql.using (fun db -> Sqlite.inspect db sql)) in if count > 1 then Some "it is more than one statement" else if not readonly then Some "it changes the database" else None
     in
     let ms t0 = Json.Float (round2 ((Unix.gettimeofday () -. t0) *. 1000.)) in
     match problem with
@@ -463,13 +465,16 @@ let db_query r =
     | Some _ ->
         let t0 = Unix.gettimeofday () in
         let changed = ref 0 in
-        let run () = Sqlite.with_lock db (fun () -> let before = Sqlite.total_changes db in Sql.batch sql; changed := Sqlite.total_changes db - before) in
-        if snd (Sql.without_leftovers run) then error 422 "Nothing was kept: this began a transaction and didn't end it, so it was rolled back. End it with COMMIT"
+        let run () = Sql.using (fun db -> let before = Sqlite.total_changes db in Sqlite.limited db !query_seconds (fun () -> Sql.batch sql); changed := Sqlite.total_changes db - before) in
+        if (try snd (Sql.without_leftovers run) with Sqlite.Too_long -> too_long ()) then error 422 "Nothing was kept: this began a transaction and didn't end it, so it was rolled back. End it with COMMIT"
         else json (Obj [ ("type", Str "statement"); ("affected", Json.int !changed); ("durationMs", ms t0) ])
     | None ->
         let t0 = Unix.gettimeofday () in
-        let rows = Sql.all sql [] row_json in
-        json (Obj [ ("type", Str "select"); ("rows", Arr (List.filteri (fun i _ -> i < 200) rows)); ("count", Json.int (List.length rows)); ("durationMs", ms t0) ])
+        (* on a connection of its own, so that the app's requests don't wait for it. Only the rows that are shown are kept. *)
+        let rows, count =
+          try Sql.looking ~apart:true (fun () -> Sql.using (fun db -> Sqlite.limited db !query_seconds (fun () -> Sqlite.query_first db 200 sql []))) with Sqlite.Too_long -> too_long ()
+        in
+        json (Obj [ ("type", Str "select"); ("rows", Arr (List.map (fun cells -> row_json { Sql.cells }) rows)); ("count", Json.int count); ("durationMs", ms t0) ])
 
 (** The migrations of database/migrations, after those of Sql.migrate in the app's code *)
 let migration_list () : Json.t =
@@ -689,14 +694,17 @@ let ui_crud r =
   | "" -> error 400 "Model or table name is required"
   | model ->
       let fields = arg_string b "fields" in
-      let table = Crud.table_name model in
-      let fields = if fields <> "" then Some (Crud.parse_fields fields) else if connected () && List.mem table (tables ()) then Some (Crud.of_columns (columns table)) else None in
+      let there = Crud.existing_table (tables ()) model in
+      let table = match there with Some t -> t | None -> Crud.table_name model in
+      let fields = if fields <> "" then Some (Crud.parse_fields fields) else None in
       let virtual_ = arg_bool b "virtual" in
-      let g = Crud.generate ~pages:App.it.pages ~model ?fields ~virtual_ ~auth:(arg_bool b "auth") ~force:(arg_bool b "force") () in
+      let g = Crud.generate ~pages:App.it.pages ~table ?columns:(Option.map columns there) ?fields ~virtual_ ~auth:(arg_bool b "auth") ~force:(arg_bool b "force") () in
+      let left : (string * Json.t) list = if g.left = [] then [] else [ ("leftOut", Arr (List.map (fun (n, why) -> Json.Obj [ ("name", Str n); ("reason", Str why) ]) g.left)) ] in
       json
         (Obj
-           [ ("ok", Bool true); ("path", Str (rel g.path)); ("component", Str g.component); ("table", Str g.table); ("route", Str g.route);
-             ("mode", Str (if virtual_ then "VirtualList" else "Paginated DataTable")) ])
+          ([ ("ok", Json.Bool true); ("path", Str (rel g.path)); ("component", Str g.component); ("table", Str g.table); ("route", Str g.route);
+             ("mode", Str (if virtual_ then "VirtualList" else "Paginated DataTable")) ]
+           @ left))
 
 (* a link out of the project (ui/x.lyno -> /somewhere/else.lyno) isn't the project's to give away *)
 let inside_root file =
@@ -786,7 +794,7 @@ let answer (r : Http.Request.t) =
       else if cross_origin r then error 403 "Cross-origin requests to Lyn Studio are not allowed"
       else
         (* only exactly true lets in: Studio runs SQL and signs in as anyone *)
-        let who = match !guard with Some g -> (try g r with _ -> false) | None -> Local_visitor.is_local r in
+        let who = match !guard with Some g -> (try g r with e -> Log.error "studio guard: %s" (Mask.error e); false) | None -> Local_visitor.is_local r in
         if not who then error 403 (if !guard <> None then "Forbidden" else "Lyn Studio is restricted to localhost unless an explicit guard is configured" ^ Local_visitor.reason r)
         else
           let sub = String.sub r.path (String.length prefix) (String.length r.path - String.length prefix) in
@@ -794,7 +802,9 @@ let answer (r : Http.Request.t) =
           else if String.starts_with ~prefix:"/api/" sub then (
             (* somebody looks: what Studio keeps of mails and runs is kept for another day *)
             Activity.renew ();
-            match api (String.sub sub 5 (String.length sub - 5)) r with
+            let act () = api (String.sub sub 5 (String.length sub - 5)) r in
+            (* whoever looks changes nothing: the migrations that wait still do *)
+            match if r.meth = "GET" || r.meth = "HEAD" then Sql.looking act else act () with
             | a -> a
             | exception Answer a -> a
             | exception e -> error 500 (Mask.text_of e))

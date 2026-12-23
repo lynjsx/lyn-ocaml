@@ -36,6 +36,8 @@ string_of_float x
 string_of_float (float_of_int n)
 string_of_float (x /. 3.0)
 string_of_float 1e15
+(let f = x /. 3.0 in let s = Printf.sprintf "%.15g" f in if float_of_string s = f then s else Printf.sprintf "%.17g" f)
+(let f = 12345678901.55 +. x in let s = Printf.sprintf "%.15g" f in if float_of_string s = f then s else Printf.sprintf "%.17g" f)
 string_of_int (n * 1000000)
 Printf.sprintf "%d|%5d|%-5d|%05d|%+d" n n n n n
 Printf.sprintf "%.2f|%8.3f|%f|%-8.1f|%08.2f" x x x x (-.x)

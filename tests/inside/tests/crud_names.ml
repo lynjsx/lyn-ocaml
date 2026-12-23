@@ -27,16 +27,44 @@ let () = Test.case "tables, components and records from a model's name" (fun () 
   Test.same (List.map K.ml [ "done"; "type"; "end"; "state"; "key"; "title" ]) [ "done_"; "type_"; "end_"; "state_"; "key_"; "title" ];
   Test.same (List.map K.label [ "first_name"; "_x__y_"; "a" ]) [ "First Name"; "X Y"; "A" ])
 
+let col ?(null = false) ?default ?(pk = false) name ty : Json.t =
+  Obj [ ("name", Str name); ("type", Str ty); ("nullable", Bool null); ("default", match default with Some d -> Str d | None -> Null); ("pk", Bool pk) ]
+let id = col "id" "INTEGER" ~pk:true ~null:true
+let fields_of ?named cols = K.of_table ?named "things" (id :: cols)
+
 let () = Test.case "the fields of a table that is there, by their SQL types" (fun () ->
-  let col name ty = Json.Obj [ ("name", Str name); ("type", Str ty) ] in
-  Test.same
-    (K.of_columns
-       [ col "id" "INTEGER"; col "title" "VARCHAR(80)"; col "qty" "int"; col "is_on" "BOOLEAN"; col "price" "DECIMAL(10,2)"; col "w" "double precision"; col "r" "REAL"; col "f" "FLOAT";
-         col "n" "NUMERIC"; col "due" "DATETIME"; col "email" "TEXT"; col "Bad Name" "TEXT"; col "x" ""; Json.Obj [ ("name", Str "nameless_type") ] ])
-    [ ("title", "string"); ("qty", "int"); ("is_on", "bool"); ("price", "float"); ("w", "float"); ("r", "float"); ("f", "float"); ("n", "float"); ("due", "date"); ("email", "email"); ("x", "string");
-      ("nameless_type", "string") ])
+  let fields, left = fields_of
+       [ col "title" "VARCHAR(80)"; col "qty" "int"; col "is_on" "BOOLEAN"; col "price" "DECIMAL(10,2)"; col "w" "double precision"; col "r" "REAL"; col "f" "FLOAT";
+         col "n" "NUMERIC"; col "due" "date"; col "at" "DATETIME"; col "email" "TEXT"; col "x" "" ] in
+  Test.same (List.map (fun (f : K.field) -> (f.name, f.kind)) fields)
+    [ ("title", "string"); ("qty", "int"); ("is_on", "bool"); ("price", "float"); ("w", "float"); ("r", "float"); ("f", "float"); ("n", "float"); ("due", "date"); ("at", "string"); ("email", "email"); ("x", "string") ];
+  Test.same left [];
+  let fields, _ = fields_of [ col "a" "TEXT" ~null:true; col "b" "TEXT" ~default:"''"; col "c" "TEXT" ] in
+  Test.same (List.map (fun (f : K.field) -> (f.null, f.needed)) fields) [ (true, true); (false, false); (false, true) ])
+
+let () = Test.case "what a page of a table that is there leaves out, and says so" (fun () ->
+  let fields, left = fields_of [ col "name" "TEXT"; col "password_hash" "TEXT"; col "remember_token" "TEXT" ~null:true; col "api_key" "TEXT" ~default:"''"; col "unit price" "REAL"; col "photo" "BLOB" ~null:true; col "_" "TEXT" ~null:true ] in
+  Test.same (List.map (fun (f : K.field) -> f.name) fields, List.map fst left) ([ "name" ], [ "password_hash"; "remember_token"; "api_key"; "unit price"; "photo"; "_" ]);
+  let why n = List.assoc n left in
+  Test.check "a secret's name" (List.for_all (fun n -> Test.contains (why n) "a secret's") [ "password_hash"; "remember_token"; "api_key" ]);
+  Test.same (List.filter (fun (_, w) -> Test.contains w "NOT NULL") left |> List.map fst) [ "password_hash"; "unit price" ];
+  Test.check "bytes, and a name" (Test.contains (why "photo") "bytes" && Test.contains (why "unit price") "its name isn't one");
+  (* what the developer names is taken as named *)
+  let fields, left = fields_of ~named:[ ("password_hash", "string") ] [ col "name" "TEXT"; col "password_hash" "TEXT"; col "born" "DATE" ~null:true ] in
+  Test.same (List.map (fun (f : K.field) -> f.name) fields, List.map fst left) ([ "password_hash" ], [ "name" ]);
+  Test.check "a column that isn't there" (Test.contains (refused (fun () -> fields_of ~named:[ ("nmae", "string") ] [ col "name" "TEXT" ])) "has no column nmae"))
+
+let () = Test.case "a table that has no id to find a row by" (fun () ->
+  List.iter (fun cols -> Test.check "refused" (Test.contains (refused (fun () -> K.of_table "things" cols)) "The table things has no column id INTEGER PRIMARY KEY"))
+    [ []; [ col "name" "TEXT" ]; [ col "id" "TEXT" ~pk:true ]; [ col "id" "INTEGER" ]; [ col "id" "INT" ~pk:true ]; [ id; col "shop" "INTEGER" ~pk:true ]; [ col "code" "INTEGER" ~pk:true ] ];
+  Test.same (fst (K.of_table "things" [ col "ID" "integer" ~pk:true ])) [])
+
+let () = Test.case "the table that a model means" (fun () ->
+  Test.same (List.map (fun m -> K.existing_table [ "posts"; "post"; "odd"; "Users"; "city"; "boxes"; "Big Box"; "order_item" ] m) [ "post"; "Post"; "posts"; "odd"; "Odds"; "user"; "Cities"; "city"; "OrderItem"; "order_items"; "big box"; "none"; "" ])
+    [ Some "post"; Some "post"; Some "posts"; Some "odd"; Some "odd"; Some "users"; Some "city"; Some "city"; Some "order_item"; Some "order_item"; None; None; None ])
 
 let () = Test.case "what a field becomes in the page" (fun () ->
   Test.same (List.map K.ml_type [ "int"; "float"; "bool"; "date"; "email"; "text" ]) [ "int"; "float"; "bool"; "string"; "string"; "string" ];
   Test.same (List.map K.sql_type [ "int"; "bool"; "float"; "string" ]) [ "INTEGER NOT NULL DEFAULT 0"; "INTEGER NOT NULL DEFAULT 0"; "REAL NOT NULL DEFAULT 0"; "TEXT NOT NULL DEFAULT ''" ];
-  Test.same (List.map (fun k -> List.length (K.rules ("f", k))) [ "string"; "text"; "email"; "date"; "int"; "float"; "bool" ]) [ 1; 1; 1; 1; 1; 1; 0 ])
+  Test.same (List.map (fun k -> List.length (K.rules (K.new_field ("f", k)))) [ "string"; "text"; "email"; "date"; "int"; "float"; "bool" ]) [ 1; 1; 1; 1; 1; 1; 0 ];
+  Test.same_text (K.in_comment "a *) \"{|\n'") "a _) __|__")

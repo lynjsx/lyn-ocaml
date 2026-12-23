@@ -7,10 +7,12 @@ import { app, ask, check, done, freePort, rpc, run, same, serve } from './lib.mj
 const dir = app('crud', {
   'ui/pages/index.lyno': '[@route "GET", "/"]\nlet Index () = <p>crud</p>\n',
   'accounts.ml': 'let () = Auth.users (fun id -> if id = "1" then Some (Auth.user ~id ~name:"ann" ~role:"clerk" ()) else None)\n',
-  'database/migrations/001_things.sql': 'CREATE TABLE things (id INTEGER PRIMARY KEY, title TEXT, qty INTEGER, price REAL, cost NUMERIC, done BOOLEAN, due DATE, email TEXT, "Bad Name" TEXT);\n\n-- down\nDROP TABLE things;\n',
+  'database/migrations/001_things.sql': `CREATE TABLE things (id INTEGER PRIMARY KEY, title TEXT, qty INTEGER, price REAL, cost NUMERIC, done BOOLEAN, due DATE, email TEXT, "Bad Name" TEXT);\nINSERT INTO things (title) VALUES (NULL);\nINSERT INTO things VALUES (2, 'Tab le', 7, 12345678901.55, 0.1, 0, '2026-12-24', NULL, NULL);\nCREATE TABLE odd (id INTEGER PRIMARY KEY, name TEXT NOT NULL, note TEXT NOT NULL DEFAULT \'\', code STRING, at DATETIME);\nINSERT INTO odd VALUES (1, 'one', '', '+63917', 5);\nCREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT NOT NULL, email TEXT, password_hash TEXT NOT NULL, api_token TEXT);\nINSERT INTO users VALUES (1, 'Ann', 'ann@example.com', 'HASH-of-ann', 'TOKEN-of-ann');\nCREATE TABLE codes (code TEXT PRIMARY KEY, name TEXT);\nCREATE TABLE lists (id INTEGER PRIMARY KEY, name TEXT NOT NULL);\n\n-- down\nDROP TABLE things;\n`,
 }, { name: 'crud' });
 const S = { 'X-Lyn-Studio': '1', 'Content-Type': 'application/json' };
 const s = await serve(dir, await freePort(), { env: { LYN_ENV: '' } });
+// an option as the page's code has it: {"$": "Some", "a": [x]} is x
+const plain = rows => rows.map(r => Object.fromEntries(Object.entries(r).map(([k, v]) => [k, v?.$ === 'None' ? null : v?.$ === 'Some' ? v.a[0] : v])));
 const crud = body => ask(s, '/_lyn/studio/api/ui/crud', { method: 'POST', headers: S, body: JSON.stringify(body) });
 try {
   const notYet = await ask(s, '/_lyn/studio/api/migrations/run', { method: 'POST', headers: S, body: '{}' });
@@ -47,9 +49,19 @@ try {
   check(tables.connected && ['things', 'blog_posts'].every(t => tables.tables.some(x => x.name === t)), 'its table and the migration\'s are there', tables);
   const again = await ask(s, '/_lyn/studio/api/migrations/run', { method: 'POST', headers: S, body: '{}' });
   same([again.status, again.json.applied, again.json.migrations.find(m => m.migration === '001_things.sql')?.status], [200, [], 'ran'], 'nothing left to run', again.json);
-  same((await crud({ model: 'things' })).json.table, 'things', 'the fields of a table that is there');
+  const made = await crud({ model: 'things' });
+  same([made.json.table, made.json.leftOut?.map(l => l.name)], ['things', ['Bad Name']], 'the fields of a table that is there, and which column it leaves out');
   const things = fs.readFileSync(path.join(dir, 'ui/pages/things.lyno'), 'utf8');
-  check(things.includes('type thing = { id : int; title : string; qty : int; price : float; cost : float; done_ : bool; due : string; email : string }') && !things.includes('Bad Name'), 'by their SQL types; a column that isn\'t a name is left out', things.slice(0, 900));
+  check(things.includes('type thing = { id : int; title : string option; qty : int option; price : float option; cost : float option; done_ : bool option; due : string option; email : string option }') && things.includes('   Bad Name: its name') && !things.includes('Sql.migrate'), 'by their SQL types; a column that isn\'t a name is left out, and named; the table isn\'t made again', things.slice(0, 900));
+  for (const [model, table] of [['odd', 'odd'], ['User', 'users'], ['lists', 'lists']]) same((await crud({ model })).json.table, table, `${model}: the table ${table} that is there`);
+  const users = fs.readFileSync(path.join(dir, 'ui/pages/users.lyno'), 'utf8');
+  check(/^   password_hash: its name is a secret's.*NOT NULL.*a new row can't be saved/m.test(users) && /^   api_token: its name is a secret's/m.test(users) && users.match(/password_hash|api_token/g).length === 2, 'columns of secrets are named in a comment, and nowhere else', users.slice(0, 1200));
+  for (const [body, re] of [[{ model: 'codes' }, /The table codes has no column id INTEGER PRIMARY KEY/], [{ model: 'odd', fields: 'nmae', force: true }, /The table odd is there already and has no column nmae/]]) {
+    const r = await crud(body);
+    check(r.status >= 400 && re.test(r.json.error), `refused: ${JSON.stringify(body)}`, r.json);
+  }
+  const before = fs.readFileSync(path.join(dir, 'ui/pages/cities.lyno'), 'utf8').match(/let \(\) =\n  Sql\.migrate\n.*\n.*\n\n/)[0];
+  same([(await crud({ model: 'city', virtual: true, auth: true, force: true })).status, fs.readFileSync(path.join(dir, 'ui/pages/cities.lyno'), 'utf8').includes(before)], [200, true], 'written anew, a page keeps what made its table: another computer needs it');
   const M = 'Ui.Pages.Blog_posts.';
   const form = { title: 'Hello', body: 'Long text', views: '7', rating: '4.5', live: '1', published: '2026-12-22', contact: 'ann@example.com', type: 'note', end: 'x' };
   const asList = o => Object.entries(o);
@@ -64,6 +76,32 @@ try {
   same((await rpc(s, M + 'delete_blog_post', [row.id])).status, 200, 'and deleted');
   same((await rpc(s, M + 'delete_blog_post', [row.id])).status, 422, 'not twice');
   same((await rpc(s, 'Ui.Pages.Cities.list_cities', ['', 'name', 'ASC', 1, 1000])).status, 401, 'the signed-in-only list');
-  same((await page('/things')).status, 200, 'the page of a table that was there');
+  same((await page('/things')).status, 200, 'the page of a table that was there, whose rows have NULLs');
+  const T = 'Ui.Pages.Things.', things_ = async () => plain((await rpc(s, T + 'list_things', ['', 'id', 'ASC', 1, 15])).json.result.things_rows);
+  const [empty, full] = await things_();
+  same(empty, { id: 1, title: null, qty: null, price: null, cost: null, done_: null, due: null, email: null }, 'NULL is read as nothing');
+  // a form sends every field, as its page wrote it: with the name changed, the others are what they were
+  const form2 = { title: 'Table', qty: '7', price: '12345678901.55', cost: '0.1', done: '0', due: '2026-12-24', email: '' };
+  same((await rpc(s, T + 'save_thing', [2, asList(form2)])).status, 200, 'a row is saved with what was empty left empty');
+  same((await things_())[1], { ...full, title: 'Table' }, 'and only what was changed is changed');
+  same((await rpc(s, T + 'save_thing', [1, asList({ title: '', qty: '', price: '', cost: '', done: '', due: '', email: '' })])).status, 200, 'nothing has to be filled in that may be NULL');
+  same((await things_())[0], empty, 'and stays NULL');
+  check((await page('/things')).text.includes('12345678901.55'), 'a number is shown with all its digits');
+  for (const [k, vs] of [['qty', ['0x10', '1_000', '0b11', '1.5', '٣', '-']], ['price', ['0x1p3', '1_0', 'nan', 'inf', '1e999', 'e']], ['due', ['24.12.2026']], ['email', ['nobody']]])
+    for (const v of vs) same((await rpc(s, T + 'save_thing', [2, asList({ ...form2, [k]: v })])).status, 422, `${k}: ${v} isn't one`);
+  for (const [k, v, want] of [['qty', ' -08 ', -8], ['price', '-1.5e3', -1500]]) { await rpc(s, T + 'save_thing', [2, asList({ ...form2, [k]: v })]); same((await things_())[1][k], want, `${k}: "${v}"`); }
+  same((await page('/odd')).status, 200, 'the page of a table with a singular name');
+  const O = 'Ui.Pages.Odd.';
+  const [odd] = plain((await rpc(s, O + 'list_odd', ['', 'id', 'ASC', 1, 15])).json.result.odd_rows);
+  same([odd.name, odd.note, odd.at], ['one', '', '5'], 'a text is a text, whatever SQLite keeps it as');
+  same([(await rpc(s, O + 'save_odd', [1, asList({ name: 'two', note: '', code: '', at: '' })])).status, (await rpc(s, O + 'save_odd', [1, asList({ name: '', note: '', code: '', at: '' })])).status], [200, 422], 'a column with a default may stay empty; one without may not');
+  same((await page('/users')).status, 200, 'the page of the users');
+  const U = await rpc(s, 'Ui.Pages.Users.list_users', ['', 'id', 'ASC', 1, 15]);
+  same([plain(U.json.result.users_rows), /HASH|TOKEN/.test(U.text + (await page('/users')).text)], [[{ id: 1, name: 'Ann', email: 'ann@example.com' }], false], 'no hash and no token in what a visitor gets');
+  same((await rpc(s, 'Ui.Pages.Users.list_users', ['HASH', 'password_hash', 'ASC', 1, 15])).json.result.users_total, 0, 'nor by searching for it');
+  same((await page('/lists')).status, 200, 'a table whose rows have the name of a type of OCaml');
+  // named by the developer, it is taken
+  same((await crud({ model: 'users', fields: 'name, api_token', force: true })).json.leftOut?.map(l => l.name), ['password_hash'], 'a secret that the developer names is taken; what a new row needs is named');
+  check(fs.readFileSync(path.join(dir, 'ui/pages/users.lyno'), 'utf8').includes('api_token : string option'), 'as named');
 } finally { await s.stop(); }
 done('crud');

@@ -81,8 +81,18 @@ let table_name model =
 
 let camel s = String.concat "" (List.map String.capitalize_ascii (List.filter (fun w -> w <> "") (String.split_on_char '_' s)))
 
+let component_of table = camel table ^ "Page"
+
 (** "BlogPost" and "blog_posts" are "BlogPostsPage" *)
-let component_name model = camel (table_name model) ^ "Page"
+let component_name model = component_of (table_name model)
+
+(** The table a model means: of those that are there the one with this very name, then the one of its plural, then of its
+    singular; else the new one it gets. SQL takes small and capital letters of a table's name as the same. *)
+let existing_table tables model =
+  let small = List.filter is_name (List.map String.lowercase_ascii tables) in
+  let given = String.lowercase_ascii (String.trim model) and s = snake model in
+  let last f = match List.rev (String.split_on_char '_' s) with l :: rest when l <> "" -> String.concat "_" (List.rev (f l :: rest)) | _ -> s in
+  List.find_opt (fun t -> List.mem t small) [ given; s; last plural; last singular ]
 
 (* ---- what the page is made of *)
 
@@ -100,6 +110,9 @@ let ml name = if List.mem name keywords then name ^ "_" else name
 let label name =
   String.concat " " (List.map String.capitalize_ascii (List.filter (fun w -> w <> "") (String.split_on_char '_' name)))
 
+(* A column's name can be any text: in a comment it must not end it, nor begin another or a string *)
+let in_comment n = String.map (fun c -> match c with '*' | '"' | '\'' | '{' | '\n' | '\r' -> '_' | c -> c) n
+
 let quoted name = "\\\"" ^ name ^ "\\\""
 
 let sql_type = function
@@ -107,42 +120,47 @@ let sql_type = function
   | "float" -> "REAL NOT NULL DEFAULT 0"
   | _ -> "TEXT NOT NULL DEFAULT ''"
 
+(** A field of the page: its name and kind; whether NULL is a value of it, and whether it has to be filled in. Which
+    limit a text has isn't known of a table that is there: its longest texts must be saved again as they are. *)
+type field = { name : string; kind : string; null : bool; needed : bool; short : bool }
+
+let new_field (name, kind) = { name; kind; null = false; needed = true; short = true }
+
 let ml_type = function "int" -> "int" | "float" -> "float" | "bool" -> "bool" | _ -> "string"
 
 let read = function "int" -> "Sql.int" | "float" -> "Sql.float" | "bool" -> "Sql.bool" | _ -> "Sql.text"
 
 (* How a row shows the value, in OCaml that runs in the browser too *)
-let shown kind v =
-  match kind with
-  | "int" -> "string_of_int " ^ v
-  | "float" -> "Printf.sprintf \"%.12g\" " ^ v
-  | "bool" -> "(if " ^ v ^ " then \"Yes\" else \"No\")"
-  | _ -> v
+let shown_as ~yes ~no kind v =
+  match kind with "int" -> "string_of_int " ^ v | "float" -> "decimal " ^ v | "bool" -> Printf.sprintf "(if %s then %S else %S)" v yes no | _ -> v
+
+let text_of ~yes ~no f v = if f.null then Printf.sprintf "(match %s with Some v -> %s | None -> \"\")" v (shown_as ~yes ~no f.kind "v") else shown_as ~yes ~no f.kind v
+
+let shown = text_of ~yes:"Yes" ~no:"No"
 
 (* The value for SQL, from the text of the form *)
-let sql_value (name, kind) =
-  let f = Printf.sprintf "(field %S)" name in
-  match kind with
-  | "int" -> "`Int (whole " ^ f ^ ")"
-  | "float" -> "`Float (number " ^ f ^ ")"
-  | "bool" -> "`Bool (" ^ f ^ " = \"1\")"
-  | _ -> "`Text " ^ f
+let sql_value f =
+  let value t = match f.kind with "int" -> "`Int (whole " ^ t ^ ")" | "float" -> "`Float (number " ^ t ^ ")" | "bool" -> "`Bool (" ^ t ^ " = \"1\")" | _ -> "`Text " ^ t in
+  if f.null then Printf.sprintf "(match field %S with \"\" -> `Null | v -> %s)" f.name (value "v") else value (Printf.sprintf "(field %S)" f.name)
 
-let rules (name, kind) =
-  let l = label name and f = Printf.sprintf "(field %S)" name in
-  match kind with
-  | "string" -> [ Printf.sprintf "(%S, Validate.required %s); (%S, Validate.at_most 255 %s)" l f l f ]
-  | "text" -> [ Printf.sprintf "(%S, Validate.at_most 20000 %s)" l f ]
-  | "email" -> [ Printf.sprintf "(%S, Validate.email %s); (%S, Validate.at_most 255 %s)" l f l f ]
-  | "date" -> [ Printf.sprintf "(%S, Validate.date %s)" l f ]
-  | "int" -> [ Printf.sprintf "(%S, is_whole %s)" l f ]
-  | "float" -> [ Printf.sprintf "(%S, is_number %s)" l f ]
+let rules f =
+  let l = label f.name in
+  (* what may be left empty has no rule then *)
+  let rule r = if f.null || not f.needed then Printf.sprintf "(%S, match field %S with \"\" -> None | v -> %s v)" l f.name r else Printf.sprintf "(%S, %s (field %S))" l r f.name in
+  let most = Printf.sprintf "(%S, Validate.at_most %d (field %S))" l (if f.short then 255 else 20000) f.name in
+  match f.kind with
+  | "string" -> if f.needed && not f.null then [ rule "Validate.required" ^ "; " ^ most ] else [ most ]
+  | "text" -> [ Printf.sprintf "(%S, Validate.at_most 20000 (field %S))" l f.name ]
+  | "email" -> [ rule "Validate.email" ^ "; " ^ most ]
+  | "date" -> [ rule "Validate.date" ]
+  | "int" -> [ rule "is_whole" ]
+  | "float" -> [ rule "is_number" ]
   | _ -> []
 
 let input_style = "padding:6px 8px;border:1px solid #cbd5e1;border-radius:6px;font:13px inherit;background:#fff"
 
 (* The field of the form: it shows the draft and changes it *)
-let input (name, kind) =
+let input { name; kind; null; _ } =
   let common = Printf.sprintf "name=%S aria-label=%S" name (label name) in
   let text_input typ extra =
     Printf.sprintf "<input type=%S %s%s value={value %S} onInput={fun e -> set %S (Event.value e)} style=%S />" typ common extra name name
@@ -153,6 +171,9 @@ let input (name, kind) =
     | "text" ->
         Printf.sprintf "<textarea %s rows=\"3\" value={value %S} onInput={fun e -> set %S (Event.value e)} style=%S></textarea>" common name
           name input_style
+    | "bool" when null ->
+        Printf.sprintf "<select %s value={value %S} onChange={fun e -> set %S (Event.value e)} style=%S><option value=\"\"></option><option value=\"1\">Yes</option><option value=\"0\">No</option></select>"
+          common name name input_style
     | "bool" ->
         Printf.sprintf "<input type=\"checkbox\" %s checked={value %S = \"1\"} onChange={fun e -> set %S (if Event.checked e then \"1\" else \"\")} />"
           common name name
@@ -167,16 +188,20 @@ let input (name, kind) =
     (if kind = "text" then ";grid-column:1/-1" else "")
     (label name) field
 
-let source ~file ~table ~component ~fields ~virtual_ ~auth =
+(* Names of OCaml's own types: a row of the table "lists" is a list_row *)
+let taken = [ "int"; "float"; "bool"; "string"; "list"; "option"; "unit"; "char"; "array"; "bytes"; "exn"; "result"; "ref" ]
+
+(** made: the OCaml that makes the table (none for one that is there); left: its columns that the page doesn't have, and why *)
+let page ~file ~table ~component ~fields ~virtual_ ~auth ~made ~left =
   if not (is_name table) then failwith (Printf.sprintf "%S isn't a name for a table" table);
-  let fields = List.filter (fun (n, _) -> n <> "id") fields in
+  let fields = List.filter (fun f -> f.name <> "id") fields in
   List.iter
-    (fun (n, k) ->
+    (fun { name = n; kind = k; _ } ->
       if not (is_name n) || n = "_" then failwith (Printf.sprintf "%S isn't a field name" n);
       if not (List.mem k types) then failwith (Printf.sprintf "%s: %S isn't a type" n k))
     fields;
   let one = singular table in
-  let row_type = one in
+  let row_type = if List.mem one keywords || List.mem one taken then one ^ "_row" else one in
   let found_type = table ^ "_found" in
   let list_fn = "list_" ^ table and save_fn = "save_" ^ one and delete_fn = "delete_" ^ one in
   let title = label table and one_label = String.capitalize_ascii (String.concat " " (String.split_on_char '_' one)) in
@@ -192,31 +217,28 @@ let source ~file ~table ~component ~fields ~virtual_ ~auth =
     (if virtual_ then "a list that puts only the rows in view into the page, with search and sorting" else "search, sorting and pages");
   p "   them, and delete. Search, sorting and %s are done by SQL. It is yours to change. *)\n\n" (if virtual_ then "the first 1000 rows" else "pages");
   if auth then p "(* [@auth]: whoever is signed in may see and change every row. Put the owner into the WHERE if rows are someone's. *)\n\n";
-  p "let () =\n  Sql.migrate\n    [ ( \"crud_%s_001\",\n        \"CREATE TABLE IF NOT EXISTS %s (id INTEGER PRIMARY KEY%s)\" ) ]\n\n" table table
-    (sep "" (List.map (fun (n, k) -> ", " ^ quoted n ^ " " ^ sql_type k) fields));
-  p "type %s = { id : int%s }\n\n" row_type (sep "" (List.map (fun (n, k) -> Printf.sprintf "; %s : %s" (ml n) (ml_type k)) fields));
+  if left <> [] then p "(* Columns of the table that this page leaves out:\n%s *)\n\n" (sep "\n" (List.map (fun (n, why) -> Printf.sprintf "   %s: %s" (in_comment n) why) left));
+  if made <> "" then p "%s\n\n" made;
+  p "type %s = { id : int%s }\n\n" row_type (sep "" (List.map (fun f -> Printf.sprintf "; %s : %s%s" (ml f.name) (ml_type f.kind) (if f.null then " option" else "")) fields));
   p "type %s = { %s_rows : %s list; %s_total : int; %s_page : int; %s_last : int }\n\n" found_type table row_type table table table;
-  p "let %s_of r = { id = Sql.int r \"id\"%s }\n\n" row_type (sep "" (List.map (fun (n, k) -> Printf.sprintf "; %s = %s r %S" (ml n) (read k) n) fields));
-  p "(* The columns: (key, heading) *)\nlet columns = [ %s ]\n\n" (sep "; " (List.map (fun (n, _) -> Printf.sprintf "(%S, %S)" n (label n)) fields));
+  p "let %s_of r = { id = Sql.int r \"id\"%s }\n\n" row_type
+    (sep "" (List.map (fun f -> Printf.sprintf "; %s = %s%s r %S" (ml f.name) (if f.null then "Sql.opt " else "") (read f.kind) f.name) fields));
+  if List.exists (fun f -> f.kind = "float") fields then
+    p "(* A number with the digits that make it, so that saving a form changes none that wasn't touched *)\nlet decimal f = let s = Printf.sprintf \"%%.15g\" f in if float_of_string s = f then s else Printf.sprintf \"%%.17g\" f\n\n";
+  p "(* The columns: (key, heading) *)\nlet columns = [ %s ]\n\n" (sep "; " (List.map (fun { name = n; _ } -> Printf.sprintf "(%S, %S)" n (label n)) fields));
   p "(* The form of a row: (key, text) *)\nlet draft_of (row : %s) = [ %s ]\n\n" row_type
     (sep "; "
        (List.map
-          (fun (n, k) ->
-            let v = "row." ^ ml n in
-            Printf.sprintf "(%S, %s)" n
-              (match k with
-              | "int" -> "string_of_int " ^ v
-              | "float" -> "Printf.sprintf \"%.12g\" " ^ v
-              | "bool" -> "if " ^ v ^ " then \"1\" else \"\""
-              | _ -> v))
+          (fun f -> Printf.sprintf "(%S, %s)" f.name (text_of ~yes:"1" ~no:(if f.null then "0" else "") f ("row." ^ ml f.name)))
           fields));
   p "let sort_column key =\n  match key with\n";
-  each (fun (n, _) -> p "  | %S -> \"%s\"\n" n (quoted n));
+  each (fun { name = n; _ } -> p "  | %S -> \"%s\"\n" n (quoted n));
   p "  | _ -> \"id\"\n\n";
   p "(* The text of a search, for LIKE ... ESCAPE '!' *)\nlet like_text s =\n  let b = Buffer.create (String.length s + 2) in\n  Buffer.add_char b '%%';\n";
   p "  String.iter (fun c -> if c = '%%' || c = '_' || c = '!' then Buffer.add_char b '!'; Buffer.add_char b c) s;\n  Buffer.add_char b '%%';\n  Buffer.contents b\n\n";
-  p "let is_whole s = match int_of_string_opt (String.trim s) with Some _ -> None | None -> Some \"A whole number\"\n";
-  p "let is_number s = match float_of_string_opt (String.trim s) with Some f when Float.is_finite f -> None | _ -> Some \"A number\"\n";
+  p "let made_of chars s = s <> \"\" && String.for_all (fun c -> String.contains chars c) s\n";
+  p "let is_whole s = if made_of \"-0123456789\" (String.trim s) && int_of_string_opt (String.trim s) <> None then None else Some \"A whole number\"\n";
+  p "let is_number s =\n  let s = String.trim s in\n  match float_of_string_opt s with Some f when made_of \"+-.0123456789eE\" s && Float.is_finite f -> None | _ -> Some \"A number\"\n";
   p "let whole s = Option.value ~default:0 (int_of_string_opt (String.trim s))\n";
   p "let number s = Option.value ~default:0. (float_of_string_opt (String.trim s))\n\n";
   (* list *)
@@ -226,13 +248,15 @@ let source ~file ~table ~component ~fields ~virtual_ ~auth =
   p "  let dir = if sort_dir = \"ASC\" then \"ASC\" else \"DESC\" in\n";
   p "  let search = String.trim search in\n";
   p "  let where, values =\n    if search = \"\" then (\"\", [])\n    else\n";
-  p "      let searched = [ %s ] in\n" (sep "; " (List.map (fun (n, _) -> Printf.sprintf "\"%s\"" (quoted n)) fields @ [ "\"id\"" ]));
+  p "      let searched = [ %s ] in\n" (sep "; " (List.map (fun { name = n; _ } -> Printf.sprintf "\"%s\"" (quoted n)) fields @ [ "\"id\"" ]));
   p "      ( \" WHERE \" ^ String.concat \" OR \" (List.map (fun c -> \"CAST(\" ^ c ^ \" AS TEXT) LIKE ? ESCAPE '!'\") searched),\n";
   p "        List.map (fun _ -> `Text (like_text search)) searched )\n  in\n";
   p "  let total = Sql.count (\"SELECT count(*) FROM %s\" ^ where) values in\n" table;
   p "  let last = max 1 ((total + per_page - 1) / per_page) in\n";
   p "  let page = max 1 (min last page) in\n";
-  p "  let rows =\n    Sql.all\n      (Printf.sprintf \"SELECT * FROM %s%%s ORDER BY %%s %%s, id %%s LIMIT ? OFFSET ?\" where (sort_column sort_by) dir dir)\n" table;
+  p "  let rows =\n    Sql.all\n      (Printf.sprintf \"SELECT %s FROM %s%%s ORDER BY %%s %%s, id %%s LIMIT ? OFFSET ?\" where (sort_column sort_by) dir dir)\n"
+    (* (a text as a text, also in a column whose type SQLite takes for one of numbers: DATE, STRING) *)
+    (sep ", " ("id" :: List.map (fun f -> if ml_type f.kind = "string" then Printf.sprintf "CAST(%s AS TEXT) AS %s" (quoted f.name) (quoted f.name) else quoted f.name) fields)) table;
   p "      (values @ [ `Int per_page; `Int ((page - 1) * per_page) ])\n      %s_of\n  in\n" row_type;
   p "  { %s_rows = rows; %s_total = total; %s_page = page; %s_last = last }\n\n" table table table table;
   (* save *)
@@ -250,10 +274,10 @@ let source ~file ~table ~component ~fields ~virtual_ ~auth =
   else begin
     p "  if id > 0 then begin\n";
     p "    if Sql.run \"UPDATE %s SET %s WHERE id = ?\" (values @ [ `Int id ]) = 0 then refuse \"This row isn't there any more\";\n" table
-      (sep ", " (List.map (fun (n, _) -> quoted n ^ " = ?") fields));
+      (sep ", " (List.map (fun { name = n; _ } -> quoted n ^ " = ?") fields));
     p "    id\n  end\n";
     p "  else Sql.insert \"INSERT INTO %s (%s) VALUES (%s)\" values\n\n" table
-      (sep ", " (List.map (fun (n, _) -> quoted n) fields))
+      (sep ", " (List.map (fun { name = n; _ } -> quoted n) fields))
       (sep ", " (List.map (fun _ -> "?") fields))
   end;
   (* delete *)
@@ -333,13 +357,13 @@ let source ~file ~table ~component ~fields ~virtual_ ~auth =
   p "          </div>\n        </form>}\n";
   p "      {if !error <> \"\" && not !show_form then <p role=\"alert\" style=\"color:#dc2626;margin:0;padding:8px 16px;font-size:13px\">{error}</p>}\n";
   let cells row_var td_style =
-    sep "" (List.map (fun (n, k) -> Printf.sprintf "<%s>{%s}</%s>" td_style (shown k (row_var ^ "." ^ ml n)) (List.hd (String.split_on_char ' ' td_style))) fields)
+    sep "" (List.map (fun f -> Printf.sprintf "<%s>{%s}</%s>" td_style (shown f (row_var ^ "." ^ ml f.name)) (List.hd (String.split_on_char ' ' td_style))) fields)
   in
   if not virtual_ then begin
     p "      <div style=\"overflow-x:auto\">\n        <table style=\"width:100%%;border-collapse:collapse;font-size:13px\">\n          <thead>\n";
     p "            <tr style=\"background:#f8fafc;border-bottom:1px solid #e2e8f0\">\n";
     p "              <th onClick={fun _ -> sort_on \"id\"} style={head}>ID{arrow \"id\"}</th>\n";
-    each (fun (n, _) -> p "              <th onClick={fun _ -> sort_on %S} style={head}>%s{arrow %S}</th>\n" n (label n) n);
+    each (fun { name = n; _ } -> p "              <th onClick={fun _ -> sort_on %S} style={head}>%s{arrow %S}</th>\n" n (label n) n);
     p "              <th style=\"padding:10px 14px;text-align:right;color:#475569\">Actions</th>\n";
     p "            </tr>\n          </thead>\n          <tbody>\n";
     p "            {if f.%s_rows = [] then\n" table;
@@ -365,7 +389,7 @@ let source ~file ~table ~component ~fields ~virtual_ ~auth =
   else begin
     p "      <div style=\"display:flex;padding:8px 14px;border-bottom:1px solid #e2e8f0;background:#f8fafc;font-weight:600;color:#475569;font-size:13px\">\n";
     p "        <div onClick={fun _ -> sort_on \"id\"} style=\"width:64px;cursor:pointer;user-select:none\">ID{arrow \"id\"}</div>\n";
-    each (fun (n, _) -> p "        <div onClick={fun _ -> sort_on %S} style=\"flex:1;min-width:0;cursor:pointer;user-select:none\">%s{arrow %S}</div>\n" n (label n) n);
+    each (fun { name = n; _ } -> p "        <div onClick={fun _ -> sort_on %S} style=\"flex:1;min-width:0;cursor:pointer;user-select:none\">%s{arrow %S}</div>\n" n (label n) n);
     p "        <div style=\"width:160px;text-align:right\">Actions</div>\n      </div>\n";
     p "      <div style=\"display:flex\">\n";
     p "        <div tabindex=\"0\" role=\"list\" aria-label=\"Rows\" onKeyDown={keys} style={Printf.sprintf \"flex:1;height:%%dpx;overflow:hidden;position:relative\" height}>\n";
@@ -393,29 +417,77 @@ let source ~file ~table ~component ~fields ~virtual_ ~auth =
   p "    </section>\n  </main>\n";
   Buffer.contents b
 
-(** The fields of a table that is there: its columns (Studio's db/tables shape), but id *)
-let of_columns (cols : Json.t list) =
-  List.filter_map
-    (fun c ->
-      let name = Json.get_string c "name" and ty = String.uppercase_ascii (Json.get_string c "type") in
-      let has w = Http.find ty w 0 <> None in
-      if name = "id" || not (is_name name) then None
-      else Some (name, if has "BOOL" then "bool" else if has "INT" then "int" else if has "REAL" || has "FLOA" || has "DOUB" || has "NUM" || has "DEC" then "float" else if has "DATE" then "date" else if name = "email" then "email" else "string"))
-    cols
+(** The OCaml that makes a new table *)
+let making table fields =
+  Printf.sprintf "let () =\n  Sql.migrate\n    [ ( \"crud_%s_001\",\n        \"CREATE TABLE IF NOT EXISTS %s (id INTEGER PRIMARY KEY%s)\" ) ]" table table
+    (String.concat "" (List.map (fun f -> ", " ^ quoted f.name ^ " " ^ sql_type f.kind) fields))
 
-type made = { path : string; component : string; table : string; route : string }
+(** The page of a new table *)
+let source ~file ~table ~component ~fields ~virtual_ ~auth =
+  let fields = List.map new_field (List.filter (fun (n, _) -> n <> "id") fields) in
+  page ~file ~table ~component ~fields ~virtual_ ~auth ~made:(making table fields) ~left:[]
 
-(** Writes ui/pages/<table>.lyno or .lml (pages: lyn.json's "pages") *)
-let generate ~pages ~model ?fields ~virtual_ ~auth ~force () =
-  let table = table_name model in
-  let component = component_name model in
-  let fields = match fields with Some (_ :: _ as f) -> f | _ -> [ ("name", "string") ] in
+let kind_of name ty =
+  let has w = Http.find ty w 0 <> None in
+  if has "BOOL" then "bool" else if has "INT" then "int" else if has "REAL" || has "FLOA" || has "DOUB" || has "NUM" || has "DEC" then "float"
+  else if ty = "DATE" then "date" else if name = "email" then "email" else "string"
+
+(** The fields of a table that is there: its columns (Studio's db/tables shape), but id; and those that are left out, with
+    the reason: one whose name OCaml can't take, bytes, and a secret's (Studio masks them too). named: the fields the
+    developer gave, which are taken as they are. Fails when the table has no id to find a row by. *)
+let of_table ?named table (cols : Json.t list) =
+  let str c k = Json.get_string c k and is c k = Json.get c k = Some (Bool true) in
+  let keys = List.filter (fun c -> is c "pk") cols in
+  (match keys with
+   | [ c ] when String.lowercase_ascii (str c "name") = "id" && String.uppercase_ascii (str c "type") = "INTEGER" -> ()
+   | _ -> failwith (Printf.sprintf "The table %s has no column id INTEGER PRIMARY KEY, and the page finds its rows by it" table));
+  let cols = List.filter (fun c -> String.lowercase_ascii (str c "name") <> "id") cols in
+  let default c = match Json.get c "default" with None | Some Null -> false | Some _ -> true in
+  let field c kind = { name = str c "name"; kind; null = is c "nullable"; needed = not (default c); short = false } in
+  let left c why =
+    (str c "name", why ^ if is c "nullable" || default c then "" else ". It is NOT NULL and has no default: a new row can't be saved before save_... gives it a value") in
+  match named with
+  | Some l ->
+      let fields = List.map (fun (n, kind) ->
+          match List.find_opt (fun c -> str c "name" = n) cols with
+          | Some c -> field c kind
+          | None -> failwith (Printf.sprintf "The table %s is there already and has no column %s: add it with a migration first" table n)) l in
+      (fields, List.filter_map (fun c -> if List.mem_assoc (str c "name") l || is c "nullable" || default c then None else Some (left c "not named")) cols)
+  | None ->
+      let sort c =
+        let n = str c "name" and ty = String.uppercase_ascii (str c "type") in
+        if not (is_name n) || n = "_" then Either.Right (left c "its name isn't one for a field (small letters, digits and _)")
+        else if Mask.sensitive n then Right (left c "its name is a secret's. To have it in the page, name it in the fields")
+        else if Http.find ty "BLOB" 0 <> None then Right (left c "it holds bytes")
+        else Left (field c (kind_of n ty)) in
+      List.partition_map sort cols
+
+type made = { path : string; component : string; table : string; route : string; left : (string * string) list }
+
+(* A page of the generator's that is written anew keeps what made its table: on another computer nothing else does *)
+let kept_making path =
+  match In_channel.with_open_bin path In_channel.input_all with
+  | exception Sys_error _ -> ""
+  | text -> (
+      match Http.find text "let () =\n  Sql.migrate\n" 0 with
+      | None -> ""
+      | Some i -> ( match Http.find text "\n\n" i with Some e -> String.sub text i (e - i) | None -> ""))
+
+(** Writes ui/pages/<table>.lyno or .lml (pages: lyn.json's "pages"). columns: those of the table, when it is there. *)
+let generate ~pages ~table ?columns ?fields ~virtual_ ~auth ~force () =
+  let component = component_of table in
   let path = Source_file.target ~ext:App.it.extension pages table in
   (match Unix.lstat path with
    | { st_kind = S_LNK; _ } -> failwith (path ^ " is a symbolic link; not writing through it")
    | _ -> if not force then failwith (Printf.sprintf "%s is there already (tick \"overwrite\" to replace it)" path)
    | exception Unix.Unix_error (ENOENT, _, _) -> ());
-  let text = source ~file:("ui/pages/" ^ Filename.basename path) ~table ~component ~fields ~virtual_ ~auth in
+  let named = match fields with Some (_ :: _ as f) -> Some f | _ -> None in
+  let fields, left, made =
+    match columns with
+    | Some c -> let f, l = of_table ?named table c in (f, l, kept_making path)
+    | None -> let f = List.map new_field (Option.value ~default:[ ("name", "string") ] named) in (f, [], making table f)
+  in
+  let text = page ~file:("ui/pages/" ^ Filename.basename path) ~table ~component ~fields ~virtual_ ~auth ~made ~left in
   Sql.mkdir pages;
   Out_channel.with_open_bin path (fun oc -> output_string oc text);
-  { path; component = Ui_kit.module_path pages ^ "." ^ String.capitalize_ascii table ^ "." ^ component; table; route = "/" ^ table }
+  { path; component = Ui_kit.module_path pages ^ "." ^ String.capitalize_ascii table ^ "." ^ component; table; route = "/" ^ table; left }
