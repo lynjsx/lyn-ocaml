@@ -370,9 +370,8 @@ let impersonate_start r =
   let b = body_json r in
   let id = arg_string b "id" and email = String.lowercase_ascii (arg_string b "email") in
   if id = "" && email = "" then raise (Answer (error 400 "Specify an account id or email to impersonate"));
-  let accounts = Auth.all_accounts 100_000 in
-  let target = List.find_opt (fun (u : Auth.user) -> (id <> "" && u.id = id) || (email <> "" && String.lowercase_ascii u.email = email)) accounts in
-  let target = match target with Some u -> Some u | None -> if id <> "" then Auth.find id else None in
+  let given s f = if s = "" then None else f s in
+  let target = match given id Auth.account with Some u -> Some u | None -> ( match given email Auth.account_by_email with Some u -> Some u | None -> given id Auth.find) in
   let id = match target with Some u -> u.id | None -> raise (Answer (error 404 (if id <> "" then Printf.sprintf "No account has the id %s" id else Printf.sprintf "No account has the email %s" email))) in
   (* the account is there, but the app can't sign in as it (no Auth.users): it decides itself who is signed in *)
   (try ignore (Auth.impersonate id) with Failure m -> raise (Answer (error 409 m)));

@@ -175,8 +175,9 @@ let user_json (u : user) : Json.t = Obj [ ("id", Str u.id); ("name", Str u.name)
 let has_table = Sql.has_table
 let columns = Sql.column_names
 
-(** The rows of the users table, as accounts: id, name, email, role (never a password) *)
-let table_accounts n =
+(** Rows of the users table, as accounts: id, name, email, role (never a password). The first n of all, or of those that
+    only picks: SQL about a column, given as SQL that is a text, and its values. *)
+let table_accounts ?only n =
   if not (has_table "users") then []
   else
     let cols = columns "users" in
@@ -185,12 +186,37 @@ let table_accounts n =
     | None -> []
     | Some _ ->
         let col l = match pick l with Some c -> Printf.sprintf "CAST(\"%s\" AS TEXT)" c | None -> "''" in
+        let where, values = match only with Some (column, f) -> let sql, values = f (col [ column ]) in (" AND " ^ sql, values) | None -> ("", []) in
         Sql.all
-          (Printf.sprintf "SELECT CAST(id AS TEXT) AS id, %s AS name, %s AS email, %s AS role FROM users WHERE id IS NOT NULL ORDER BY id LIMIT ?" (col [ "name"; "full_name"; "username"; "email" ]) (col [ "email" ]) (col [ "role" ]))
-          [ `Int n ]
+          (Printf.sprintf "SELECT CAST(id AS TEXT) AS id, %s AS name, %s AS email, %s AS role FROM users WHERE id IS NOT NULL%s ORDER BY id LIMIT ?" (col [ "name"; "full_name"; "username"; "email" ]) (col [ "email" ]) (col [ "role" ]) where)
+          (values @ [ `Int n ])
           (fun r -> let t k = match Sql.cell r k with Sqlite.Null -> "" | _ -> Sql.text r k in { id = t "id"; name = t "name"; email = t "email"; role = t "role"; permissions = [] })
 
-let all_accounts n = match !lister with Some f -> List.filteri (fun i _ -> i < n) (f ()) | None -> table_accounts n
+let first n l = List.filteri (fun i _ -> i < n) l
+let all_accounts n = match !lister with Some f -> first n (f ()) | None -> table_accounts n
+
+(* Somebody is asked for, never looked for among the first so many: an administrator may come after thousands of customers *)
+
+(** The first n accounts that have one of these roles (small letters; those of the accounts may be written in any) *)
+let accounts_with_role n roles =
+  match !lister with
+  | Some f -> first n (List.filter (fun u -> List.mem (String.lowercase_ascii (String.trim u.role)) roles) (f ()))
+  | None ->
+      table_accounts n ~only:("role", fun role ->
+          (Printf.sprintf "lower(trim(%s, char(9, 10, 12, 13, 32))) IN (%s)" role (String.concat ", " (List.map (fun _ -> "?") roles)), List.map (fun r -> `Text r) roles))
+
+let in_table only = List.nth_opt (table_accounts 1 ~only) 0
+let one_account same only = match !lister with Some f -> List.find_opt same (f ()) | None -> in_table only
+
+(** The account with this id, and the row of the users table with it *)
+let with_id id = ("id", fun c -> (c ^ " = ?", [ `Text id ]))
+let account id = one_account (fun u -> u.id = id) (with_id id)
+let table_account id = in_table (with_id id)
+
+(** The account with this address, written in small or capital letters *)
+let account_by_email email =
+  let email = String.lowercase_ascii email in
+  one_account (fun u -> String.lowercase_ascii u.email = email) ("email", fun c -> (Printf.sprintf "lower(%s) = ?" c, [ `Text email ]))
 
 (* ---- impersonation: Studio signs in as someone else, and back ---- *)
 

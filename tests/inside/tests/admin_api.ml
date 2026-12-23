@@ -227,6 +227,40 @@ let () = Test.case "the quick sign-in of development, on this computer only" (fu
           Test.same s 403;
           Test.same (status (api "schema")) 200)))
 
+let () = Test.case "an administrator after a thousand customers is found: the quick sign-in, Access Control and Studio's impersonation" (fun () ->
+  let customers = 1200 in
+  let studio p b =
+    let r = H.Request.make ~peer:"127.0.0.1" ~body:b ~headers:[ ("Host", "localhost"); ("X-Lyn-Studio", "1") ] "POST" ("/_lyn/studio/api/impersonation/" ^ p) in
+    let a = Lyn.Studio.handle r in
+    (a.status, match Json.parse a.body with Ok j -> (match Json.get j "currentUser" with Some (Obj _ as u) -> Json.get_string u "id" | _ -> Json.get_string j "error") | Error _ -> a.body) in
+  let look () =
+    with_env "LYN_ENV" "development" (fun () ->
+        let here = H.Request.make "GET" "/" in
+        Test.same (List.map (fun (u : Auth.user) -> (u.id, u.name)) (C.dev_accounts here)) [ ("1201", "Last") ];
+        let dev id = let s, _, _ = send ~meth:"POST" ~body:(Printf.sprintf {|{"id":"%s"}|} id) "/api/dev-login" in s in
+        Test.same (dev "1201", dev "1200", dev "1202") (200, 403, 403)) in
+  let find () =
+    (* by address, by id, by an id that isn't there but an address that is; and nobody *)
+    List.iter (fun (b, want) -> Test.same (studio "start" b) want)
+      [ ({|{"email":"LAST@example.com"}|}, (200, "1201")); ({|{"id":"1200"}|}, (200, "1200")); ({|{"id":"9999","email":"last@example.com"}|}, (200, "1201"));
+        ({|{"id":"9999"}|}, (404, "No account has the id 9999")); ({|{"email":"no@example.com"}|}, (404, "No account has the email no@example.com")) ];
+    ignore (studio "stop" "{}") in
+  let row i = if i > customers then ("Last", "Last@Example.com", " Admin\n") else (Printf.sprintf "c%d" i, Printf.sprintf "c%d@example.com" i, "customer") in
+  let everyone = List.init (customers + 1) (fun i -> let name, email, role = row (i + 1) in Auth.user ~id:(string_of_int (i + 1)) ~name ~email ~role ()) in
+  Fun.protect ~finally:(fun () -> Auth.lister := None; Auth.finder := None; Lyn.Auth.Slot.set None) (fun () ->
+      Auth.users (fun id -> List.find_opt (fun (u : Auth.user) -> u.id = id) everyone);
+      (* in the users table *)
+      Sql.batch "CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT, email TEXT, role TEXT)";
+      Fun.protect ~finally:(fun () -> Sql.batch "DROP TABLE users") (fun () ->
+          Sql.transaction (fun () -> List.iter (fun (u : Auth.user) -> ignore (Sql.run "INSERT INTO users (name, email, role) VALUES (?, ?, ?)" [ `Text u.name; `Text u.email; `Text u.role ])) everyone);
+          look ();
+          find ();
+          Test.same (Option.map (fun (u : Auth.user) -> u.name) (Auth.table_account "1201"), Auth.table_account "1202") (Some "Last", None));
+      (* and in the app's own list *)
+      Auth.accounts (fun () -> everyone);
+      look ();
+      find ()))
+
 let () = Test.case "groups' slugs are unique, and none takes the console's own tabs" (fun () ->
   let old = !A.panels in
   A.protect (fun _ -> true);

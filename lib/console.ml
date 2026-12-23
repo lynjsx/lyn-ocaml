@@ -338,10 +338,10 @@ let api_login (r : Http.Request.t) =
                     let hash = Option.bind found snd in
                     if Auth.check password hash then
                       let id = fst (Option.get found) in
-                      let acc = List.find_opt (fun (u : Auth.user) -> u.id = id) (Auth.table_accounts 100_000) in
+                      let known = Auth.find id in
                       Option.map
-                        (fun (u : Auth.user) -> (summary u, "table", Option.value ~default:"" (account_mark "table" (summary u)), Auth.find id))
-                        (match Auth.find id with Some u -> Some u | None -> acc)
+                        (fun (u : Auth.user) -> (summary u, "table", Option.value ~default:"" (account_mark "table" (summary u)), known))
+                        (match known with Some u -> Some u | None -> Auth.table_account id)
                     else None
                 | None -> raise (Answer (error 400 "No sign-in is set up for the Admin Console. Set LYN_ADMIN_PASSWORD in .env, add a users table with a password_hash column, or give Admin.authenticate."))
               in
@@ -367,8 +367,7 @@ let api_logout (r : Http.Request.t) =
     json (Obj [ ("ok", Bool true) ]))
 
 let dev_accounts (r : Http.Request.t) =
-  if not (quick_login r) then []
-  else List.filter (fun (u : Auth.user) -> is_admin_role u.role) (Auth.all_accounts 50)
+  if not (quick_login r) then [] else Auth.accounts_with_role 50 admin_roles
 
 let api_dev_login (r : Http.Request.t) =
   if r.meth <> "POST" then not_allowed "POST"
@@ -377,8 +376,9 @@ let api_dev_login (r : Http.Request.t) =
     let id = match body_json r with Some b -> scalar b "id" | None -> "" in
     if id = "" then error 422 "Specify an admin account id"
     else
-      match List.find_opt (fun (u : Auth.user) -> u.id = id) (dev_accounts r) with
+      match Auth.account id with
       | None -> error 403 "Admin account not found or does not have an admin role"
+      | Some u when not (is_admin_role u.role) -> error 403 "Admin account not found or does not have an admin role"
       | Some u ->
           (* the console's session only, marked: not the app's own, which would outlive the rule (a password set later
              wouldn't end it) *)
@@ -751,7 +751,7 @@ let rbac_inspect (r : Http.Request.t) =
       let u =
         match Auth.find uid with
         | Some u -> u
-        | None -> ( match List.find_opt (fun (u : Auth.user) -> u.id = uid) (Auth.all_accounts 100_000) with Some u -> u | None -> raise (Answer (error 404 ("No user has the id " ^ uid))))
+        | None -> ( match Auth.account uid with Some u -> u | None -> raise (Answer (error 404 ("No user has the id " ^ uid))))
       in
       let sources = Rbac.roles_of ~id:u.id ~role:u.role in
       let ids = List.sort_uniq compare (List.map fst sources) in
