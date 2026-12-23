@@ -1,5 +1,5 @@
 // What an attacker would try, against the app `lyno build` made (production) and against `lyno serve` (development).
-import { app, serve, run, ask, rpc, check, same, done, sleep, TMP } from './lib.mjs';
+import { app, serve, run, ask, rpc, check, same, done, sleep, TMP, freePort } from './lib.mjs';
 import fs from 'node:fs';
 import net from 'node:net';
 import os from 'node:os';
@@ -88,11 +88,12 @@ fs.symlinkSync(path.join(TMP, 'outside.txt'), path.join(dir, 'dist/public/link.t
 const at = path.join(dir, 'dist'), bin = path.join(at, 'app');
 const KEY = '7b1fe0c29a5d4e8836f2bb90cc41de57a0137f6e';
 const base = { APP_KEY: KEY, HOSTS: 'shop.example', LYN_ADMIN_HOSTS: 'shop.example', LYN_ENV: '', MAIL_COMMAND: '/bin/cat', REQUEST_SECONDS: '2', MAX_CONNECTIONS: '40' };
-const start = (env = {}) => serve(at, 8758, { bin, args: ['--port', '8758'], cwd: at, env: { ...base, ...env } });
+const PORT = await freePort();
+const start = (env = {}) => serve(at, PORT, { bin, args: ['--port', String(PORT)], cwd: at, env: { ...base, ...env } });
 
 // ---- it doesn't start with the doors open ----
 for (const [what, env, re] of [['no key', { APP_KEY: '' }, /APP_KEY is missing/], ['a weak key', { APP_KEY: 'a'.repeat(50) }, /too easy/], ['a misspelled LYN_ENV', { LYN_ENV: 'prodution' }, /LYN_ENV is/], ['a setting that isn\'t a number', { MAX_BODY: '10MB' }, /MAX_BODY/]]) {
-  const r = await Promise.race([run(['--port', '8758'], { bin, cwd: at, env: { ...base, ...env } }), sleep(20000).then(() => ({ code: 0, out: 'it runs' }))]);
+  const r = await Promise.race([run(['--port', String(PORT)], { bin, cwd: at, env: { ...base, ...env } }), sleep(20000).then(() => ({ code: 0, out: 'it runs' }))]);
   check(r.code !== 0 && re.test(r.out), `it doesn't start with ${what}`, r.out);
 }
 
@@ -239,7 +240,7 @@ same((await f('write_to', ['a@b.c', 'Hi\r\nBcc: x@y.z'])).status, 200, 'a subjec
 // ---- HTTP itself ----
 function rawAsk(text, wait = 4000) {
   return new Promise(r => {
-    const c = net.connect(8758, '127.0.0.1'); let out = '';
+    const c = net.connect(PORT, '127.0.0.1'); let out = '';
     c.on('connect', () => c.write(text)); c.on('data', d => out += d); c.on('error', () => r(out)); c.on('close', () => r(out));
     setTimeout(() => { c.destroy(); r(out); }, wait).unref();
   });
@@ -283,7 +284,7 @@ check(/^HTTP\/1.1 408/.test(slow) && Date.now() - t0 < 5000, 'a request that doe
 const [a1, b1] = [await login('ann'), await login('bob')];
 const many = await Promise.all(Array.from({ length: 36 }, async (_, i) => { const n = `n${i}`, r = await get(`/slow/${n}`, { Cookie: i % 3 === 0 ? a1 : i % 3 === 1 ? b1 : '' }); return r.text.includes(`<title>${n}</title>`) && r.text.includes(`<p>${n} ${['ann boss', 'bob clerk', 'nobody'][i % 3]}</p>`); }));
 same(many.filter(x => !x).length, 0, '36 visitors at once each get their own page');
-const held = []; for (let i = 0; i < 40; i++) { const c = net.connect(8758, '127.0.0.1'); c.on('error', () => {}); held.push(c); }
+const held = []; for (let i = 0; i < 40; i++) { const c = net.connect(PORT, '127.0.0.1'); c.on('error', () => {}); held.push(c); }
 await sleep(300);
 check(/^HTTP\/1.1 503/.test(await rawAsk('GET / HTTP/1.1\r\nHost: shop.example\r\nConnection: close\r\n\r\n', 1500)), 'more connections than there may be are told so');
 held.forEach(c => c.destroy());
@@ -301,10 +302,10 @@ same([await ev(mine, a1), await ev(mine, b1), await ev('orders', a1), await ev(m
 await s.stop();
 
 // ---- development ----
-const d = await serve(dir, 8758, { env: { HOSTS: '' } });
+const d = await serve(dir, PORT, { env: { HOSTS: '' } });
 const dev = (url, headers) => ask(d, url, { headers: { Accept: 'text/html', ...headers } });
-same((await dev('/_lyn/studio', { Host: 'localhost:8758' })).status, 200, 'Studio is there in development');
-for (const u of ['/', '/_lyn/studio', '/_lyn/studio/api/db/rows?table=users', '/_lyn/admin', '/_lyn/hmr']) same((await dev(u, { Host: 'evil.example:8758' })).status, 403, `${u} under a name that another site made point here`);
+same((await dev('/_lyn/studio', { Host: `localhost:${PORT}` })).status, 200, 'Studio is there in development');
+for (const u of ['/', '/_lyn/studio', '/_lyn/studio/api/db/rows?table=users', '/_lyn/admin', '/_lyn/hmr']) same((await dev(u, { Host: `evil.example:${PORT}` })).status, 403, `${u} under a name that another site made point here`);
 for (const [h, v] of [['X-Forwarded-For', '1.2.3.4'], ['X-Real-IP', '1.2.3.4'], ['CF-Connecting-IP', '1.2.3.4'], ['True-Client-IP', '1.2.3.4'], ['X-Client-IP', '1.2.3.4'], ['X-Cluster-Client-IP', '1.2.3.4'], ['Fly-Client-IP', '1.2.3.4'], ['Forwarded', 'for=1.2.3.4'], ['X-Forwarded-Host', 'evil.example']])
   same((await dev('/_lyn/studio', { Host: 'localhost', [h]: v })).status, 403, `no Studio through a proxy (${h})`);
 same((await dev('/_lyn/studio', { Host: 'localhost', 'X-Forwarded-For': '127.0.0.1' })).status, 200, 'but through a proxy on this computer that names only it (tests/test_visitor.mjs has the rest)');
@@ -312,8 +313,8 @@ same((await ask(d, '/_lyn/studio/api/cache/flush', { method: 'POST', headers: { 
 await d.stop();
 const lan = Object.values(os.networkInterfaces()).flat().find(i => i.family === 'IPv4' && !i.internal)?.address;
 if (lan) {
-  const w = await serve(dir, 8758, { args: ['serve', dir, '--port', '8758', '--host', '0.0.0.0'], env: { HOSTS: '' } });
-  const from = (url) => new Promise(r => { const c = net.connect(8758, lan); let o = ''; c.on('connect', () => c.write(`GET ${url} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n`)); c.on('data', x => o += x); c.on('error', () => r('error')); c.on('close', () => r(o)); });
+  const w = await serve(dir, PORT, { args: ['serve', dir, '--port', String(PORT), '--host', '0.0.0.0'], env: { HOSTS: '' } });
+  const from = (url) => new Promise(r => { const c = net.connect(PORT, lan); let o = ''; c.on('connect', () => c.write(`GET ${url} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n`)); c.on('data', x => o += x); c.on('error', () => r('error')); c.on('close', () => r(o)); });
   const st = await from('/_lyn/studio');
   check(/^HTTP\/1.1 403/.test(st), 'with --host 0.0.0.0, Studio is still only for this computer', st.slice(0, 100));
   const adm = await from('/_lyn/admin');

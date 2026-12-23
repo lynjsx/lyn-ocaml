@@ -1,7 +1,7 @@
 // Studio's component graph: lyno graph, and /_lyn/studio/components with /_lyn/studio/api/graph. node tests/test_graph.mjs
 import fs from 'node:fs';
 import path from 'node:path';
-import { ROOT, TMP, app, ask, check, done, run, same, serve } from './lib.mjs';
+import { ROOT, TMP, app, ask, check, done, run, same, serve, freePort } from './lib.mjs';
 
 const files = {
   'ui/components/panel.lyno': `let Card ~title () = <li>{title}</li>
@@ -68,7 +68,7 @@ same(g.contexts, [{ id: 'client:cart', key: 'cart', kind: 'client', default: 'ca
 
 // ---- Studio ----
 fs.rmSync(path.join(dir, 'ui/broken.lyno'));
-const s = await serve(dir, 8769, { env: { LYN_ENV: 'development' } });
+const s = await serve(dir, await freePort(), { env: { LYN_ENV: 'development' } });
 try {
   const page = await ask(s, '/_lyn/studio', { headers: { Accept: 'text/html' } });
   same(page.status, 200, 'Studio answers');

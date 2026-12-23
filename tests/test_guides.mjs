@@ -3,7 +3,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
-import { ROOT, app, ask, check, chrome, done, rpc, run, same, serve, sleep } from './lib.mjs';
+import { ROOT, app, ask, check, chrome, done, rpc, run, same, serve, sleep, freePort } from './lib.mjs';
 
 const read = f => fs.readFileSync(path.join(ROOT, 'docs', f), 'utf8');
 const files = { 'lyn.json': JSON.stringify({ ...JSON.parse(read('auth.md').match(/```json\n([^]*?)```/)[1]), title: 'Guides', styles: ['/app.css'] }), 'public/app.css': 'body{margin:0}', 'public/report.txt': 'all' };
@@ -30,7 +30,7 @@ const plain = html => html.replace(/<!--.*?-->/g, '');
 const JSONH = { 'Content-Type': 'application/json' }, FORM = { 'Content-Type': 'application/x-www-form-urlencoded' };
 let s, c;
 try {
-  s = await serve(dir, 8773, { env: ENV });
+  s = await serve(dir, await freePort(), { env: ENV });
   const get = async (url, cookie = '', headers = {}) => { const r = await ask(s, url, { headers: { Accept: 'text/html', ...(cookie ? { Cookie: cookie } : {}), ...headers } }); return { ...r, text: plain(r.text) }; };
   const post = (url, body, headers = {}) => ask(s, url, { method: 'POST', body, headers });
   const f = (name, args, cookie) => rpc(s, name, args.length ? args : [null], cookie);
@@ -144,7 +144,7 @@ try {
   check(!guest.includes('1234 cents') && !/We pay/.test(guest.replace(/<script data-lyn-components[^]*?<\/script>/, '')) && boss.includes('1234 cents'), 'a guest gets no cost, not in the data either', guest.match(/<script type="application\/json"[^]*?<\/script>/g)?.join('\n'));
   check(!/Edit|\/orders"/.test((await get('/show/tools')).text) && /Edit/.test((await get('/show/tools', ann)).text), 'a tag with a permission');
 
-  c = await chrome(8774);
+  c = await chrome(await freePort());
   if (c) {
     const p = await c.page();
     const here = () => p.js(`document.querySelector('#here')?.innerText.replace(/\\s+/g, ' ').trim()`);

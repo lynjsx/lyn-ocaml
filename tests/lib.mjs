@@ -2,6 +2,7 @@
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import http from 'node:http';
+import net from 'node:net';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -32,6 +33,17 @@ export function run(args, options = {}) {
     p.stderr.on('data', d => out += d);
     p.on('close', code => { running.delete(p); done({ code, out }); });
   });
+}
+
+const given = new Set();
+const somebodyAt = port => new Promise(r => { const c = net.connect(port, '127.0.0.1', () => { c.destroy(); r(true); }); c.on('error', () => r(false)); });
+/** A port where nobody listens, another one each time: the tests of another project may run beside these. It is below
+    those that a computer gives to its outgoing connections. */
+export async function freePort() {
+  for (;;) {
+    const port = 20000 + Math.floor(Math.random() * 12000);
+    if (!given.has(port) && !await somebodyAt(port)) { given.add(port); return port; }
+  }
 }
 
 // A test that stops half-way leaves no server and no Chrome on their ports for the next one

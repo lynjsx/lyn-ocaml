@@ -5,9 +5,9 @@
 import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
-import { ROOT, TMP, app, ask, check, done, rpc, run, same, serve } from './lib.mjs';
+import { ROOT, TMP, app, ask, check, done, rpc, run, same, serve, freePort } from './lib.mjs';
 
-const PORT = 24796, HUB = 24797, COMMIT = 'a1b2c3d4'.repeat(5), LIBRARY = 'components/Feedback/StatusBadge/', REPO = 'lynjsx/ocaml-components';
+const PORT = await freePort(), HUB = await freePort(), COMMIT = 'a1b2c3d4'.repeat(5), LIBRARY = 'components/Feedback/StatusBadge/', REPO = 'lynjsx/ocaml-components';
 const RAW = `/raw/${REPO}/${COMMIT}/`;
 const has = {
   [`/api/repos/${REPO}/commits/main`]: JSON.stringify({ sha: COMMIT }),

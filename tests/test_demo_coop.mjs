@@ -1,11 +1,11 @@
 // The cooperative in a real browser: as a visitor, as an applicant, and as each role
-import { serve, run, ask, rpc, chrome, check, same, done, ROOT } from './lib.mjs';
+import { serve, run, ask, rpc, chrome, check, same, done, ROOT, freePort } from './lib.mjs';
 import path from 'node:path';
 
 const dir = path.join(ROOT, 'examples/coop'), A = 'Ui.Actions.';
 const t = await run(['test', dir]);
 check(t.code === 0, 'its own tests', t.out);
-const s = await serve(dir, 8771, { env: { DATABASE: ':memory:' } });
+const s = await serve(dir, await freePort(), { env: { DATABASE: ':memory:' } });
 const html = { headers: { Accept: 'text/html' } };
 const as = cookie => ({ headers: { ...html.headers, Cookie: cookie } });
 
@@ -48,7 +48,7 @@ same((await ask(s, '/api/v1/loan-quote?principal=1&months=6')).status, 422, 'a q
 same((await ask(s, '/api/v1/products')).json.length, 8, 'products for other programs');
 same([(await ask(s, '/_lyn/admin', as(elena))).status, (await ask(s, '/_lyn/admin', as(marco))).status], [200, 403], 'the console is for the board');
 
-const c = await chrome(8772);
+const c = await chrome(await freePort());
 if (c) {
   const p = await c.page();
   const shots = process.env.SHOTS, shot = async n => { if (shots) await p.shot(path.join(shots, `coop-${n}.png`)); };

@@ -1,5 +1,5 @@
 // The shift roster in a real browser: as a visitor, and as each role
-import { serve, run, ask, rpc, chrome, check, same, done, ROOT, TMP } from './lib.mjs';
+import { serve, run, ask, rpc, chrome, check, same, done, ROOT, TMP, freePort } from './lib.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 
@@ -8,7 +8,7 @@ const t = await run(['test', dir]);
 check(t.code === 0, 'its own tests', t.out);
 const store = path.join(TMP, 'roster-store');
 fs.rmSync(store, { recursive: true, force: true });
-const s = await serve(dir, 8763, { env: { DATABASE: ':memory:', STORAGE: store } });
+const s = await serve(dir, await freePort(), { env: { DATABASE: ':memory:', STORAGE: store } });
 const html = { headers: { Accept: 'text/html' } };
 
 for (const u of ['/', '/requests', '/staff', '/analytics', '/jobs/1']) { const r = await ask(s, u, html); same([r.status, (r.headers.location || '').split('?')[0]], [303, '/login'], `${u} without signing in`); }
@@ -36,7 +36,7 @@ check(!(await get('Requests.load_requests', priya)).includes('Dental') && (await
 check(/isn't yours/.test((await rpc(s, A + 'Requests.ask_swap', [1, 0, 'a'], priya)).text), "no swap of somebody else's shift");
 check(/your own role/.test((await rpc(s, A + 'Staff.save_employee', [1, 'Elena Vance', 'elena@shiftgrid.example', 1, 'staff', 'a', 48.5, 40, ''], elena)).text), 'nobody changes their own role');
 
-const c = await chrome(8764);
+const c = await chrome(await freePort());
 if (c) {
   const p = await c.page();
   const shots = process.env.SHOTS, shot = async n => { if (shots) await p.shot(path.join(shots, `roster-${n}.png`)); };

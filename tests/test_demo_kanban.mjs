@@ -1,5 +1,5 @@
 // The sprint board in a real browser: as a visitor, and as each role
-import { serve, run, ask, rpc, chrome, check, same, done, ROOT, TMP } from './lib.mjs';
+import { serve, run, ask, rpc, chrome, check, same, done, ROOT, TMP, freePort } from './lib.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 
@@ -8,7 +8,7 @@ const t = await run(['test', dir]);
 check(t.code === 0, 'its own tests', t.out);
 const store = path.join(TMP, 'kanban-store');
 fs.rmSync(store, { recursive: true, force: true });
-const s = await serve(dir, 8761, { env: { DATABASE: ':memory:', STORAGE: store } });
+const s = await serve(dir, await freePort(), { env: { DATABASE: ':memory:', STORAGE: store } });
 const html = { headers: { Accept: 'text/html' } };
 
 // Nobody: every page leads to the sign-in page, every function says no
@@ -30,7 +30,7 @@ for (const [c, who, st] of [[leo, 'a viewer', 403], [aria, 'a developer', 403], 
 for (const [c, who, st] of [[devon, 'a lead', 403], [maya, 'an admin', 200]]) same((await ask(s, '/_lyn/admin', { headers: { ...html.headers, Cookie: c } })).status, st, `the admin page for ${who}`);
 for (const [args, what] of [[['', 1, 0, ''], 'no title'], [[1, 6, 0, 'x'], "another project's column"], [[1, 1, 4, 'x'], "another project's sprint"]]) check((await rpc(s, A + 'Tasks.create_task', args, maya)).status >= 400, `create_task refuses ${what}`);
 
-const c = await chrome(8762);
+const c = await chrome(await freePort());
 if (c) {
   const p = await c.page();
   const shots = process.env.SHOTS, shot = async n => { if (shots) await p.shot(path.join(shots, `kanban-${n}.png`)); };

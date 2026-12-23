@@ -5,9 +5,9 @@ import fs from 'node:fs';
 import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
-import { app, check, done, run, same, serve, sleep } from './lib.mjs';
+import { app, check, done, freePort, run, same, serve, sleep } from './lib.mjs';
 
-const PORT = 24781;
+const PORT = await freePort();
 const dir = app('visitor', {
   'ui/index.lyno': '[@route "GET", "/"]\nlet Home () = <p>home</p>\n',
   // (Studio's Run now runs the task in a process of its own: a count that both can see)

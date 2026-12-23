@@ -5,10 +5,10 @@ import fs from 'node:fs';
 import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
-import { TMP, app, ask as plainAsk, check, done, rpc, run, same, serve, sleep } from './lib.mjs';
+import { TMP, app, ask as plainAsk, check, done, rpc, run, same, serve, sleep, freePort } from './lib.mjs';
 import { SHAPES, problems } from './shapes.mjs';
 
-const PORT = 24790, HIDDEN = '••••••••', DOTS = '…';
+const PORT = await freePort(), HIDDEN = '••••••••', DOTS = '…';
 const unlike = new Set(), answered = new Set();
 let s;
 const ask = async (url, o = {}) => {
@@ -46,7 +46,7 @@ let quits () = ran "quits"; exit 3
 let crashes () = ran "crashes"; ignore (Unix.create_process "/bin/sleep" [| "sleep"; "20" |] Unix.stdin Unix.stdout Unix.stderr); Unix.kill (Unix.getpid ()) Sys.sigkill
 
 [@schedule "0 4 * * *"]
-let slow () = ran "slow"; while not (Sys.file_exists "go") do Unix.sleepf 0.02 done; ran "slow is over"
+let slow () = ran "slow"; while Sys.file_exists ".env" && not (Sys.file_exists "go") do Unix.sleepf 0.02 done; ran "slow is over"
 
 [@schedule "0 4 1 1 1"]
 let asks () =
@@ -410,7 +410,7 @@ const everywhere = net.createServer().listen(PORT, '0.0.0.0');
 await new Promise(r => everywhere.once('listening', r));
 const taken = await run(['serve', bare, '--port', String(PORT)]);
 everywhere.close();
-same([taken.code !== 0, /Port 24790 is in use/.test(taken.out)], [true, true], 'a port in use on every address is in use');
+same([taken.code !== 0, taken.out.includes(`Port ${PORT} is in use`)], [true, true], 'a port in use on every address is in use');
 
 same([...unlike], [], 'every answer has the shape of the contract');
 same(['live', 'live/send', 'schedules', 'schedules/run', 'mail', 'mail/message', 'mail/clear'].filter(a => !answered.has(a)), [], 'and every action was answered');

@@ -1,5 +1,5 @@
 // lyno serve follows changes, shows mistakes and comes back; lyno build makes a program that runs by itself.
-import { app, serve, run, ask, rpc, chrome, check, same, done, sleep, LYNO, TMP } from './lib.mjs';
+import { app, serve, run, ask, rpc, chrome, check, same, done, sleep, LYNO, TMP, freePort } from './lib.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 
@@ -15,8 +15,8 @@ let Index () =
 const files = { 'words.ml': 'let hello = "Hello"\n', 'ui/index.lyno': page('One'), 'public/app.css': 'h1 { color: red }\n' };
 const dir = app('serving', files, { styles: ['/app.css'] });
 const write = (f, t) => fs.writeFileSync(path.join(dir, f), t);
-const s = await serve(dir, 8753);
-const c = await chrome(8754);
+const s = await serve(dir, await freePort());
+const c = await chrome(await freePort());
 const p = c && await c.page();
 const html = async () => (await ask(s, '/', { headers: { Accept: 'text/html' } })).text;
 // while the program is put together again, a connection can be cut: that is a no, and it asks again
@@ -71,7 +71,8 @@ const away = path.join(TMP, 'deployed');
 fs.rmSync(away, { recursive: true, force: true });
 fs.cpSync(path.join(dir, 'dist'), away, { recursive: true });
 const env = { LYN_ENV: 'production', APP_KEY: '0123456789abcdef'.repeat(4).replace(/0/g, 'z'), HOSTS: 'shop.example' };
-const d = await serve(away, 8755, { bin: path.join(away, 'app'), args: ['--port', '8755'], cwd: away, env });
+const PORT = await freePort();
+const d = await serve(away, PORT, { bin: path.join(away, 'app'), args: ['--port', String(PORT)], cwd: away, env });
 const own = { Host: 'shop.example', Accept: 'text/html' };
 const home = await ask(d, '/', { headers: own });
 check(home.status === 200 && home.text.includes('<h1>Two</h1>'), 'the program runs in another folder, without the sources', home.text.slice(0, 300));
@@ -79,7 +80,7 @@ check(!home.text.includes('lyn-hmr') && !home.text.includes('/hmr.js'), 'without
 same((await ask(d, '/app.css', { headers: own })).text.trim(), 'h1 { color: blue }', 'with its public files');
 check(!fs.readFileSync(path.join(away, 'app')).includes(dir), 'the program has no path of this computer in it');
 await d.stop();
-const weak = await run(['--port', '8755'], { bin: path.join(away, 'app'), cwd: away, env: { LYN_ENV: 'production', HOSTS: 'x.example' } });
+const weak = await run(['--port', String(PORT)], { bin: path.join(away, 'app'), cwd: away, env: { LYN_ENV: 'production', HOSTS: 'x.example' } });
 check(weak.code !== 0 && /APP_KEY/.test(weak.out), 'it doesn\'t start in production without an APP_KEY', weak.out);
 // The page for what isn't found is inside the layout: a change below the layout builds it anew too
 const inner = app('inner', { 'shop.ml': 'let name = "A"\n', 'ui/layout.lyno': 'let Layout ~children () = <div>{Shop.name}{children}</div>\n', 'ui/a_page.lyno': '[@route "GET", "/"]\nlet Page_ () = <p>One</p>\n', 'ui/not_found.lyno': 'let NotFound () = <p>None</p>\n' });

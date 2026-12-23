@@ -2,7 +2,7 @@
 // names it can't use; what it writes compiles, and its server functions list, save and delete rows.
 import fs from 'node:fs';
 import path from 'node:path';
-import { app, ask, check, done, rpc, run, same, serve } from './lib.mjs';
+import { app, ask, check, done, freePort, rpc, run, same, serve } from './lib.mjs';
 
 const dir = app('crud', {
   'ui/pages/index.lyno': '[@route "GET", "/"]\nlet Index () = <p>crud</p>\n',
@@ -10,7 +10,7 @@ const dir = app('crud', {
   'database/migrations/001_things.sql': 'CREATE TABLE things (id INTEGER PRIMARY KEY, title TEXT, qty INTEGER, price REAL, cost NUMERIC, done BOOLEAN, due DATE, email TEXT, "Bad Name" TEXT);\n\n-- down\nDROP TABLE things;\n',
 }, { name: 'crud' });
 const S = { 'X-Lyn-Studio': '1', 'Content-Type': 'application/json' };
-const s = await serve(dir, 8797, { env: { LYN_ENV: '' } });
+const s = await serve(dir, await freePort(), { env: { LYN_ENV: '' } });
 const crud = body => ask(s, '/_lyn/studio/api/ui/crud', { method: 'POST', headers: S, body: JSON.stringify(body) });
 try {
   const notYet = await ask(s, '/_lyn/studio/api/migrations/run', { method: 'POST', headers: S, body: '{}' });

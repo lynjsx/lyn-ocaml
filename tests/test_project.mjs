@@ -3,7 +3,7 @@
 // write in, and the port lyno serve takes when it isn't told one
 import fs from 'node:fs';
 import path from 'node:path';
-import { TMP, app, ask, check, done, run, same, serve } from './lib.mjs';
+import { TMP, app, ask, check, done, run, same, serve, freePort } from './lib.mjs';
 
 const index = { 'ui/pages/index.lyno': '[@route "GET", "/"]\nlet Index () = <p>project</p>\n' };
 const lyno = (...args) => run(args);
@@ -75,16 +75,17 @@ chmod(ro, 0o555);
 try {
   r = await lyno('check', ro);
   check(r.code !== 0 && /Permission denied/.test(r.out) && /it has to be a folder lyno may write in/.test(r.out) && !/Fatal error/.test(r.out), 'a read-only project: what lyno can\'t do, and no exception', r.out);
-  r = await run(['serve', ro, '--port', '8798']);
+  r = await run(['serve', ro, '--port', String(await freePort())]);
   check(r.code !== 0 && /it has to be a folder lyno may write in/.test(r.out), 'lyno serve in it too', r.out);
 } finally { chmod(ro, 0o755); }
 
 // lyno serve's port: PORT, else lyn.json's
-const portApp = app('project-port', index, { port: 8799 });
-let s = await serve(portApp, 8799, { args: ['serve', portApp] });
+const PORT = await freePort(), OTHER = await freePort();
+const portApp = app('project-port', index, { port: PORT });
+let s = await serve(portApp, PORT, { args: ['serve', portApp] });
 same((await ask(s, '/')).status, 200, 'lyn.json\'s port');
 await s.stop();
-s = await serve(portApp, 8796, { args: ['serve', portApp], env: { PORT: '8796' } });
+s = await serve(portApp, OTHER, { args: ['serve', portApp], env: { PORT: String(OTHER) } });
 same((await ask(s, '/')).status, 200, 'PORT before lyn.json\'s');
 await s.stop();
 r = await run(['serve', portApp, '--port', 'eighty']);

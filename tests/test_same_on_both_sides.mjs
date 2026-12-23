@@ -1,5 +1,5 @@
 // The same OCaml has the same result on the server and in the browser: each line is shown by both.
-import { app, serve, ask, chrome, check, same, done } from './lib.mjs';
+import { app, serve, ask, chrome, check, same, done, freePort } from './lib.mjs';
 
 // n = 7, x = 2.5, s = "Héllo, wörld", t = "ocaml", l = [3; 1; 2], o = Some 4, b = true, are state
 const lines = String.raw`
@@ -154,10 +154,10 @@ ${lines.map((e, i) => `    <p id="l${i}">{let n = !n and x = !x and s = !s and t
   </main>
 `,
 });
-const s = await serve(dir, 8751);
+const s = await serve(dir, await freePort());
 const html = (await ask(s, '/')).text;
 check(html.includes('id="l0"'), 'the page is there', html.slice(0, 3000));
-const c = html.includes('id="l0"') && await chrome(8752);
+const c = html.includes('id="l0"') && await chrome(await freePort());
 if (c) {
   const p = await c.page();
   // what the server wrote, before any script

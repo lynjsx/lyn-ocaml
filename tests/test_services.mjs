@@ -1,7 +1,7 @@
 // Services (Mesh): a call to a server function of another Lyn app goes there, signed, as the same user; Studio's
 // Services tab lists them; a service that is away or answers nonsense is said so.
 import http from 'node:http';
-import { app, ask, check, done, rpc, same, serve } from './lib.mjs';
+import { app, ask, check, done, freePort, rpc, same, serve } from './lib.mjs';
 
 const SECRET = 's3cret-of-the-services-0123456789';
 const accounts = `let () = Auth.users (fun id -> if id = "7" then Some (Auth.user ~id ~name:"ann" ~role:"clerk" ()) else None)\n`;
@@ -23,11 +23,12 @@ let Index () = <main><Calls /></main>
 `,
 }, { name: 'billing' });
 
+const BILLING = await freePort(), JUNK = await freePort();
 // the app that calls it, and two that can't be called
 const front = app('svc-front', {
   'accounts.ml': accounts + `
-let () = Mesh.register "billing" "http://127.0.0.1:8788" ~prefixes:[ "Billing." ] ()
-let () = Mesh.register "junk" "http://127.0.0.1:8789" ~prefixes:[ "Junk." ] ~retries:0 ()
+let () = Mesh.register "billing" "http://127.0.0.1:${BILLING}" ~prefixes:[ "Billing." ] ()
+let () = Mesh.register "junk" "http://127.0.0.1:${JUNK}" ~prefixes:[ "Junk." ] ~retries:0 ()
 let () = Mesh.register "away" "http://127.0.0.1:1, http://127.0.0.1:2/base" ~prefixes:[ "Away." ] ~timeout:1 ~retries:2 ()
 `,
   'ui/pages/index.lyno': `[@server] [@public] let sign_in () = Auth.login (Auth.user ~id:"7" ~name:"ann" ~role:"clerk" ())
@@ -40,17 +41,17 @@ let Index () = <main><Go /></main>
 }, { name: 'front' });
 
 const junk = http.createServer((req, res) => { res.writeHead(200, { 'Content-Type': 'text/html' }); res.end('<html>no</html>'); });
-await new Promise(r => junk.listen(8789, '127.0.0.1', r));
+await new Promise(r => junk.listen(JUNK, '127.0.0.1', r));
 const env = name => ({ LYN_ENV: '', LYN_SERVICE_SECRET: SECRET, LYN_SERVICE_NAME: name });
-const b = await serve(billing, 8788, { env: env('billing') });
-const f = await serve(front, 8787, { env: env('front') });
+const b = await serve(billing, BILLING, { env: env('billing') });
+const f = await serve(front, await freePort(), { env: env('front') });
 try {
   const listed = (await ask(f, '/_lyn/studio/api/services')).json;
   same(listed, {
     self: 'front',
     services: [
-      { name: 'billing', url: 'http://127.0.0.1:8788', urls: ['http://127.0.0.1:8788'], replicas: 1, prefixes: ['Billing.'], timeoutSeconds: 10, retries: 1, signed: true },
-      { name: 'junk', url: 'http://127.0.0.1:8789', urls: ['http://127.0.0.1:8789'], replicas: 1, prefixes: ['Junk.'], timeoutSeconds: 10, retries: 0, signed: true },
+      { name: 'billing', url: `http://127.0.0.1:${BILLING}`, urls: [`http://127.0.0.1:${BILLING}`], replicas: 1, prefixes: ['Billing.'], timeoutSeconds: 10, retries: 1, signed: true },
+      { name: 'junk', url: `http://127.0.0.1:${JUNK}`, urls: [`http://127.0.0.1:${JUNK}`], replicas: 1, prefixes: ['Junk.'], timeoutSeconds: 10, retries: 0, signed: true },
       { name: 'away', url: 'http://127.0.0.1:1', urls: ['http://127.0.0.1:1', 'http://127.0.0.1:2/base'], replicas: 2, prefixes: ['Away.'], timeoutSeconds: 1, retries: 2, signed: true },
     ],
   }, 'Studio lists the services');
@@ -76,7 +77,7 @@ try {
 
 // a signature that is too old, made here as the services make it
 const crypto = await import('node:crypto');
-const b2 = await serve(billing, 8788, { env: env('billing') });
+const b2 = await serve(billing, BILLING, { env: env('billing') });
 try {
   const body = JSON.stringify({ fn: 'Billing.total', args: [5] });
   const signed = (time, secret = SECRET) => ({ 'Content-Type': 'application/json', 'X-Lyn-Service': 'front', 'X-Lyn-Service-Time': String(time), 'X-Lyn-Service-User': '', 'X-Lyn-Service-Signature': crypto.createHmac('sha256', secret).update(['' + time, 'front', '', body].join('\n')).digest('hex') });
@@ -86,14 +87,14 @@ try {
   same((await ask(b2, '/_lyn/rpc', { method: 'POST', body, headers: signed(now, 'another-secret-0123456789') })).status, 403, 'not with another secret');
 } finally { await b2.stop(); }
 // without LYN_SERVICE_SECRET, a signature counts for nothing
-const b3 = await serve(billing, 8788, { env: { LYN_ENV: '' } });
+const b3 = await serve(billing, BILLING, { env: { LYN_ENV: '' } });
 try {
   same((await ask(b3, '/_lyn/rpc', { method: 'POST', body: '{"fn":"Billing.total","args":[1]}', headers: { 'Content-Type': 'application/json', 'X-Lyn-Service': 'front', 'X-Lyn-Service-Time': '1', 'X-Lyn-Service-Signature': 'x' } })).status, 403, 'a service without the secret takes no signed calls');
 } finally { await b3.stop(); }
 
 // an address that isn't http://
 const bad = app('svc-bad', { 'ui/pages/index.lyno': '[@route "GET", "/"]\nlet Index () = <p>x</p>\n', 'services.ml': 'let () = Mesh.register "x" "https://x.example" ()\n' }, { name: 'bad' });
-const bs = await serve(bad, 8788, { env: { LYN_ENV: '' } });
+const bs = await serve(bad, BILLING, { env: { LYN_ENV: '' } });
 try {
   check(/isn&#39;t an http:\/\/ address|isn't an http:\/\/ address/.test((await ask(bs, '/', { headers: { Accept: 'text/html' } })).text), 'Mesh.register refuses another kind of address, and the app says why');
 } finally { await bs.stop(); }

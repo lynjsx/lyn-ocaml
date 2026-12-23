@@ -1,5 +1,5 @@
 // An app with a bit of everything, asked over HTTP and used in a browser: its own OCaml runs on the server.
-import { app, serve, ask, rpc, chrome, check, same, done, sleep } from './lib.mjs';
+import { app, serve, ask, rpc, chrome, check, same, done, sleep, freePort } from './lib.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 
@@ -143,7 +143,7 @@ let stock ?(least = 0) () = Admin.table [ "Name"; "Cents" ] (List.filter_map (fu
 `,
 }, { roles: { boss: ['*'], clerk: ['stock.see'] } });
 fs.rmSync(path.join(dir, 'data'), { recursive: true, force: true });
-const s = await serve(dir, 8751, { env: { LYN_ENV: 'development' } });
+const s = await serve(dir, await freePort(), { env: { LYN_ENV: 'development' } });
 const home = await ask(s, '/', { headers: { Accept: 'text/html' } });
 if (!check(home.status === 200 && home.text.includes('id="rows"'), 'the page is there', home.text.slice(0, 4000))) { await s.stop(); done('app'); process.exit(); }
 
@@ -168,7 +168,7 @@ const took = async () => (await rpc(s, 'Ui.Pages.Index.lines', [null])).json.res
 await ask(s, '/careful', html);
 same(await took(), [], "making a page doesn't do what its handlers do");
 
-const c = await chrome(8752);
+const c = await chrome(await freePort());
 if (c) {
   const p = await c.page(), other = await c.page();
   await other.go(`${s.base}/`);

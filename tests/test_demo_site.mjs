@@ -1,15 +1,15 @@
 // The tea shop in a real browser
-import { serve, run, ask, rpc, chrome, check, same, done, ROOT } from './lib.mjs';
+import { serve, run, ask, rpc, chrome, check, same, done, ROOT, freePort } from './lib.mjs';
 import path from 'node:path';
 
 const dir = path.join(ROOT, 'examples/site');
 const t = await run(['test', dir]);
 check(t.code === 0, 'its own tests', t.out);
-const s = await serve(dir, 8759, { env: { DATABASE: ':memory:' } });
+const s = await serve(dir, await freePort(), { env: { DATABASE: ':memory:' } });
 for (const [u, st] of [['/', 200], ['/products', 200], ['/products?sort=price&q=tea', 200], ['/products/mug', 200], ['/about', 200], ['/products/nothing', 404], ['/nowhere', 404]]) same((await ask(s, u, { headers: { Accept: 'text/html' } })).status, st, u);
 same((await ask(s, '/products/tea')).headers.location, '/products/green-tea', 'the old address of green tea');
 same((await rpc(s, 'Ui.Components.Delivery_quote.quote_delivery', [0])).status, 422, 'no items are refused');
-const c = await chrome(8760);
+const c = await chrome(await freePort());
 if (c) {
   const p = await c.page();
   const click = (text) => p.js(`[...document.querySelectorAll('button,a')].find(b => b.textContent.trim() === ${JSON.stringify(text)}).click()`);

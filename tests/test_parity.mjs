@@ -6,7 +6,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
-import { LYNO, ROOT, TMP, app, ask as plainAsk, check, done, run, same, serve, sleep } from './lib.mjs';
+import { LYNO, ROOT, TMP, app, ask as plainAsk, check, done, run, same, serve, sleep, freePort } from './lib.mjs';
 import { SHAPES, problems as shapeProblems } from './shapes.mjs';
 
 // with its length, as a browser sends it: node sends a DELETE's body without one, so no server would read it
@@ -260,7 +260,7 @@ for (const link of ['outside.lyno', 'pagination.lyno']) fs.symlinkSync(outside, 
 for (const d of ['database', '.lyn-cache']) fs.rmSync(path.join(dir, d, d === 'database' ? 'app.sqlite' : ''), { recursive: true, force: true });
 
 // what lyno serve hands its app is its own, not what it was given itself (a lyno started by another one's app)
-const s = await serve(dir, 8781, { env: { LYN_ENV: '', LYN_SOCKET: '9', LYN_BUILD: 'outer', LYN_GRAPH: '/nowhere/graph.json', LYN_STUDIO_DATA: '/nowhere/studio.json', LYN_LYNO: '/nowhere/lyno' } });
+const s = await serve(dir, await freePort(), { env: { LYN_ENV: '', LYN_SOCKET: '9', LYN_BUILD: 'outer', LYN_GRAPH: '/nowhere/graph.json', LYN_STUDIO_DATA: '/nowhere/studio.json', LYN_LYNO: '/nowhere/lyno' } });
 const S = { 'X-Lyn-Studio': '1', 'Content-Type': 'application/json' };
 const studio = (action, { method = 'GET', body, headers = {} } = {}) => ask(s, '/_lyn/studio/api/' + action, { method, body: body === undefined ? undefined : typeof body === 'string' ? body : JSON.stringify(body), headers: { ...(method === 'POST' ? S : {}), ...headers } });
 const post = (action, body = {}, headers = {}) => studio(action, { method: 'POST', body, headers });
@@ -281,7 +281,7 @@ try {
   same([(await studio('overview', { headers: { Host: 'evil.example' } })).status, (await studio('overview', { headers: { 'Sec-Fetch-Site': 'cross-site' } })).status,
     (await studio('overview', { headers: { Origin: 'http://evil.example' } })).status, (await studio('overview', { headers: { Origin: 'null' } })).status, (await studio('overview', { headers: { 'X-Forwarded-For': '1.2.3.4' } })).status],
   [403, 403, 403, 200, 403], 'Host, cross-site, Origin (null is no origin) and a proxy');
-  same((await studio('overview', { headers: { Host: 'app.localhost:8781' } })).status, 200, 'a *.localhost name is this computer');
+  same((await studio('overview', { headers: { Host: `app.localhost:${s.port}` } })).status, 200, 'a *.localhost name is this computer');
   same((await studio('nope')).json, { error: 'Unknown studio endpoint' }, 'an unknown action');
   const mutations = ['impersonation/start', 'impersonation/stop', 'env/reveal', 'db/query', 'migrations/run', 'migrations/rollback', 'queue/work', 'queue/retry', 'queue/forget', 'cache/forget', 'cache/flush', 'profiler/clear', 'ui/remote/install', 'ui/add', 'ui/crud', 'ui/export', 'ui/install', 'live/send', 'schedules/run', 'mail/clear'];
   for (const a of mutations) {
@@ -507,12 +507,13 @@ const fake = http.createServer((req, res) => {
   if (u.startsWith('/raw/')) return send(404, 'Not Found');
   send(500, 'no');
 });
-await new Promise(r => fake.listen(8784, '127.0.0.1', r));
+const HUB = await freePort();
+await new Promise(r => fake.listen(HUB, '127.0.0.1', r));
 // the demos' folders are made here (TMPDIR), so that a test can see they are gone
 const demoTmp = path.join(TMP, 'demo-tmp');
 fs.rmSync(demoTmp, { recursive: true, force: true });
 fs.mkdirSync(demoTmp);
-const g = await serve(dir, 8782, { env: { LYN_ENV: '', LYN_GITHUB_BASE: 'http://127.0.0.1:8784', TMPDIR: demoTmp, DEMO_SECRET: 'do-not-leak', APP_KEY: '7b1fe0c29a5d4e8836f2bb90cc41de57a0137f6e' } });
+const g = await serve(dir, await freePort(), { env: { LYN_ENV: '', LYN_GITHUB_BASE: `http://127.0.0.1:${HUB}`, TMPDIR: demoTmp, DEMO_SECRET: 'do-not-leak', APP_KEY: '7b1fe0c29a5d4e8836f2bb90cc41de57a0137f6e' } });
 try {
   const remote = (repo, more = '&refresh=1') => ask(g, `/_lyn/studio/api/ui/remote?repo=${repo}&branch=main${more}`, { headers: S });
   const limited = await remote('o/limited');
@@ -631,14 +632,14 @@ try {
   same([processes(), fs.readdirSync(demoTmp)], [[], []], 'and ends with the server: no process and no folder of it is left');
 } finally { await g.stop(); fs.rmSync(demoTmp, { recursive: true, force: true }); }
 // GitHub can't be reached at all
-const away = await serve(dir, 8782, { env: { LYN_ENV: '', LYN_GITHUB_BASE: 'http://127.0.0.1:1' } });
+const away = await serve(dir, await freePort(), { env: { LYN_ENV: '', LYN_GITHUB_BASE: 'http://127.0.0.1:1' } });
 try {
   const r = await ask(away, '/_lyn/studio/api/ui/remote?repo=o/x&branch=main&refresh=1', { headers: S });
   check(r.status >= 400 && /can't be reached/.test(r.json.error), 'GitHub unreachable', r.json);
 } finally { await away.stop(); fake.close(); }
 
 // ---- the Admin Console ----
-const a = await serve(dir, 8783, { env: { LYN_ENV: '' } });
+const a = await serve(dir, await freePort(), { env: { LYN_ENV: '' } });
 const A = { 'X-Lyn-Admin': '1', 'Content-Type': 'application/json' };
 const admin = (action, cookie = '', { method = 'GET', body, headers = {} } = {}) => ask(a, '/_lyn/admin/api/' + action, { method, body: body === undefined ? undefined : typeof body === 'string' ? body : JSON.stringify(body), headers: { ...A, ...(cookie ? { Cookie: cookie } : {}), ...headers } });
 // at most 10 tries a minute from one address: this server sees one, so the other tries are on the server behind a proxy below
@@ -799,7 +800,7 @@ const envApp = app('parity-env', { 'ui/panels/ops.lyno': '[@admin group="Ops", t
 const dbFile = path.join(TMP, 'parity-env.sqlite');
 fs.rmSync(dbFile, { force: true });
 const envBase = { LYN_ENV: '', LYN_ADMIN_PASSWORD: 'first-password', LYN_ADMIN_USER: 'boss', DATABASE: dbFile, TRUSTED_PROXIES: '127.0.0.1' };
-let e = await serve(envApp, 8785, { env: envBase });
+let e = await serve(envApp, await freePort(), { env: envBase });
 const eAdmin = (action, { cookie = '', body, from = '10.0.0.1', method = body === undefined ? 'GET' : 'POST' } = {}) => ask(e, '/_lyn/admin/api/' + action, { method, body: body === undefined ? undefined : JSON.stringify(body), headers: { ...A, 'X-Forwarded-For': from, ...(cookie ? { Cookie: cookie } : {}) } });
 let bossCookie;
 try {
@@ -827,7 +828,7 @@ try {
   same((await eAdmin('login', { body: { username: 'boss', password: 'first-password' }, from: '10.0.0.1' })).status, 200, 'but not from the address that signed in before');
   same((await eAdmin('login', { body: { username: 'someone-else', password: 'x' }, from: '10.9.9.9' })).status, 401, 'and other accounts aren\'t held up');
 } finally { await e.stop(); }
-e = await serve(envApp, 8785, { env: { ...envBase, LYN_ADMIN_PASSWORD: 'second-password' } });
+e = await serve(envApp, await freePort(), { env: { ...envBase, LYN_ADMIN_PASSWORD: 'second-password' } });
 try {
   same((await eAdmin('schema', { cookie: bossCookie })).status, 401, 'a new LYN_ADMIN_PASSWORD signs the old sessions out');
 } finally { await e.stop(); }
@@ -839,7 +840,8 @@ check(/no \.lyno files here yet/.test((await run(['check', nothing])).out), 'an 
 const bareCache = path.join(TMP, 'parity-bare-cache');
 fs.rmSync(bareCache, { recursive: true, force: true });
 const bare = app('parity-bare', { 'ui/components/hello.lyno': 'let Hello () = <p>hi</p>\n' }, { name: 'Bare', cache: bareCache });
-const b = await serve(bare, 8786, { env: { LYN_ENV: '', HOSTS: 'admin.test', LYN_ADMIN_HOSTS: 'admin.test' } });
+const PORT = await freePort();
+const b = await serve(bare, PORT, { env: { LYN_ENV: '', HOSTS: 'admin.test', LYN_ADMIN_HOSTS: 'admin.test' } });
 try {
   const sch = await ask(b, '/_lyn/admin/api/schema', { headers: A });
   same([sch.status, sch.json.mode, sch.json.loggedIn, sch.json.loginAvailable, sch.json.items, sch.json.counts.total], [200, 'dev-loopback', false, false, [], 0], 'dev-loopback: no pages is no panels');
@@ -856,16 +858,16 @@ try {
   same([(await ask(b, '/_lyn/studio/api/graph')).status, fs.existsSync(path.join(bareCache, 'studio.json')), fs.existsSync(path.join(bare, '.lyn-cache'))], [200, true, false], 'Studio\'s data in a cache folder elsewhere');
 } finally { await b.stop(); }
 // a port that is taken
-const taken = await serve(bare, 8786, { env: { LYN_ENV: '' } });
+const taken = await serve(bare, PORT, { env: { LYN_ENV: '' } });
 try {
-  const second = await Promise.race([run(['serve', bare, '--port', '8786']), sleep(20000).then(() => ({ code: 0, out: 'it runs' }))]);
+  const second = await Promise.race([run(['serve', bare, '--port', String(PORT)]), sleep(20000).then(() => ({ code: 0, out: 'it runs' }))]);
   check(second.code !== 0 && /in use/.test(second.out), 'a port in use is said', second.out);
 } finally { await taken.stop(); }
 
 // ---- an app of before: its old names work and are said one time ----
 // where Studio's data goes is a folder: said, and the app runs all the same
 fs.mkdirSync(path.join(oldApp, '.lyn-cache', 'studio.json'), { recursive: true });
-const old = await serve(oldApp, 8786, { env: { LYN_ENV: '' } });
+const old = await serve(oldApp, PORT, { env: { LYN_ENV: '' } });
 try {
   same((await ask(old, '/_lyn/admin/api/schema', { headers: A })).json.title, 'Old Shop Admin', '"title" is the name');
   const lines = old.log.split('\n').filter(l => /^lyno: (lyn\.json|data\/)/.test(l));
@@ -877,7 +879,7 @@ try {
 const built = await run(['build', dir]);
 same(built.code, 0, 'the app builds');
 const at = path.join(dir, 'dist');
-const prod = await serve(at, 8786, { bin: path.join(at, 'app'), args: ['--port', '8786'], cwd: at, env: { LYN_ENV: '', APP_KEY: '7b1fe0c29a5d4e8836f2bb90cc41de57a0137f6e', HOSTS: '', DATABASE: ':memory:' } });
+const prod = await serve(at, PORT, { bin: path.join(at, 'app'), args: ['--port', String(PORT)], cwd: at, env: { LYN_ENV: '', APP_KEY: '7b1fe0c29a5d4e8836f2bb90cc41de57a0137f6e', HOSTS: '', DATABASE: ':memory:' } });
 try {
   same([(await ask(prod, '/_lyn/studio')).status, (await ask(prod, '/_lyn/studio/api/overview')).status], [404, 404], 'no Studio in production');
   same((await ask(prod, '/_lyn/admin/api/dev-login', { method: 'POST', headers: A, body: '{"id":"1"}' })).status, 403, 'no quick sign-in');
@@ -892,7 +894,7 @@ try {
 const bareBuilt = await run(['build', bare]);
 same(bareBuilt.code, 0, 'an app without accounts builds');
 const bat = path.join(bare, 'dist');
-const bprod = await serve(bat, 8786, { bin: path.join(bat, 'app'), args: ['--port', '8786'], cwd: bat, env: { LYN_ENV: '', APP_KEY: '7b1fe0c29a5d4e8836f2bb90cc41de57a0137f6e', HOSTS: '', DATABASE: ':memory:' } });
+const bprod = await serve(bat, PORT, { bin: path.join(bat, 'app'), args: ['--port', String(PORT)], cwd: bat, env: { LYN_ENV: '', APP_KEY: '7b1fe0c29a5d4e8836f2bb90cc41de57a0137f6e', HOSTS: '', DATABASE: ':memory:' } });
 try {
   same([(await ask(bprod, '/_lyn/admin')).status, (await ask(bprod, '/_lyn/admin/api/schema', { headers: A })).status], [403, 403], 'its console is shut in production');
 } finally { await bprod.stop(); }

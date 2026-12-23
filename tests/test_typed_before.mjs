@@ -4,7 +4,7 @@ import { spawnSync } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import { ROOT, app, ask, check, done, run, same, serve } from './lib.mjs';
+import { ROOT, app, ask, check, done, run, same, serve, freePort } from './lib.mjs';
 
 /** Each input, in a block's own markup ({in}: keep) and in markup within that (deep) */
 const FIELDS = `
@@ -51,7 +51,8 @@ let Index () =
   </form>
 ` });
 same((await run(['build', dir])).code, 0, 'the app is built');
-const s = await serve(dir, 24798, { bin: path.join(dir, 'dist/app'), args: [], env: { PORT: '24798', APP_KEY: '0123456789abcdef'.repeat(4), LYN_ENV: 'production', DATABASE: ':memory:' } });
+const PORT = await freePort();
+const s = await serve(dir, PORT, { bin: path.join(dir, 'dist/app'), args: [], env: { PORT: String(PORT), APP_KEY: '0123456789abcdef'.repeat(4), LYN_ENV: 'production', DATABASE: ':memory:' } });
 let html;
 try {
   html = (await ask(s, '/')).text;
