@@ -46,6 +46,7 @@ let helper () = "helper"
 [@endpoint "GET", "/api/csv"] let csv () = Response.csv ~name:"a\\"b\\r\\nX: y.csv" [ [ "=1+1"; "-5"; "@x"; "a,b"; "say \\"x\\"" ] ]
 [@endpoint "GET", "/api/broken"] let api_broken () : Response.t = failwith "hunter2"
 [@endpoint "GET", "/api/away"] let away ~next () = Response.redirect next
+[@endpoint "GET", "/api/by-hand"] [@public] let by_hand ~next () = Response.text ~status:302 "" |> Response.with_header "location" next
 [@endpoint "GET", "/api/header"] let header ~v () = Response.text "x" |> Response.with_header "X-Mine" v
 [@endpoint "POST", "/api/size"] let size () = Response.text (string_of_int (String.length (Request.body ())))
 [@endpoint "POST", "/api/upload"] let upload () = match Request.file "f" with Some f -> Response.text (f.name ^ " " ^ f.kind) | None -> Response.text "none"
@@ -215,6 +216,14 @@ const elsewhere = ['//evil.example', 'https://evil.example', 'http:/evil.example
   ...['\t', '\n', '\r', '\r\n', '\0', '\x01', '\x0b', '\x1f', '\x7f'].flatMap(c => [`/${c}/evil.example`, `${c}//evil.example`, `/mine${c}`, `/${c}\\evil.example`])];
 for (const at of ['/api/away', '/go']) for (const u of elsewhere) { const r = await get(`${at}?next=${encodeURIComponent(u)}`); check(r.status === 500 && !r.headers.location, `${at}: no redirect to ${JSON.stringify(u)}`, [r.status, r.headers.location]); }
 for (const at of ['/api/away', '/go']) for (const u of ['/mine', '/', '/a?b=//evil.example&c=http://x', '/a//b', '/@evil.example', '/%09/evil.example']) same((await get(`${at}?next=${encodeURIComponent(u)}`)).headers.location, u, `${at}: ${u} is within the site`);
+// a character beyond ASCII is percent-encoded: were it cut to one byte, U+010A would be a line break and U+012F a slash (read from the connection itself)
+const whole = url => new Promise(r => { const c = net.connect(PORT, '127.0.0.1'), all = []; c.on('connect', () => c.write(`GET ${url} HTTP/1.1\r\nHost: shop.example\r\nAccept: text/html\r\nConnection: close\r\n\r\n`)); c.on('data', d => all.push(d)); c.on('close', () => r(Buffer.concat(all).toString('latin1'))); });
+for (const at of ['/api/away', '/go', '/api/by-hand'])
+  for (const [next, goes] of [['/%C4%8D', '/%C4%8D'], ['/%C4%AF/other.example', '/%C4%AF/other.example'], ['/x%C4%8D%C4%8ASet-Cookie:a=1', '/x%C4%8D%C4%8ASet-Cookie:a=1'], ['/%F0%9F%8D%B5?q=%2520%C3%A9', '/%F0%9F%8D%B5?q=%20%C3%A9'], ['/%FF', '/%FF']]) {
+    const head = (await whole(`${at}?next=${next}`)).split('\r\n\r\n')[0];
+    same([head.split('\r\n').filter(l => /^location:/i.test(l)).map(l => l.replace(/^l/, 'L')), /[^\r\n\x20-\x7e]/.test(head), /^set-cookie: a=1/im.test(head)], [[`Location: ${goes}`], false, false], `${at}: next=${next}`);
+  }
+for (const next of ['%C4%8D%C4%8A', '%C4%AF%C4%AF/other.example']) check(!/^location:/im.test(await whole(`/api/away?next=${next}`)), `no redirect to ${next}`);
 // a form as it is served, without any script: what a browser's parser makes of it is what was asked for
 const area = (page, name) => page.match(new RegExp(`<textarea name="${name}">([^]*?)</textarea>`))?.[1].replace(/\r\n?/g, '\n').replace(/^\n/, '').replaceAll('&lt;', '<').replaceAll('&gt;', '>');
 const form = (await get('/form?q=' + encodeURIComponent('\n<y>'))).text;

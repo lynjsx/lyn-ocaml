@@ -12,7 +12,7 @@
 | Passwords | PBKDF2-SHA256, 600,000 rounds |
 | Sessions | `HttpOnly`, `SameSite=Lax`, `Secure` behind HTTPS; only a hash is in the database |
 | Errors | the visitor hears "Something went wrong", the log has the rest; what it was is shown only while you develop, and only on [this computer](#this-computer), without passwords and keys |
-| Redirects | stay on the site, except `Response.redirect_away` |
+| Redirects | stay on the site, except `Response.redirect_away`; what isn't ASCII in the address is percent-encoded |
 | Requests | limits for size, time and number: [Settings](configuration.md) |
 | Files in `public/` | nothing hidden, nothing outside of it |
 | CSV | a cell that a spreadsheet would run as a formula gets a `'` |

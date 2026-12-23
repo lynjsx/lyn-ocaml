@@ -189,14 +189,19 @@ module Response = struct
 
   let is_token s = s <> "" && String.for_all (fun c -> match c with 'a' .. 'z' | 'A' .. 'Z' | '0' .. '9' | '-' | '_' -> true | _ -> false) s
 
+  (** An address goes out in ASCII: what isn't is percent-encoded, byte by byte. Any other value stays as it is, UTF-8 too. *)
+  let sent k v =
+    if String.lowercase_ascii k <> "location" || String.for_all (fun c -> c < '\128') v then v
+    else String.concat "" (List.map (fun c -> if c < '\128' then String.make 1 c else Printf.sprintf "%%%02X" (Char.code c)) (List.of_seq (String.to_seq v)))
+
   let with_header k v r =
     if not (is_token k) || breaks v then invalid_arg ("not a header: " ^ String.escaped k);
     let low = String.lowercase_ascii k in
-    { r with headers = List.filter (fun (n, _) -> String.lowercase_ascii n <> low) r.headers @ [ (k, v) ] }
+    { r with headers = List.filter (fun (n, _) -> String.lowercase_ascii n <> low) r.headers @ [ (k, sent k v) ] }
 
   let add_header k v r =
     if not (is_token k) || breaks v then invalid_arg ("not a header: " ^ String.escaped k);
-    { r with headers = r.headers @ [ (k, v) ] }
+    { r with headers = r.headers @ [ (k, sent k v) ] }
 
   let header r n = let n = String.lowercase_ascii n in List.find_map (fun (k, v) -> if String.lowercase_ascii k = n then Some v else None) r.headers
 
