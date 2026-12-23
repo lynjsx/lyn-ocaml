@@ -53,7 +53,12 @@ type upload = { name : string; kind : string; bytes : string }
 let safe_name raw =
   let base = match String.rindex_opt (String.map (fun c -> if c = '\\' then '/' else c) raw) '/' with Some i -> String.sub raw (i + 1) (String.length raw - i - 1) | None -> raw in
   let s = String.map (fun c -> match c with 'a' .. 'z' | 'A' .. 'Z' | '0' .. '9' | '-' | '_' | '.' -> c | _ -> '_') base in
-  let rec strip s = if s <> "" && s.[0] = '.' then strip (String.sub s 1 (String.length s - 1)) else s in
+  let strip s =
+    let n = String.length s in
+    let rec first i = if i < n && s.[i] = '.' then first (i + 1) else i in
+    let i = first 0 in
+    String.sub s i (n - i)
+  in
   let s = strip s in
   let n = String.length s in
   if s = "" then "file" else if n > 120 then String.sub s (n - 120) 120 |> strip else s
