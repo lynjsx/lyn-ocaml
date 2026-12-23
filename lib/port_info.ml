@@ -4,7 +4,7 @@
 
     Texts are trusted HTML written here (never user data): the pages put them in as they are. *)
 
-let version = "0.2.0"
+let version = "0.2.1"
 
 (** Every Studio section (tab.section); the page hides the ones a port leaves out *)
 let studio_features =

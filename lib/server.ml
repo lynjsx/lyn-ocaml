@@ -1,6 +1,7 @@
 (** The running app: what every request goes through, and the program's start. *)
 
-let host_name h = if h <> "" && h.[0] = '[' then (match String.index_opt h ']' with Some i -> String.sub h 0 (i + 1) | None -> h) else match String.index_opt h ':' with Some i -> String.sub h 0 i | None -> h
+(** Without the port; all of it is read, so that localhost:80@evil.test and [::1].evil.test are names of their own *)
+let host_name h = let b = Local_visitor.bare h in if h <> "" && h.[0] = '[' && b <> h then "[" ^ b ^ "]" else b
 let local_name h = List.mem h [ "localhost"; "127.0.0.1"; "[::1]" ] || String.ends_with ~suffix:".localhost" h
 
 let hosts = lazy (List.filter (( <> ) "") (List.map (fun s -> String.lowercase_ascii (String.trim s)) (String.split_on_char ',' (Config.string "HOSTS"))))
@@ -30,7 +31,7 @@ let dispatch (r : Http.Request.t) : Http.Response.t =
   else if r.path = "/_lyn/rpc" then Rpc.answer r
   else if r.path = "/_lyn/live" && r.meth = "GET" then Live.answer r
   else if r.path = "/_lyn/health" then Http.Response.text "ok"
-  else if r.path = "/_lyn/hmr" && Page.development () then
+  else if r.path = "/_lyn/hmr" && Page.hot () then
     Http.Response.json (Obj [ ("code", Str (Lazy.force build_id)); ("css", Str (Crypto.sha256_hex (stamp App.it.public))) ]) |> Http.Response.with_header "Cache-Control" "no-store"
   else if prefixed "/_lyn/files/" r.path && r.meth <> "POST" then Storage.answer r (Http.url_decode ~plus:false (after "/_lyn/files/" r.path))
   else if r.path = "/_lyn/admin" || prefixed "/_lyn/admin/" r.path then Console.handle r

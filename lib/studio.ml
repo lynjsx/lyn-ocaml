@@ -29,12 +29,9 @@ let stop status m = raise (Answer (error status m))
 
 (* ---- guards ---- *)
 
-let host_name raw =
-  let h = String.lowercase_ascii (String.trim raw) in
-  if h = "" then None
-  else if h.[0] = '[' then (match String.index_opt h ']' with Some e when e > 1 -> Some (String.sub h 1 (e - 1)) | _ -> None)
-  else if List.length (String.split_on_char ':' h) > 2 then Some h
-  else match String.rindex_opt h ':' with Some i -> (match String.sub h 0 i with "" -> None | n -> Some n) | None -> Some h
+(** A Host's name without its port and brackets, None when that leaves nothing. All of it is read, so
+    localhost:80@evil.test and [::1].evil.test are names of their own. *)
+let host_name raw = match Local_visitor.bare (String.lowercase_ascii (String.trim raw)) with "" -> None | h -> Some h
 
 let is_ipv4 h =
   match String.split_on_char '.' h with

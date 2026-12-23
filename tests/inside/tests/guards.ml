@@ -10,8 +10,8 @@ let ok () = H.Response.text "ok"
 
 let () = Test.case "the name in a Host header" (fun () ->
   Test.same
-    (List.map S.host_name [ ""; "  "; "LocalHost:8080"; "[::1]:3000"; "[::1]"; "[]"; "[::1"; "::1"; "fe80::1"; ":80"; "example.com"; "a.b:1"; "Ünï.test" ])
-    [ None; None; Some "localhost"; Some "::1"; Some "::1"; None; None; Some "::1"; Some "fe80::1"; None; Some "example.com"; Some "a.b"; Some "Ünï.test" ])
+    (List.map S.host_name [ ""; "  "; "LocalHost:8080"; "[::1]:3000"; "[::1]"; "[]"; "[::1"; "::1"; "fe80::1"; ":80"; "example.com"; "a.b:1"; "Ünï.test"; "localhost:80@evil.test"; "[::1].evil.test" ])
+    [ None; None; Some "localhost"; Some "::1"; Some "::1"; None; Some "[::1"; Some "::1"; Some "fe80::1"; None; Some "example.com"; Some "a.b"; Some "Ünï.test"; Some "localhost:80@evil.test"; Some "[::1].evil.test" ])
 
 let () = Test.case "addresses" (fun () ->
   Test.same (List.map S.is_ipv4 [ "127.0.0.1"; "255.255.255.255"; "256.1.1.1"; "1.2.3"; "1..2.3"; "1234.1.1.1"; "a.b.c.d"; "1.2.3.4.5" ]) [ true; true; false; false; false; false; false; false ];

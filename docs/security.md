@@ -16,7 +16,7 @@
 | Requests | limits for size, time and number: [Settings](configuration.md) |
 | Files in `public/` | nothing hidden, nothing outside of it |
 | CSV | a cell that a spreadsheet would run as a formula gets a `'` |
-| Studio | only in development, and only on [this computer](#this-computer) |
+| Studio, hot reloading | only in development, and only on [this computer](#this-computer) |
 
 `tests/test_security.mjs` in the repository of Lyn tries these.
 
