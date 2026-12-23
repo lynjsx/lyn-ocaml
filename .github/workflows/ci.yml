@@ -82,5 +82,5 @@ jobs:
         env:
           # points, just under what was measured. What can't be: a live demo's page is drawn by a program that may write
           # no file, also none of bisect_ppx's, and macOS's half of what confines it runs on macOS only
-          COVERAGE_MIN_LIBRARY: '92'
+          COVERAGE_MIN_LIBRARY: '93'
           COVERAGE_MIN_CHANGED: '98'

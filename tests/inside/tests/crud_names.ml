@@ -82,3 +82,12 @@ let () = Test.case "what a page that is written again keeps, and names that can'
       Test.same (List.map kept [ "(* x *)\n\n" ^ made ^ "\n\ntype a = int"; made; "type a = int"; "" ]) [ made; ""; ""; "" ]);
   Test.same (K.kept_making "no-such-file") "";
   Test.same_text (K.in_comment "a*b\"c'd{e\nf\rg h") "a_b_c_d_e_f_g h")
+
+let () = Test.case "what has to be filled in, by the columns of a table that is there" (fun () ->
+  let made cols = let fields, left = fields_of cols in K.page ~file:"ui/pages/types.lyno" ~table:"types" ~component:"TypesPage" ~fields ~virtual_:false ~auth:false ~made:"" ~left in
+  let text = made [ col "size" "INTEGER"; col "count" "INTEGER" ~default:"0"; col "note" "TEXT" ~null:true ] in
+  List.iter (fun part -> Test.check part (Test.contains text part))
+    [ (* one without a default is needed; one with a default, or that may be NULL, isn't *)
+      "(\"Size\", is_whole (field \"size\"))"; "(\"Count\", match field \"count\" with \"\" -> None | v -> is_whole v)"; "note : string option";
+      (* a word of OCaml's isn't the name of a row *)
+      "type type_row = {" ])

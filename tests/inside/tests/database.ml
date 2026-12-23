@@ -125,7 +125,7 @@ let () = Test.case "the file that DATABASE means" (fun () ->
     [ ("app.sqlite", "app.sqlite"); (" /srv/a b.db ", "/srv/a b.db"); (":memory:", ":memory:"); ("sqlite::memory:", ":memory:"); ("sqlite:a.db", "a.db"); ("SQLITE3:a.db", "a.db");
       ("sqlite:///srv/a.db", "/srv/a.db"); ("sqlite://a.db", "a.db"); ("file:a%20b.db", "a b.db"); ("file:///srv/a+b.db", "/srv/a+b.db"); ("C:/shop.db", "C:/shop.db"); ("a?b.db", "a?b.db") ];
   List.iter (fun (s, want) -> let m = of_ s in Test.check (s ^ ": " ^ m) (String.starts_with ~prefix:"! DATABASE" m && Test.contains m want && Test.contains m "give the path of the SQLite file" && not (Test.contains m "pass")))
-    [ ("mysql://me:pass@h/x", "an address of mysql"); ("postgres+unix://pass", "postgres+unix"); ("sqlite:a.db?mode=ro", "options"); ("file:a.db#x", "options"); ("file:", "no file"); ("sqlite://", "no file") ])
+    [ ("mysql://me:pass@h/x", "an address of mysql"); ("postgres+unix://pass", "postgres+unix"); ("db2://pass", "an address of db2"); ("sqlite:a.db?mode=ro", "options"); ("file:a.db#x", "options"); ("file:", "no file"); ("sqlite://", "no file") ])
 
 let () = Test.case ".env: quotes, comments, line ends and bytes" (fun () ->
   Test.same (C.parse ".env" "A=1\r\nB = two words \rexport C=x\n#D=1\nnot a setting\n=x\nE=\nF=a#b # c\nG=#abc\nH='#x' # y\nI=\"a'b\"\nJ=\"\"\nK=a=b\nL='a\\nb'\nexport\tM=1\n")
@@ -280,6 +280,50 @@ let () = Test.case "an app whose accounts fail to be found while the database is
           (* the same session, when they are found *)
           Auth.finder := Some (fun id -> Some (Auth.user ~id ~name:"Ann" ~role:"admin" ()));
           Test.same (ask "", ask "/api/schema") ((200, false), (200, false)))))
+
+let () = Test.case "an authenticator that needs no database lets its administrators in while that is down" (fun () ->
+  let finder = !Auth.finder and kept = !K.kept in
+  Fun.protect ~finally:(fun () -> Lyn.Admin.authenticator := None; Auth.finder := finder; K.kept := kept) (fun () ->
+      in_junk (fun () ->
+          let ann = Auth.user ~id:"1" ~name:"Ann" ~role:"admin" () in
+          Lyn.Admin.authenticate (fun ~email ~password -> if email = "ann" && password = "right" then Some ann else None);
+          Auth.finder := Some (fun _ -> ignore (Sql.count "SELECT count(*) FROM users" []); None);
+          let sign_in password =
+            Lyn.Ctx.run (fun c ->
+                let a = K.api_login (H.Request.make ~peer:"10.66.0.1" ~body:(Json.to_string (Obj [ ("email", Str "ann"); ("password", Str password) ])) "POST" "/_lyn/admin/api/login") in
+                (a.status, List.find_map (fun (k, v) -> if k = "Set-Cookie" && String.starts_with ~prefix:(K.cookie ^ "=") v then Some (List.hd (String.split_on_char ';' v)) else None) c.headers)) in
+          Test.same (sign_in "wrong") (401, None);
+          let status, cookie = sign_in "right" in
+          Test.same (status, cookie <> None) (200, true);
+          let r () = H.Request.make ~headers:[ ("Cookie", Option.get cookie) ] "GET" "/_lyn/admin" in
+          (* the account can't be looked up now: who signed in stays who they were *)
+          let who () = Option.map (fun (u : Auth.user) -> (u.name, u.role)) (Option.bind (K.session (r ())) K.user_of) in
+          Test.same (who (), who ()) (Some ("Ann", "admin"), Some ("Ann", "admin"));
+          (* and with no authenticator any more, nobody can say whose session it is: it lets nobody in *)
+          Lyn.Admin.authenticator := None;
+          Test.same (match who () with w -> w | exception _ -> None) None)))
+
+let () = Test.case "LYN_ADMIN_PASSWORD while the database is down: signed in, until the password changes" (fun () ->
+  let kept = !K.kept in
+  let password p = Hashtbl.replace C.file "LYN_ADMIN_PASSWORD" p in
+  Fun.protect ~finally:(fun () -> Hashtbl.remove C.file "LYN_ADMIN_PASSWORD"; K.kept := kept) (fun () ->
+      in_junk (fun () ->
+          password "one";
+          let cookie =
+            Lyn.Ctx.run (fun c ->
+                Test.same (K.api_login (H.Request.make ~peer:"10.66.0.2" ~body:{|{"email":"admin","password":"one"}|} "POST" "/_lyn/admin/api/login")).status 200;
+                List.find_map (fun (k, v) -> if k = "Set-Cookie" && String.starts_with ~prefix:(K.cookie ^ "=") v then Some (List.hd (String.split_on_char ';' v)) else None) c.headers) in
+          let there () = K.session (H.Request.make ~headers:[ ("Cookie", Option.get cookie) ] "GET" "/_lyn/admin") <> None in
+          Test.same (there ()) true;
+          password "two";
+          Test.same (there ()) false;
+          (* for good: the old password again doesn't bring it back *)
+          password "one";
+          Test.same (match there () with t -> t | exception _ -> false) false)))
+
+let () = Test.case "looking at a database in memory, which has no file" (fun () ->
+  Test.same (Sql.path ()) ":memory:";
+  Test.same (Sql.looking ~apart:true (fun () -> (Sql.count "SELECT 41 + 1" [], Sql.only_looking ()))) (42, false))
 
 let () = Test.case "Studio's SQL Runner stops what takes too long, a read and a write" (fun () ->
   let limit = !Lyn.Studio.query_seconds in

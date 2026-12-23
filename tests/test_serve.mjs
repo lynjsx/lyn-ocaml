@@ -115,11 +115,21 @@ same(again.code, 0, `a change below the layout: ${again.out}`);
   });
   const told = await Promise.all(Array.from({ length: 8 }, late));
   same(told.map(t => [t.split(' ')[1], /Retry-After: 2/i.test(t), t.endsWith('try again in a moment')]), Array(8).fill(['503', true, true]), 'one visitor too many reads so, whole');
+  // more at once than it waits for: each is told, also those that say nothing and don't leave
+  const silent = await Promise.all(Array.from({ length: 48 }, () => new Promise(end => {
+    let text = '';
+    net.connect({ port, host: '127.0.0.1', allowHalfOpen: true }).on('data', d => text += d).on('error', () => {}).on('end', function () { this.end(); end(text); });
+  })));
+  same(silent.filter(t => !/^HTTP\/1\.1 503 /.test(t) || !t.endsWith('try again in a moment')), [], 'and so do 48 at once');
   for (const c of idle) c.destroy();
   await sleep(300);
   same((await ask(full, '/')).status, 200, 'and there is room again');
   await full.stop();
   check(/--port 8080/.test((await run(['help'])).out), 'lyno help names it');
+  for (const [args, why] of [[['--port', 'eighty'], /not a port: eighty/], [['--port', '65536'], /not a port: 65536/], [['--prot', '80'], /--prot isn't understood\. There are --port 8080 and --host 127\.0\.0\.1/]]) {
+    const r = await run(args, { bin: path.join(bare, 'dist/app'), cwd: bare, env: { LYN_ENV: 'development' } });
+    check(r.code !== 0 && why.test(r.out), `the program doesn't start with ${args.join(' ')}`, r);
+  }
 }
 
 // ---- what is gone from the app is gone from what is built ----

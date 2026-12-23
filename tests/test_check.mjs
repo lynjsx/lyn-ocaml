@@ -80,7 +80,8 @@ await one('a setting that isn\'t one', ok, { roels: {} }, /lyn\.json:1: `roels` 
 await one('roles that aren\'t lists', ok, { roles: { boss: '*' } }, /lyn\.json:1: The role `boss`/);
 const none = await run(['check', app('fine', ok)]);
 same([none.code, none.out.trim()], [0, 'No mistakes'], 'an app without mistakes');
-// a component's own props, and the events of an element of its own, may be near a name that Lyn knows
-const near = await run(['check', app('near', { 'ui/a.lyno': '[@route "GET", "/"]\nlet A () = <p data-a-name-that-has-more-than-twenty-four-letters="1"><Pick keys="1" onChanged={fun _ -> ()}/><my-pick onChanged={fun _ -> ()}></my-pick></p>\n', 'ui/pick.lyno': 'let Pick ~keys ~onChanged () = <button onClick={fun _ -> onChanged 1}>{keys}</button>\n' })]);
+// a component's own props, and the events of an element of its own, may be near a name that Lyn knows; OCaml's own
+// annotations stand inside a function
+const near = await run(['check', app('near', { 'ui/a.lyno': '[@route "GET", "/"]\nlet A () = <p data-a-name-that-has-more-than-twenty-four-letters="1"><Pick keys="1" onChanged={fun _ -> ()}/><my-pick onChanged={fun _ -> ()}></my-pick></p>\n', 'ui/pick.lyno': 'let twice x = (max [@inlined]) x (x * 2) [@ocaml.warning "-5"]\nlet Pick ~keys ~onChanged () = <button title={string_of_int (twice 1)} onClick={fun _ -> onChanged 1}>{keys}</button>\n' })]);
 same([near.code, near.out.trim()], [0, 'No mistakes'], 'names that are near one of Lyn\'s');
 done('check');
