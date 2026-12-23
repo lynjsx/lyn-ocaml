@@ -153,7 +153,10 @@ and lets ctx e final : string =
   | Let (r, bs, body) -> (
       let rest () = lets ctx body final in
       let b = List.hd bs in
-      let special = match Scope.special b.bexpr with Some x when List.length bs = 1 && (match (bare b.bexpr).d with Apply (f, _) -> find env f = None | _ -> false) -> Some x | _ -> None in
+      let special_of b = match Scope.special b.bexpr with Some x when (match (bare b.bexpr).d with Apply (f, _) -> find env f = None | _ -> false) -> Some x | _ -> None in
+      let special = if List.length bs = 1 then special_of b else None in
+      if List.length bs > 1 then
+        List.iter (fun b -> match special_of b with Some (what, _) -> mistake b.bs "Give `%s` a `let` of its own: let x = %s ... in let y = ..., without `and`" what what | None -> ()) bs;
       match special with
       | Some (what, args) ->
           if not ctx.handler then ();

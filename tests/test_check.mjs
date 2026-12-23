@@ -10,6 +10,7 @@ const cases = [
   ['undefined module', page('  <p>{Helpr.shout "a"}</p>'), 3, /Unbound module Helpr/],
   ['undefined in a handler', page('  let n = state 0 in\n  <button onClick={fun _ -> n := other}>{n}</button>'), 4, /Unbound value other/],
   ['wrong type', page('  let n = state 0 in\n  <button onClick={fun _ -> n := "a"}>{n}</button>'), 4, /string.*int/],
+  ['two states of one let', page('  let a = state 0 and b = state 1 in\n  <p title={string_of_int !b}>{!a}</p>'), 3, /Give `state` a `let` of its own/],
   ['wrong type in a server function', '[@server] [@public]\nlet f x =\n  x + String.length 3\n', 3, /int.*string/],
   ['unknown component', page('  <div>\n    <Crad title="x" />\n  </div>'), 4, /no component <Crad>.*Card/],
   ['unknown attribute of a component', page('  <Card titel="x"/>'), 3, /<Card>.*titel.*title/],
