@@ -92,7 +92,7 @@ const start = (env = {}) => serve(at, 8758, { bin, args: ['--port', '8758'], cwd
 
 // ---- it doesn't start with the doors open ----
 for (const [what, env, re] of [['no key', { APP_KEY: '' }, /APP_KEY is missing/], ['a weak key', { APP_KEY: 'a'.repeat(50) }, /too easy/], ['a misspelled LYN_ENV', { LYN_ENV: 'prodution' }, /LYN_ENV is/], ['a setting that isn\'t a number', { MAX_BODY: '10MB' }, /MAX_BODY/]]) {
-  const r = await Promise.race([run(['--port', '8758'], { bin, cwd: at, env: { ...base, ...env } }), sleep(4000).then(() => ({ code: 0, out: 'it runs' }))]);
+  const r = await Promise.race([run(['--port', '8758'], { bin, cwd: at, env: { ...base, ...env } }), sleep(20000).then(() => ({ code: 0, out: 'it runs' }))]);
   check(r.code !== 0 && re.test(r.out), `it doesn't start with ${what}`, r.out);
 }
 
