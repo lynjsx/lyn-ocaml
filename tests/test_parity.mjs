@@ -67,7 +67,7 @@ const shop = path.join(made, 'my-shop');
 const files = dir => fs.readdirSync(dir, { recursive: true }).filter(f => fs.statSync(path.join(dir, f)).isFile()).sort();
 same(files(shop), ['.env', '.gitignore', 'database/migrations/001_notes.sql', 'lyn.json', 'public/app.css', 'tests/notes.ml', 'ui/components/note_count.lyno', 'ui/pages/index.lyno', 'ui/pages/layout.lyno'], 'it writes the standard layout, and no app/ (OCaml needs no code entry)');
 const lynJson = JSON.parse(fs.readFileSync(path.join(shop, 'lyn.json'), 'utf8'));
-same(lynJson, { name: 'My Shop', version: '0.1.0', styles: ['/app.css'], pages: 'ui/pages', components: 'ui/components', public: 'public', cache: '.lyn-cache', navigation: 'spa', database: 'database/app.sqlite', migrations: 'database/migrations', port: 8080 }, 'lyn.json has every standard key, and the name from the folder');
+same(lynJson, { name: 'My Shop', version: '0.1.0', styles: ['/app.css'], pages: 'ui/pages', components: 'ui/components', extension: 'lyno', public: 'public', cache: '.lyn-cache', navigation: 'spa', database: 'database/app.sqlite', migrations: 'database/migrations', port: 8080 }, 'lyn.json has every standard key, and the name from the folder');
 const env = fs.readFileSync(path.join(shop, '.env'), 'utf8');
 const key = env.match(/^APP_KEY=([0-9a-f]{64})$/m)?.[1];
 check(key, '.env has a random APP_KEY', env);
@@ -566,7 +566,7 @@ try {
     [422, '"commit" must be a full commit id (40 or 64 hexadecimal digits)', 422, 422], 'and another commit is refused');
   same([(await install({ file: 'pkg/badge.lyn-ui.json' })).json.path], ['ui/components/pill.lyno'], 'a bundle');
   check(/defines no component/.test((await install({ file: 'cards/empty.lyno' })).json.error), 'a file without a component');
-  check(/Only .lyno or .lyn-ui.json/.test((await install({ file: 'cards/readme.md' })).json.error), 'only components');
+  check(/Only .lyno, .lml or .lyn-ui.json/.test((await install({ file: 'cards/readme.md' })).json.error), 'only components');
   same((await install({})).status, 400, 'a file is needed');
   const tamper = body => ask(g, '/_lyn/studio/api/ui/remote/install', { method: 'POST', headers: S, body: JSON.stringify({ repo: 'o/tampered', branch: 'main', file: 't.lyno', ...body }) });
   same((await tamper({})).status, 200, 'a component installed');
@@ -840,7 +840,7 @@ try {
 
 // ---- without accounts: only this computer, in development ----
 const nothing = app('parity-nothing', {}, { name: 'Nothing' });
-check(/no \.lyno files here yet/.test((await run(['check', nothing])).out), 'an app with no code at all is told where a page goes');
+check(/no \.lyno or \.lml files here yet/.test((await run(['check', nothing])).out), 'an app with no code at all is told where a page goes');
 // no pages, no database, no .env; its cache somewhere else, by an absolute path
 const bareCache = path.join(TMP, 'parity-bare-cache');
 fs.rmSync(bareCache, { recursive: true, force: true });

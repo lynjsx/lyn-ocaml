@@ -19,7 +19,7 @@ let check_branch b = if ok_chars "/" b && Http.find b ".." 0 = None && b.[0] <> 
 let is_sha s = (String.length s = 40 || String.length s = 64) && String.for_all (fun c -> match c with '0' .. '9' | 'a' .. 'f' -> true | _ -> false) s
 
 let safe_path f = f <> "" && f.[0] <> '/' && Http.find f ".." 0 = None && Http.find f "//" 0 = None && ok_chars "/" f && String.length f <= 300
-let component_file f = safe_path f && (Filename.check_suffix f ".lyno" || Filename.check_suffix f ".lyn-ui.json")
+let component_file f = safe_path f && (Source_file.is f || Filename.check_suffix f ".lyn-ui.json")
 let asset_file f = component_file f || (safe_path f && Filename.check_suffix f ".md")
 let image_file f = safe_path f && List.exists (Filename.check_suffix (String.lowercase_ascii f)) [ ".svg"; ".png"; ".jpg"; ".jpeg"; ".gif"; ".webp" ]
 
@@ -226,7 +226,7 @@ let read_lock () = match Json.parse (In_channel.with_open_bin lock_file In_chann
 (** Installs a remote component into dir, at the commit given (or where the branch is now): its path, commit and
     the sha256 of the file written. A file the lock file has from the same commit must hash the same. *)
 let install ~file ~repo ~branch ?commit ~force dir =
-  if not (component_file file) then failwith (Printf.sprintf "Only .lyno or .lyn-ui.json component files can be installed: '%s'" file);
+  if not (component_file file) then failwith (Printf.sprintf "Only .lyno, .lml or .lyn-ui.json component files can be installed: '%s'" file);
   let p = preview ~file ~repo ~branch:(match commit with Some c -> c | None -> branch) in
   let s k = Json.get_string p k in
   let lock = read_lock () in

@@ -75,8 +75,12 @@ for (const [what, source, lines, why] of refused) {
 }
 const component = await build('let Demo () = <Card />', { 'ui/components/card.lyno': 'let Card () =\n  <p>{Sys.getcwd ()}</p>\n' });
 check(component.code === 1 && component.out.includes('ui/components/card.lyno:2: Sys isn\'t'), 'the component is looked through too', component.out);
+const other = await build('let Demo () = <Card />', { 'ui/components/card.lml': 'let Card () =\n  <p>{Sys.getcwd ()}</p>\n' });
+check(other.code === 1 && other.out.includes('ui/components/card.lml:2: Sys isn\'t'), 'also a .lml file', other.out);
+const lml = await build('let Demo () = <Card />', { 'ui/components/card.lml': 'let Card () = <p>card of lml</p>\n' });
+check(lml.code === 0 && draw(lml.dir).out.includes('card of lml'), 'which is built as any other', lml.out);
 const plain = await build('let Demo () = <p>x</p>', { 'helper.ml': 'let here = Sys.getcwd ()\n' });
-check(plain.code === 1 && plain.out.includes('helper.ml:1: a demo\'s code is in .lyno files'), 'a file of plain OCaml isn\'t looked through, so it isn\'t built', plain.out);
+check(plain.code === 1 && plain.out.includes('helper.ml:1: a demo\'s code is in .lyno or .lml files'), 'a file of plain OCaml isn\'t looked through, so it isn\'t built', plain.out);
 const twice = await build('let Demo () = <p>{Sys.getcwd () ^ Sys.getcwd ()}{Unix.getlogin ()}</p>');
 check(/Sys isn't/.test(twice.out) && /Unix isn't/.test(twice.out), 'everything at once', twice.out);
 

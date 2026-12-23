@@ -62,6 +62,10 @@ takes the next one with it.
 **A database that can't be opened when the app starts** no longer stops an app with jobs: the queue tries again every two
 seconds.
 
+**A second file extension.** Source files may end in `.lml` as well as `.lyno`; nothing changes for an app that uses
+`.lyno`. See [File extensions](project-structure.md#file-extensions). An editor has to be told of `.lml`: see
+[Editors](editors.md).
+
 **What went wrong is for you alone.** While you develop, the page of an error, of a file that doesn't compile and of an app
 that stopped says what it was only in a browser on [this computer](security.md#this-computer), and hides passwords and keys
 there. Until now everybody who reached `lyno serve` read it, through a tunnel or in your network too; now they read "Something

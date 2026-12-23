@@ -4,7 +4,7 @@ let version = Lyn.Port_info.version
 
 let help = "lyno " ^ version ^ " - web apps in OCaml and markup
 
-  lyno new my-app             makes an app
+  lyno new my-app             makes an app   --ext=lml names its source files .lml instead of .lyno
   lyno serve [folder]         runs it, and again after each change   --port 8000  --host 127.0.0.1
   lyno check [folder]         says what is wrong, with file and line
   lyno graph [folder]         the components, their props and contexts, as JSON (Studio draws it)
@@ -87,7 +87,13 @@ let run argv =
           else List.iter (fun n -> Printf.printf "%s %s\n" (if back then "undone" else "ran") n) names)
   | [ "key" ] -> print_endline (Lyn.Crypto.random_hex 32)
   | [ "lsp" ] | [ "lsp"; "--stdio" ] -> Lyn.Log.quiet := true; Lsp.main ()
-  | [ "new"; name ] -> here (fun () -> New.make name)
+  | "new" :: rest ->
+      (* --ext=lml, or --ext lml as the other flags have it *)
+      let given, rest = List.partition (String.starts_with ~prefix:"--ext=") rest in
+      let ext, rest = match given with g :: _ -> (Some (String.sub g 6 (String.length g - 6)), rest) | [] -> flag "--ext" rest in
+      (match rest with
+       | [ name ] when name <> "--ext" -> here (fun () -> New.make ?ext name)
+       | _ -> stop "lyno new my-app [--ext=lyno|lml]")
   | "serve" :: rest ->
       let port, rest = flag "--port" rest in
       let host, rest = flag "--host" rest in

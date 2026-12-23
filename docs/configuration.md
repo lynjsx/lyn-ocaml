@@ -13,6 +13,7 @@
   "login": "/login",
   "pages": "ui/pages",
   "components": "ui/components",
+  "extension": "lyno",
   "public": "public",
   "cache": ".lyn-cache",
   "navigation": "spa",
@@ -26,7 +27,7 @@
 ```
 
 Every key may be left out. A name that isn't in this list is an error. The keys every Lyn port shares (`name`,
-`sources`, `pages`, `components`, `public`, `cache`, `navigation`, `bootstrap`, `database`, `migrations`, `port`) are
+`sources`, `pages`, `components`, `extension`, `public`, `cache`, `navigation`, `bootstrap`, `database`, `migrations`, `port`) are
 explained in [Project structure](project-structure.md); `"sources"` and `"bootstrap"` are accepted for them and need
 nothing in OCaml.
 

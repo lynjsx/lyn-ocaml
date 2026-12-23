@@ -28,6 +28,8 @@ let () = Test.case "lyn.json: the settings, and the names of before" (fun () ->
       Test.same (it.name, it.spa) ("Old", false);
       set {|{"title":"","name":"","navigation":"spa"}|};
       Test.same (it.name, it.spa) ("app", true);
+      List.iter (fun (j, e) -> set j; Test.same it.extension e)
+        [ ({|{"extension":"lml"}|}, "lml"); ({|{}|}, "lyno"); ({|{"extension":".lml"}|}, "lyno"); ({|{"extension":7}|}, "lyno"); ({|{"extension":"lyno"}|}, "lyno") ];
       set {|{"navigation":"full"}|};
       Test.same it.spa false;
       Test.same (Lyn.App.notices (Json.Obj [ ("title", Str "T") ])) [ {|lyn.json: "title" is now "name"|} ];
@@ -71,6 +73,19 @@ let () = Test.case "the UI kit: names, files, modules, bundles" (fun () ->
           ([ ("schema", Str "lyn-ui/v1"); ("name", Str "../x"); ("source", Str "let X () = 1") ], "Invalid component name") ];
       Test.check "not JSON" (Test.contains (refused (fun () -> K.install ~force:true comps "{")) "Invalid .lyn-ui.json bundle");
       Test.check "a component that isn't in the kit" (Test.contains (refused (fun () -> K.add ~force:false comps "Nothing")) "There is no component Nothing in the kit")))
+
+let () = Test.case "source files: their names, and where a generator writes" (fun () ->
+  let module F = Lyn.Source_file in
+  List.iter (fun p -> Test.check p (F.is p)) [ "ui/pages/index.lyno"; "ui/pages/index.lml"; "/a.lyno/b.lml"; "two.lyno.lml" ];
+  List.iter (fun p -> Test.check p (not (F.is p))) [ "card.ml"; "card.lml.txt"; "card.lml~"; "card.LML"; "lml"; ".lml"; ".lyno"; "cardlml"; ""; "card.lyn"; "a.lml/x" ];
+  in_tmp "names" (fun _ ->
+      Test.same (List.map (fun ext -> F.target ~ext "ui" "card") F.extensions) [ "ui/card.lyno"; "ui/card.lml" ];
+      write "ui/card.lml" "";
+      Test.same (List.map (fun ext -> F.target ~ext "ui" "card") F.extensions) [ "ui/card.lml"; "ui/card.lml" ];
+      (* a link counts too, also one to nowhere: nothing is written through it, nor beside it *)
+      Unix.symlink "nowhere" "ui/tag.lyno";
+      Test.same (F.target ~ext:"lml" "ui" "tag") "ui/tag.lyno";
+      Test.check "not through a link" (Test.contains (refused (fun () -> K.write ~force:true (F.target ~ext:"lml" "ui" "tag") "x")) "is a symbolic link")))
 
 let () = Test.case "migration files: their two halves, and what goes wrong" (fun () ->
   Test.same (M.halves "-- up\nCREATE TABLE a (id INT);\n-- down\nDROP TABLE a;") ("CREATE TABLE a (id INT);", Some "DROP TABLE a;");

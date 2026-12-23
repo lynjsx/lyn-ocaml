@@ -167,7 +167,7 @@ let input (name, kind) =
     (if kind = "text" then ";grid-column:1/-1" else "")
     (label name) field
 
-let source ~table ~component ~fields ~virtual_ ~auth =
+let source ~file ~table ~component ~fields ~virtual_ ~auth =
   if not (is_name table) then failwith (Printf.sprintf "%S isn't a name for a table" table);
   let fields = List.filter (fun (n, _) -> n <> "id") fields in
   List.iter
@@ -188,7 +188,7 @@ let source ~table ~component ~fields ~virtual_ ~auth =
   let each f = List.iter f fields in
   let sep = String.concat in
   (* the head *)
-  p "(* ui/pages/%s.lyno: made by Lyn's CRUD generator. The rows of the table %s at /%s: %s, a form to create and edit\n" table table table
+  p "(* %s: made by Lyn's CRUD generator. The rows of the table %s at /%s: %s, a form to create and edit\n" file table table
     (if virtual_ then "a list that puts only the rows in view into the page, with search and sorting" else "search, sorting and pages");
   p "   them, and delete. Search, sorting and %s are done by SQL. It is yours to change. *)\n\n" (if virtual_ then "the first 1000 rows" else "pages");
   if auth then p "(* [@auth]: whoever is signed in may see and change every row. Put the owner into the WHERE if rows are someone's. *)\n\n";
@@ -405,17 +405,17 @@ let of_columns (cols : Json.t list) =
 
 type made = { path : string; component : string; table : string; route : string }
 
-(** Writes ui/pages/<table>.lyno (pages: lyn.json's "pages") *)
+(** Writes ui/pages/<table>.lyno or .lml (pages: lyn.json's "pages") *)
 let generate ~pages ~model ?fields ~virtual_ ~auth ~force () =
   let table = table_name model in
   let component = component_name model in
   let fields = match fields with Some (_ :: _ as f) -> f | _ -> [ ("name", "string") ] in
-  let path = Filename.concat pages (table ^ ".lyno") in
+  let path = Source_file.target ~ext:App.it.extension pages table in
   (match Unix.lstat path with
    | { st_kind = S_LNK; _ } -> failwith (path ^ " is a symbolic link; not writing through it")
    | _ -> if not force then failwith (Printf.sprintf "%s is there already (tick \"overwrite\" to replace it)" path)
    | exception Unix.Unix_error (ENOENT, _, _) -> ());
-  let text = source ~table ~component ~fields ~virtual_ ~auth in
+  let text = source ~file:("ui/pages/" ^ Filename.basename path) ~table ~component ~fields ~virtual_ ~auth in
   Sql.mkdir pages;
   Out_channel.with_open_bin path (fun oc -> output_string oc text);
   { path; component = Ui_kit.module_path pages ^ "." ^ String.capitalize_ascii table ^ "." ^ component; table; route = "/" ^ table }

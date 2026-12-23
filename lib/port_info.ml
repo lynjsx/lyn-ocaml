@@ -21,7 +21,7 @@ let components_repo = "lynjsx/ocaml-components"
 
 let framework () : Json.t =
   Obj
-    [ ("name", Str "Lyn OCaml"); ("id", Str "lyn-ocaml"); ("lang", Str "ocaml"); ("version", Str version); ("fileExt", Str ".lyno"); ("runtime", Str "OCaml");
+    [ ("name", Str "Lyn OCaml"); ("id", Str "lyn-ocaml"); ("lang", Str "ocaml"); ("version", Str version); ("fileExt", Str ("." ^ App.it.extension)); ("runtime", Str "OCaml");
       ("runtimeVersion", Str Sys.ocaml_version); ("componentsRepo", Str components_repo);
       ("keywords", Arr (List.map (fun s -> Json.Str s) [ "lyno"; "ocaml"; "state"; "refuse"; "Sql"; "Auth"; "Page"; "Admin"; "Queue"; "Cache" ])) ]
 
@@ -49,10 +49,10 @@ let admin_text () : Json.t =
     [ ("emptyTitle", Str "Quickstart — Mark functions with [@admin]");
       ( "emptyIntro",
         Str
-          "No admin panels were found yet. Put <code>[@admin ...]</code> and a guard (<code>[@permission \"...\"]</code> or <code>[@role \"...\"]</code>) on a function in any <code>.lyno</code> file: its labelled parameters become the form's fields, and what it gives (<code>Admin.table</code>, <code>Admin.stats</code>, ...) is shown." );
+          "No admin panels were found yet. Put <code>[@admin ...]</code> and a guard (<code>[@permission \"...\"]</code> or <code>[@role \"...\"]</code>) on a function in any <code>.lyno</code> or <code>.lml</code> file: its labelled parameters become the form's fields, and what it gives (<code>Admin.table</code>, <code>Admin.stats</code>, ...) is shown." );
       ( "emptyCode",
         Str
-          "(* ui/panels/users.lyno *)\n\
+          ("(* ui/panels/users." ^ App.it.extension ^ " *)\n\
            [@admin group=\"Users\", view=\"table\", title=\"All users\"] [@permission \"users.see\"]\n\
            let all_users ?(search = \"\") () =\n\
           \  Admin.table [ \"name\"; \"email\" ]\n\
@@ -63,7 +63,7 @@ let admin_text () : Json.t =
           \  let rows = Admin.csv csv in\n\
           \  List.iter (fun r -> ignore (Sql.insert \"INSERT INTO users (name, email) VALUES (?, ?)\"\n\
           \    [ `Text (List.assoc \"name\" r); `Text (List.assoc \"email\" r) ])) rows;\n\
-          \  Admin.stats [ (\"imported\", string_of_int (List.length rows)) ]\n" );
+          \  Admin.stats [ (\"imported\", string_of_int (List.length rows)) ]\n") );
       ("discoveryAttribute", Str "[@admin]");
       ("discoveryRegistered", Str "Admin.register");
       ( "groupSnippet",
@@ -76,7 +76,7 @@ let admin_text () : Json.t =
       ("permissionAttr", Str "[@permission]");
       ( "rbacDbWarn",
         Str
-          "<strong>No database:</strong> the permissions found in <code>.lyno</code> files are shown read-only. Roles and user groups are kept in the app's database (lyn.json's <code>\"database\"</code>), which opens on the first query." );
+          "<strong>No database:</strong> the permissions found in the app's source files are shown read-only. Roles and user groups are kept in the app's database (lyn.json's <code>\"database\"</code>), which opens on the first query." );
       ( "rbacNoPermissions",
         Str
           "No permissions match. Add <code>[@permission \"key\"]</code> to a function, <code>&lt;div permission=\"key\"&gt;</code> to markup, <code>allowed \"key\"</code> to code, a role in lyn.json's <code>\"roles\"</code>, or define one in the Permission Objects tab." ) ]

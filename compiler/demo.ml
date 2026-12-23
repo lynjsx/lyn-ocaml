@@ -111,11 +111,11 @@ let look dir =
     Array.to_list (Sys.readdir (Filename.concat dir rel)) |> List.sort compare
     |> List.concat_map (fun n ->
            let rel = if rel = "" then n else rel ^ "/" ^ n in
-           if n.[0] = '.' then [] else if Sys.is_directory (Filename.concat dir rel) then files rel else if List.exists (Filename.check_suffix n) [ ".lyno"; ".ml"; ".mli" ] then [ rel ] else [])
+           if n.[0] = '.' then [] else if Sys.is_directory (Filename.concat dir rel) then files rel else if Lyn.Source_file.is n || List.exists (Filename.check_suffix n) [ ".ml"; ".mli" ] then [ rel ] else [])
   in
   List.concat_map
     (fun rel ->
-      if not (Filename.check_suffix rel ".lyno") then [ rel ^ ":1: a demo's code is in .lyno files" ] else
+      if not (Lyn.Source_file.is rel) then [ rel ^ ":1: a demo's code is in .lyno or .lml files" ] else
       let src = Project.read_file (Filename.concat dir rel) in
       let line at = 1 + String.fold_left (fun n c -> if c = '\n' then n + 1 else n) 0 (String.sub src 0 (min at (String.length src))) in
       match refused src with

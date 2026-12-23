@@ -4,12 +4,12 @@
 type t = {
   mutable name : string; mutable version : string; mutable lang : string; mutable title : string; mutable styles : string list; mutable scripts : string list;
   mutable icon : string; mutable login : string; mutable spa : bool; mutable public : string; mutable head : string; mutable host : string; mutable port : int;
-  mutable cache : string; mutable database : string; mutable migrations : string; mutable pages : string; mutable components : string;
+  mutable cache : string; mutable database : string; mutable migrations : string; mutable pages : string; mutable components : string; mutable extension : string;
 }
 
 let it =
   { name = "app"; version = "0"; lang = "en"; title = ""; styles = []; scripts = []; icon = ""; login = ""; spa = true; public = "public"; head = ""; host = "127.0.0.1"; port = 8080;
-    cache = ".lyn-cache"; database = "database/app.sqlite"; migrations = "database/migrations"; pages = "ui/pages"; components = "ui/components" }
+    cache = ".lyn-cache"; database = "database/app.sqlite"; migrations = "database/migrations"; pages = "ui/pages"; components = "ui/components"; extension = Source_file.default }
 
 (** The database when lyn.json names none: database/app.sqlite, or data/app.db in an app made before that *)
 let default_database () = if (not (Sys.file_exists "database/app.sqlite")) && Sys.file_exists "data/app.db" then "data/app.db" else "database/app.sqlite"
@@ -35,6 +35,7 @@ let set (j : Json.t) =
   it.host <- s ~default:"127.0.0.1" "host"; it.port <- Json.get_int ~default:8080 j "port";
   it.cache <- s ~default:".lyn-cache" "cache"; it.database <- s ~default:(default_database ()) "database";
   it.migrations <- s ~default:"database/migrations" "migrations"; it.pages <- s ~default:"ui/pages" "pages"; it.components <- s ~default:"ui/components" "components";
+  it.extension <- (match s "extension" with e when List.mem e Source_file.extensions -> e | _ -> Source_file.default);
   Sql.file := it.database;
   Migrator.dir := it.migrations;
   Sql.on_open := Migrator.on_open;

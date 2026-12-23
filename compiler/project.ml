@@ -100,7 +100,7 @@ let load ?(buffers = []) root : t =
     | exception Sys_error _ -> bad 1 "There is no lyn.json here: run this in an app's folder, or make one with `lyno new my-app`"; []
   in
   let json = Lyn.Json.Obj settings in
-  let known = [ "name"; "sources"; "pages"; "components"; "public"; "cache"; "navigation"; "bootstrap"; "database"; "migrations"; "port";
+  let known = [ "name"; "sources"; "pages"; "components"; "extension"; "public"; "cache"; "navigation"; "bootstrap"; "database"; "migrations"; "port";
       "version"; "lang"; "title"; "styles"; "scripts"; "icon"; "roles"; "login"; "head"; "host" ] in
   List.iter (fun (k, _) -> if not (List.mem k known) then bad 1 (Printf.sprintf "`%s` isn't a setting. There are %s" k (String.concat ", " known))) settings;
   (* each setting of the type it has *)
@@ -112,6 +112,8 @@ let load ?(buffers = []) root : t =
           bad 1 (Printf.sprintf "`%s` is a text in quotes" k)
       | "port", Int p when p >= 0L && p < 65536L -> ()
       | "port", _ -> bad 1 "`port` is a number from 0 to 65535: \"port\": 8080"
+      | "extension", Str e when List.mem e Lyn.Source_file.extensions -> ()
+      | "extension", _ -> bad 1 "`extension` is \"lyno\" or \"lml\", without a dot"
       | "navigation", Str ("spa" | "mpa" | "ssr" | "full") -> ()
       | "navigation", _ -> bad 1 "`navigation` is \"spa\" or \"mpa\""
       | ("styles" | "scripts"), Arr l when List.for_all (function Lyn.Json.Str _ -> true | _ -> false) l -> ()
@@ -144,7 +146,7 @@ let load ?(buffers = []) root : t =
           if not (dir = "" && List.mem n skipped) then walk rel (segs @ [ module_name n ]))
         else
           let ext = Filename.extension n in
-          if ext = ".ml" || ext = ".lyno" then (
+          if ext = ".ml" || Lyn.Source_file.is n then (
             let base = Filename.chop_extension n in
             let m = module_name base in
             let segs = segs @ [ m ] in
@@ -157,7 +159,7 @@ let load ?(buffers = []) root : t =
               problem t rel 1 (Printf.sprintf "%s is the module %s too: give one of them another name" (Hashtbl.find t.by_path segs).path (String.concat "." segs))
             else (
               let u =
-                { path = rel; segs; mangled = String.concat "__" segs; src; lyno = ext = ".lyno"; starts = line_starts src; items = []; opens = []; names = Hashtbl.create 16; comps = [];
+                { path = rel; segs; mangled = String.concat "__" segs; src; lyno = Lyn.Source_file.is n; starts = line_starts src; items = []; opens = []; names = Hashtbl.create 16; comps = [];
                   kfile = None; needs = []; broken = false; signature = None }
               in
               Hashtbl.replace t.by_path segs u;
@@ -438,8 +440,8 @@ let define t =
              if not u.lyno then
                List.iter
                  (fun (i : Items.item) ->
-                   (match i.kind with Component c -> mistake i.start "A component belongs in a .lyno file: %s" c.cname | _ -> ());
-                   List.iter (fun (a : Items.annot) -> if not (Items.is_ocaml_attribute a.name) then mistake a.at "[@%s] belongs in a .lyno file" a.name) i.annots)
+                   (match i.kind with Component c -> mistake i.start "A component belongs in a .lyno or .lml file: %s" c.cname | _ -> ());
+                   List.iter (fun (a : Items.annot) -> if not (Items.is_ocaml_attribute a.name) then mistake a.at "[@%s] belongs in a .lyno or .lml file" a.name) i.annots)
                  u.items)))
     t.units;
   List.iter

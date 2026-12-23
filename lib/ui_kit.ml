@@ -32,7 +32,7 @@ let clean_name raw =
   if s = "" || not (match s.[0] with 'a' .. 'z' | 'A' .. 'Z' -> true | _ -> false) then failwith (Printf.sprintf "Invalid component name: '%s'" raw);
   String.capitalize_ascii s
 
-let target dir name = Filename.concat dir (file_name (clean_name name) ^ ".lyno")
+let target dir name = Source_file.target ~ext:App.it.extension dir (file_name (clean_name name))
 
 (** "ui/components" is the module Ui.Components *)
 let module_path dir =

@@ -1,6 +1,6 @@
 # Lyn OCaml
 
-Pages, state and server functions in one `.lyno` file: OCaml with HTML in it. No opam packages, no Node.js, one program
+Pages, state and server functions in one `.lyno` (or `.lml`) file: OCaml with HTML in it. No opam packages, no Node.js, one program
 at the end.
 
 ```ocaml

@@ -52,7 +52,7 @@ let snapshot root =
         if n.[0] <> '.' && n.[0] <> '_' || rel = ".env" then
           match Unix.stat (Filename.concat root rel) with
           | { st_kind = S_DIR; _ } -> if not (dir = "" && List.mem n Project.skipped) then walk rel
-          | st -> if List.mem ext [ ".ml"; ".mli"; ".lyno" ] || rel = "lyn.json" || rel = ".env" then Printf.bprintf out "%s %f %d\n" rel st.st_mtime st.st_size
+          | st -> if Lyn.Source_file.is n || List.mem ext [ ".ml"; ".mli" ] || rel = "lyn.json" || rel = ".env" then Printf.bprintf out "%s %f %d\n" rel st.st_mtime st.st_size
           | exception Unix.Unix_error _ -> ()) names
   in
   walk "";

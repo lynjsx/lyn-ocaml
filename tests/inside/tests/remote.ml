@@ -195,13 +195,28 @@ let () = Test.case "previews and installs" (fun () ->
       (* installs: a component, a bundle; what isn't one; the lock file *)
       let comps = Filename.concat dir "ui/components" in
       let install ?(force = false) ?commit file = R.install ~file ~repo:"o/p" ~branch:"main" ?commit ~force comps in
-      Test.check "only components" (Test.contains (refused (fun () -> install "README.md")) "Only .lyno or .lyn-ui.json");
+      Test.check "only components" (Test.contains (refused (fun () -> install "README.md")) "Only .lyno, .lml or .lyn-ui.json");
       Test.check "a file without one" (Test.contains (refused (fun () -> install "none.lyno")) "defines no component");
       Out_channel.with_open_bin R.lock_file (fun oc -> output_string oc "not json");
       let path, commit, _ = install "a.lyno" in
       Test.same (Filename.basename path, commit) ("a.lyno", c);
       let path, _, _ = install ~commit:c "b.lyn-ui.json" in
       Test.same (Filename.basename path) "b.lyno";
+      (* the app's extension counts, not the repository's; and a component that is there keeps its file *)
+      let it = Lyn.App.it in
+      answer (raw "o/p" c "kit/c.lml") 200 "let C () = <p>c</p>\n";
+      let name file = let path, _, _ = install file in Filename.basename path in
+      Test.same (name "kit/c.lml") "c.lyno";
+      Sys.remove (Filename.concat comps "c.lyno");
+      it.extension <- "lml";
+      Fun.protect ~finally:(fun () -> it.extension <- "lyno") (fun () ->
+          Test.same (name "kit/c.lml") "c.lml";
+          Test.check "it is there as a.lyno" (Test.contains (refused (fun () -> install "a.lyno")) "a.lyno"));
+      Test.check "it is there as c.lml" (Test.contains (refused (fun () -> install "kit/c.lml")) "c.lml");
+      List.iter (fun f -> Test.check f (Test.contains (refused (fun () -> install f)) "can be installed")) [ "c.ml"; "c.lml.ml"; "kit/../c.lml"; "c.LML" ];
+      Lyn.Ui_kit.(Sys.remove (target comps "C"));
+      Sys.remove R.lock_file;
+      ignore (install ~force:true "a.lyno"); ignore (install ~force:true "b.lyn-ui.json");
       let lock = R.read_lock () in
       Test.same (List.length (match Json.get lock "components" with Some (Obj l) -> l | _ -> [])) 2;
       Out_channel.with_open_bin R.lock_file (fun oc -> output_string oc {|{"components":[]}|});

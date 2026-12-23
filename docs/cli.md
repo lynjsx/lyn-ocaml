@@ -1,7 +1,7 @@
 # Commands
 
 ```bash
-lyno new my-app          # makes an app
+lyno new my-app          # makes an app; --ext=lml names its source files .lml instead of .lyno
 lyno serve               # runs it, and again after each change
 lyno check               # says what is wrong, with file and line
 lyno graph               # the components, their props and contexts, as JSON
@@ -15,7 +15,7 @@ lyno help
 ```
 
 `serve`, `check`, `graph`, `test` and `build` take the folder of an app: `lyno serve examples/site`. Without one it is the folder
-you are in.
+you are in. A source file ends in `.lyno` or `.lml`, which [mean the same](project-structure.md#file-extensions).
 
 ## lyno serve
 

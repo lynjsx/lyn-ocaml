@@ -2,7 +2,7 @@
 
 Every Lyn port (PHP, Go, Python, Ruby, OCaml and the rest) uses the same project layout and the same `lyn.json`
 keys, so a Lyn app looks the same whatever language runs it. This page is the same in every port; only the
-code-entry file and the module names change. Lyn OCaml needs no code-entry file: every `.ml` and `.lyno` file of the
+code-entry file and the module names change. Lyn OCaml needs no code-entry file: every `.ml`, `.lyno` and `.lml` file of the
 app is a module named after its path (`ui/pages/index.lyno` is `Ui.Pages.Index`), and a module's `let () = ...` runs
 when the app starts. So an OCaml app has no `app/` folder.
 
@@ -29,6 +29,19 @@ Other folders under `ui/` are yours: `ui/api/` for JSON endpoints, `ui/billing/`
 beside `lyn.json` (`accounts.ml`, `db.ml`) are modules too. `public`, `database`, `storage`, `dist`, `tests` and
 folders whose name starts with `.` or `_` aren't part of the program.
 
+## File extensions
+
+A source file ends in `.lyno` or in `.lml`: `card.lyno` and `card.lml` are the same kind of file. Use the one you
+like, or both in one project; components, pages, layouts and hot reloading work across them. To switch, rename the
+files: nothing in them changes, and addresses stay the same. (`.ml` is something else: a module without markup.)
+
+`"extension"` in lyn.json says which one the generators write (Studio's UI kit, its CRUD generator, and components
+installed from a file or a repository). `lyno new my-app --ext=lml` starts an app with it. A file is a module named
+after its path, so having both `card.lyno` and `card.lml` in a folder is an error that names both files; the
+generators replace or refuse the file that is there, whichever extension it has.
+
+Every Lyn port has two extensions: its own `.lyn…` one, and `l` with the language's (`.lpy`, `.lrs`, `.lgo`).
+
 ## lyn.json
 
 ```json
@@ -38,6 +51,7 @@ folders whose name starts with `.` or `_` aren't part of the program.
   "styles": ["/app.css"],
   "pages": "ui/pages",
   "components": "ui/components",
+  "extension": "lyno",
   "public": "public",
   "cache": ".lyn-cache",
   "navigation": "spa",
@@ -56,6 +70,7 @@ change. Paths are relative to the folder lyn.json is in (absolute paths work too
 | `sources` | Accepted, for the other ports: Lyn OCaml reads every folder of the app | |
 | `pages` | The pages folder: where Studio's generator puts pages | `ui/pages` |
 | `components` | The components folder: where Studio's UI kit and the generator put components | `ui/components` |
+| `extension` | What the generators name source files: `"lyno"` or `"lml"`, which [mean the same](#file-extensions) | `"lyno"` |
 | `public` | Static files, served as they are (never dotfiles) | `public` |
 | `cache` | Compiled files, Studio's data and the profiler's | `.lyn-cache` |
 | `navigation` | `"spa"`: links load the next page in the background and keep shared layouts alive; `"mpa"`: every link loads a whole page | `"spa"` |

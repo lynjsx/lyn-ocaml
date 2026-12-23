@@ -707,8 +707,8 @@ let inside_root file =
 let ui_export r =
   let b = body_json r in
   let file = arg_string b "file" in
-  if file = "" || Http.find file ".." 0 <> None || file.[0] = '/' then error 400 "Valid project .lyno file is required"
-  else if not (List.mem file (project_files ()) && Filename.extension file = ".lyno" && Sys.file_exists file && inside_root file) then error 404 "Only .lyno files inside the project can be exported"
+  if file = "" || Http.find file ".." 0 <> None || file.[0] = '/' then error 400 "Valid project .lyno or .lml file is required"
+  else if not (List.mem file (project_files ()) && Source_file.is file && Sys.file_exists file && inside_root file) then error 404 "Only .lyno and .lml files inside the project can be exported"
   else
     let opt k = match arg_string b k with "" -> None | v -> Some v in
     json (Obj [ ("ok", Bool true); ("bundle", Ui_kit.export ~file ?name:(opt "name") ?version:(opt "version") ?author:(opt "author") ?description:(opt "description") ()) ])

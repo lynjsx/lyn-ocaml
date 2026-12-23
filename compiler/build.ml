@@ -172,7 +172,7 @@ let make ?(link = true) ?cache ?(buffers = []) ?(extra = fun (_ : t) -> ([] : (s
   locked dir @@ fun () ->
   Know.forget ();
   let t = load ~buffers root in
-  if t.units = [] && t.problems = [] then problem t "lyn.json" 1 "There are no .lyno files here yet: a page is in ui/pages, for example";
+  if t.units = [] && t.problems = [] then problem t "lyn.json" 1 "There are no .lyno or .lml files here yet: a page is in ui/pages, for example";
   define t;
   List.iter (check_permissions t) t.units;
   check_addresses t;

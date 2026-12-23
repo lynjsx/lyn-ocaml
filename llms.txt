@@ -9,6 +9,8 @@ Files: lyn.json (name, title, styles, login, roles), db.ml (tables), ui/pages/*.
 ui/pages/layout.lyno (Layout ~children ()), ui/pages/not_found.lyno (NotFound ()), public/, tests/*.ml.
 A file is a module by its path: ui/pages/teas.lyno is Ui.Pages.Teas. In its own folder the nearest name wins, so
 don't name a page or folder like a module it uses. `.ml` files have no markup.
+`card.lyno` and `card.lml` mean the same and may be mixed; `"extension"` in lyn.json ("lyno" or "lml") is what generators
+write; `lyno new my-app --ext=lml`.
 
 ```ocaml
 (* ui/pages/teas.lyno *)
