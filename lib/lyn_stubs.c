@@ -657,10 +657,12 @@ static void lyn_only_reading(uint32_t nr, uint32_t flags) {
     lyn_answer(SECCOMP_RET_ALLOW);
 }
 
-/* Which calls: with v_draws only those that drawing a page needs, else all but those for the network. (Threads too: the
+/* Which calls: with v_draws only those that drawing a page needs, else all but those for the network and other
+   processes' memory. (Threads too: the
    filter is for all there are, and those made later have it.) */
 CAMLprim value lyn_seccomp(value v_draws) {
-    static const int NOT[] = {SYS_socket, SYS_connect, SYS_bind, SYS_listen, SYS_sendto, SYS_sendmsg, SYS_ptrace, 425 /* io_uring_setup */};
+    static const int NOT[] = {SYS_socket, SYS_connect, SYS_bind, SYS_listen, SYS_sendto, SYS_sendmsg, SYS_ptrace,
+                              SYS_process_vm_readv, SYS_process_vm_writev, 425 /* io_uring_setup */, 438 /* pidfd_getfd */};
     static const int MAY[] = {
         SYS_read, SYS_write, SYS_readv, SYS_writev, SYS_pread64, SYS_lseek, SYS_close, SYS_fstat, SYS_newfstatat, SYS_statx, SYS_faccessat,
         SYS_readlinkat, SYS_getcwd, SYS_getdents64, SYS_dup, SYS_ppoll, SYS_mmap, SYS_mprotect, SYS_munmap, SYS_mremap, SYS_madvise,
