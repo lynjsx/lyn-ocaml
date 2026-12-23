@@ -22,7 +22,8 @@ Before 1.0 a version may change how something is written. This page will say wha
 Most apps need only their port in lyn.json, or nothing. Studio and the Admin Console are the pages every Lyn port shares, with all their tabs. Studio's
 Schedules and Mail are in [**Activity**](studio.md#activity-what-the-app-does-when-nobody-looks), so in development the last 50
 mails and each task's last run are kept for a day in `.lyn-cache/studio`. The Admin Console
-asks who is there when the app has accounts, and answers 403, not 404, to somebody who may use none of its panels.
+asks who is there when the app has accounts, and answers 403, not 404, to somebody who may use none of its panels. All panels
+are on its one page now: an address of a single one, `/_lyn/admin/shop.orders`, is a 404. Bookmark `/_lyn/admin`.
 
 **The port is 8080.** An app whose lyn.json names no `port` listened on 8000. Write `"port": 8000` there, or start it with
 `--port 8000`, when a proxy or a bookmark has that number. The start says it as long as nothing names the port.
@@ -62,7 +63,8 @@ byte order mark and the line ends of any system are read, and a file that can't 
 
 **Jobs.** `(Queue.find id).error`, and the column `error` of `lyn_jobs`, say "The job failed" unless the job used `refuse`:
 pages show them, and what went wrong wasn't written for visitors. Studio and the log have it, and so does the new column
-`reason`. A job that another running copy of the program works on isn't begun again.
+`reason`. A job that another running copy of the program works on isn't begun again. For that a small file is beside the
+database of an app with jobs, `app.sqlite-jobs`: it needn't be in a backup or in Git.
 
 **Stored files** stay in `data/files` as long as that folder is there when the app starts.
 
