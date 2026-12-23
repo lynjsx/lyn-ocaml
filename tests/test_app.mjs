@@ -156,6 +156,7 @@ check(two.text.includes('content="All about Plate"'), 'its description');
 check((await ask(s, '/items/new', html)).text.includes('A new one'), 'a fixed address comes before one with a value');
 for (const u of ['/items/77', '/items/x', '/items/2x', '/nowhere']) { const r = await ask(s, u, html); same([r.status, r.text.includes('id="lost"')], [404, true], `${u} is the app's own 404`); }
 same((await ask(s, '/api/items/1')).json, { name: 'Cup' }, 'an endpoint');
+same((await rpc(s, 'Ui.Pages.Index.search', [null, 'boom', null], '', { 'X-Forwarded-For': '192.0.2.7' })).json, { ok: false, error: 'Something went wrong' }, 'what an exception said isn\'t for a visitor from elsewhere');
 same((await ask(s, '/api/items/44')).status, 404, 'an endpoint says not found');
 same((await ask(s, '/api/echo', { method: 'POST', body: 'abc' })).text, 'ABC', 'an endpoint reads the body');
 same((await ask(s, '/api/echo', { method: 'DELETE' })).status, 405, 'another method is refused');
@@ -192,7 +193,7 @@ if (c) {
   await type('cu'); await p.until(`document.querySelector('#found').textContent === 'Cup'`, 'run makes the call again');
   await type('no'); await p.until(`document.querySelector('#found').textContent === 'error: Not that word'`, 'a refusal is shown');
   await type('boom'); await p.until(`document.querySelector('#found').textContent.startsWith('error: ') && !document.querySelector('#found').textContent.includes('Not that')`, 'an exception is shown as an error');
-  check(!(await text('#found')).includes('secret detail'), 'but not what it said', await text('#found'));
+  same(await text('#found'), 'error: a secret detail (ui/pages/index.lyno:9)', 'with what it said, for the developer');
   await click('#wrong'); await p.until(`document.querySelector('#error').textContent === 'There is no such item'`, 'Refused is caught in a handler');
   await click('#theme'); same(await text('#theme'), 'dark', 'context');
   // The link comes before the first order: a live value asks again after one, and an answer that arrives when the page has
@@ -209,7 +210,7 @@ if (c) {
   same((await rpc(s, 'Ui.Pages.Index.lines', [null])).json?.result, ['bill Cup x2'], 'the job ran with its values');
   await click('#order');
   await other.until(`document.querySelector('#log').textContent.includes('bill Cup x2')`, 'another visitor sees it live');
-  same(p.errors.filter(e => !/Not that word|There is no such item|500|422|Something went wrong/.test(e)), [], 'no errors in the browser');
+  same(p.errors.filter(e => !/Not that word|There is no such item|500|422|a secret detail/.test(e)), [], 'no errors in the browser');
   const q = await c.page();
   await q.go(`${s.base}/careful`);
   await q.js(`window.confirm = () => true`);
