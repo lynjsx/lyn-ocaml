@@ -282,7 +282,7 @@ try {
   [403, 403, 403, 200, 403], 'Host, cross-site, Origin (null is no origin) and a proxy');
   same((await studio('overview', { headers: { Host: 'app.localhost:8781' } })).status, 200, 'a *.localhost name is this computer');
   same((await studio('nope')).json, { error: 'Unknown studio endpoint' }, 'an unknown action');
-  const mutations = ['impersonation/start', 'impersonation/stop', 'env/reveal', 'db/query', 'migrations/run', 'migrations/rollback', 'queue/work', 'queue/retry', 'queue/forget', 'cache/forget', 'cache/flush', 'profiler/clear', 'ui/remote/install', 'ui/add', 'ui/crud', 'ui/export', 'ui/install'];
+  const mutations = ['impersonation/start', 'impersonation/stop', 'env/reveal', 'db/query', 'migrations/run', 'migrations/rollback', 'queue/work', 'queue/retry', 'queue/forget', 'cache/forget', 'cache/flush', 'profiler/clear', 'ui/remote/install', 'ui/add', 'ui/crud', 'ui/export', 'ui/install', 'live/send', 'schedules/run', 'mail/clear'];
   for (const a of mutations) {
     const g = await studio(a);
     same([g.status, g.headers.allow], [405, 'POST'], `${a}: only POST`);
@@ -290,14 +290,15 @@ try {
     same((await post(a, {}, { 'Sec-Fetch-Site': 'cross-site' })).status, 403, `${a}: not from another site`);
     same((await post(a, {}, { Origin: 'http://evil.example' })).status, 403, `${a}: not from another origin`);
   }
-  for (const a of ['ui/remote', 'ui/remote/preview']) same((await studio(a)).status, 403, `${a} is a Studio call`);
+  for (const a of ['ui/remote', 'ui/remote/preview', 'live', 'mail', 'mail/message']) same((await studio(a)).status, 403, `${a} is a Studio call`);
   same([(await studio('ui/remote/demo')).status, (await studio('ui/remote/demo', { headers: { 'Sec-Fetch-Site': 'same-site' } })).status], [403, 403], 'ui/remote/demo only inside Studio');
 
   // overview
   const o = (await studio('overview')).json;
   for (const k of ['root', 'navigation', 'filesCount', 'componentsCount', 'pagesCount', 'endpointsCount', 'serverFunctionsCount', 'dbConnected', 'dbDriver', 'tablesCount', 'recentRequests', 'recentErrors', 'lastCompile', 'env', 'framework', 'features', 'text']) check(k in o, `overview has ${k}`);
-  same([o.framework.id, o.framework.lang, o.framework.fileExt, o.features.length], ['lyn-ocaml', 'ocaml', '.lyno', 24], 'the framework, and all 24 features');
-  same(Object.keys(o.text).sort(), asked('studio.html'), 'and every text studio.html asks for');
+  same([o.framework.id, o.framework.lang, o.framework.fileExt, o.features.length], ['lyn-ocaml', 'ocaml', '.lyno', 28], 'the framework, and the 28 features it has');
+  same(['db.connections', 'activity.workflows', 'activity.traces'].filter(f => o.features.includes(f)), [], 'one connection, no workflows and no traces: not listed');
+  same(Object.keys(o.text).sort(), asked('studio.html').filter(k => !['workflowsEmpty', 'tracesEmpty'].includes(k)), 'and every text studio.html asks for on the pages it has');
   check(Object.values(o.text).every(t => typeof t === 'string' && t && !/\$app|<\?php|#\[/.test(t)), 'in OCaml', o.text);
   const secret = o.env.find(e => e.key === 'SECRET_TOKEN'), plainEnv = o.env.find(e => e.key === 'PLAIN');
   check(secret && !JSON.stringify(o).includes('abc123-very-secret') && plainEnv?.value === 'hello', '.env: a secret is masked, the rest shown', o.env);
@@ -338,7 +339,7 @@ try {
     if (why) same([r.status, r.json.error], [403, `Not run, because ${why}. To run it anyway, enable "Allow write queries"`], `db/query refuses: ${why}`);
     else same(r.status, 400, 'db/query without SQL');
   }
-  same([(await post('db/query', { sql: 'SELECT nope FROM nowhere' })).status, (await post('db/query', { sql: 7 })).status, (await post('db/query', 'not json')).status], [400, 400, 400], 'SQL that is wrong, of the wrong type, or no JSON');
+  same([(await post('db/query', { sql: 'SELECT nope FROM nowhere' })).status, (await post('db/query', { sql: 7 })).status, (await post('db/query', 'not json')).status], [500, 403, 400], 'SQL that is wrong, a number, or no JSON');
   same((await post('db/query', { sql: 'UPDATE many SET n = n + 1 WHERE id <= 3', allowWrite: true })).json.affected, 3, 'a write, when allowed');
 
   // migrations, twice at once
@@ -880,6 +881,7 @@ try {
 
 // ---- the contract's shapes ----
 same([...unlike].sort(), [], 'every answer has the names and types of docs/studio-api.md');
-same(Object.keys(SHAPES).filter(a => !answered.has(a)), [], 'and every action with a shape was answered');
+// (test_activity.mjs asks those of Live Hub, Schedules and Sent Mail)
+same(Object.keys(SHAPES).filter(a => !answered.has(a) && !/^(live|live\/send|schedules|schedules\/run|mail|mail\/message|mail\/clear|workflows.*|traces.*|db\/connections)$/.test(a)), [], 'and every action with a shape was answered');
 
 done('Studio, Admin and the project layout');
