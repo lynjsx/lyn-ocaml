@@ -120,7 +120,7 @@ async function answers(start) {
   await start({});
   await send('/_lyn/studio/api/migrations');
   await send('/api/start', {});
-  await until('the jobs are done', async () => { const q = (await send('/_lyn/studio/api/queue')).json; return q.failed.length === 1 && q.jobs.length === 1; });
+  await until('the jobs are done', async () => { const q = (await ask(s, '/_lyn/studio/api/queue', { headers })).json; return q?.failed?.length === 1 && q.jobs.length === 1; });
   await send('/api/tell', {});
   for (const id of ['Work.clean_up', 'Work.report']) await send('/_lyn/studio/api/schedules/run', { id });
   await ask(s, '/?q=1');
