@@ -204,14 +204,23 @@ module H = Lyn.Http
 
 let () = Test.case "the Admin Console while its accounts can't be read: closed, without the driver's words" (fun () ->
   let guard = !Lyn.Admin.guard in
-  let ask ?(accept = "text/html") ?(meth = "GET") ?(body = "") p =
-    let a = K.handle (H.Request.make ~peer:"127.0.0.1" ~body ~headers:[ ("Host", "localhost"); ("X-Lyn-Admin", "1"); ("Accept", accept); ("Content-Type", "application/json") ] meth ("/_lyn/admin" ^ p)) in
+  let ask ?(accept = "text/html") ?(meth = "GET") ?(body = "") ?(cookie = "") p =
+    let r = H.Request.make ~peer:"127.0.0.1" ~body ~headers:([ ("Host", "localhost"); ("X-Lyn-Admin", "1"); ("Accept", accept); ("Content-Type", "application/json") ] @ if cookie = "" then [] else [ ("Cookie", cookie) ]) meth ("/_lyn/admin" ^ p) in
+    let a = Lyn.Ctx.run (fun _ -> Lyn.Request.Slot.set r; K.handle r) in
     (a.status, if Test.contains a.body "not a database" then "the driver's words" else if Test.contains a.body "The Admin Console stays closed" then "closed" else if Test.contains a.body "rejected by the configured admin guard" then "guard" else "") in
   in_junk (fun () ->
       Fun.protect ~finally:(fun () -> Lyn.Admin.guard := guard) (fun () ->
           Lyn.Admin.guard := None;
           Test.same (ask "", ask "/login", ask ~accept:"application/json" "", ask "/api/schema") ((403, "closed"), (403, "closed"), (503, "closed"), (503, "closed"));
           Test.same (ask ~meth:"POST" ~body:{|{"email":"a@b.c","password":"x"}|} "/api/login") (503, "closed");
+          (* a cookie, invented or not, opens nothing: also when there is another way in, and whose it is can't be read *)
+          let made_up name = name ^ "=" ^ String.make 43 'a' in
+          let cookies = [ made_up Auth.cookie; made_up K.cookie; made_up Auth.cookie ^ "; " ^ made_up K.cookie ] in
+          List.iter (fun cookie -> Test.same (ask ~cookie "", ask ~cookie "/api/schema") ((403, "closed"), (503, "closed"))) cookies;
+          Hashtbl.replace C.file "LYN_ADMIN_PASSWORD" "pw";
+          Fun.protect ~finally:(fun () -> Hashtbl.remove C.file "LYN_ADMIN_PASSWORD") (fun () ->
+              Test.same (fst (ask "/api/schema"), fst (ask "/login")) (401, 200);
+              List.iter (fun cookie -> let s, _ = ask ~cookie "/api/schema" in Test.check (Printf.sprintf "%s: %d" cookie s) (s = 401 || s = 503)) cookies);
           (* a guard that needs the database, and one that doesn't *)
           Lyn.Admin.guard := Some (fun _ -> Sql.count "SELECT count(*) FROM users" [] > 0);
           Test.same (ask "", ask "/api/schema") ((403, "closed"), (503, "closed"));
