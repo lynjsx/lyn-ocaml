@@ -131,6 +131,20 @@ if (sqlite(db, `SELECT count(*) FROM lyn_jobs WHERE status = 'running' AND owner
 await sleep(300);
 const third = s = await program();
 await until('what a stop cut off is done by the next program', async () => (kept().match(/two begins/g) || []).length === 2 && /two ends/.test(kept()));
-await third.stop(); await first.stop(); await second.stop();
+// one that ends while another goes on: that one looks for such jobs from time to time, not only when it starts
+const thirds = sqlite(db, "SELECT max(owner) FROM lyn_jobs WHERE status = 'done' AND args = '[\"two\"]'");
+const fourth = await program();
+for (let n = 0, killed = false; n < 12 && !killed; n++) {
+  const job = `job${n}`;
+  await rpc(fourth, 'Ui.Work.start', [job]);
+  await until(`${job} runs in one of the two`, async () => kept().includes(`${job} begins`));
+  if (sqlite(db, `SELECT count(*) FROM lyn_jobs WHERE status = 'running' AND owner = ${thirds}`) === '1') {
+    killed = true;
+    process.kill(third.process.pid, 'SIGKILL');
+    s = fourth;
+    await until('a program that goes on takes up what another left', async () => kept().split(`${job} begins`).length === 3 && kept().includes(`${job} ends`));
+  } else await until(`${job} ends`, async () => kept().includes(`${job} ends`));
+}
+await fourth.stop(); await third.stop(); await first.stop(); await second.stop();
 same(sqlite(db, "SELECT count(*) FROM lyn_jobs WHERE status = 'running'"), '0', 'and none is left running');
 done('An app of before, and two programs at once');

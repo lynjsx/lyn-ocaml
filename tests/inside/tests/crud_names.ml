@@ -73,3 +73,12 @@ let () = Test.case "what a field becomes in the page" (fun () ->
   Test.same (List.map K.sql_type [ "int"; "bool"; "float"; "string" ]) [ "INTEGER NOT NULL DEFAULT 0"; "INTEGER NOT NULL DEFAULT 0"; "REAL NOT NULL DEFAULT 0"; "TEXT NOT NULL DEFAULT ''" ];
   Test.same (List.map (fun k -> List.length (K.rules (K.new_field ("f", k)))) [ "string"; "text"; "email"; "date"; "int"; "float"; "bool" ]) [ 1; 1; 1; 1; 1; 1; 0 ];
   Test.same_text (K.in_comment "a *) \"{|\n'") "a _) __|__")
+
+let () = Test.case "what a page that is written again keeps, and names that can't stand in a comment" (fun () ->
+  let file = Filename.temp_file "lyn-crud" ".lyno" in
+  Fun.protect ~finally:(fun () -> Sys.remove file) (fun () ->
+      let kept text = Out_channel.with_open_bin file (fun oc -> output_string oc text); K.kept_making file in
+      let made = "let () =\n  Sql.migrate\n    [ \"a\" ]" in
+      Test.same (List.map kept [ "(* x *)\n\n" ^ made ^ "\n\ntype a = int"; made; "type a = int"; "" ]) [ made; ""; ""; "" ]);
+  Test.same (K.kept_making "no-such-file") "";
+  Test.same_text (K.in_comment "a*b\"c'd{e\nf\rg h") "a_b_c_d_e_f_g h")

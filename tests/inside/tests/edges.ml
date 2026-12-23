@@ -171,8 +171,10 @@ let () = Test.case "a job that leaves a transaction open has failed, and what it
   Q.register "inside leaves" ~queue:"inside" ~tries:1 (fun _ -> Sql.batch "BEGIN"; Sql.batch "CREATE TABLE inside_left (a)");
   Q.register "inside odd" ~queue:"inside" ~tries:1 (fun _ -> raise Not_found);
   Q.register "inside refuses" ~queue:"inside" ~tries:1 (fun _ -> refuse "Order 7 is paid already");
+  Q.register "inside denied" ~queue:"inside" ~tries:1 (fun _ -> raise (Lyn.Fail.Denied (403, "Only the owner may do this")));
+  Q.register "inside wrong" ~queue:"inside" ~tries:1 (fun _ -> raise (Lyn.Codec.Wrong "a number was expected"));
   Q.register "inside again" ~queue:"inside" ~tries:2 (fun _ -> failwith "no answer from redis://app:PW@h");
-  let names = [ "inside leaves"; "inside odd"; "inside refuses"; "inside again" ] in
+  let names = [ "inside denied"; "inside wrong"; "inside leaves"; "inside odd"; "inside refuses"; "inside again" ] in
   Fun.protect ~finally:(fun () -> List.iter (Hashtbl.remove Q.defs) names) (fun () ->
       (* what a page reads of it, and what Studio shows *)
       let run name =
@@ -186,6 +188,8 @@ let () = Test.case "a job that leaves a transaction open has failed, and what it
       Test.same (Lyn.Sql.has_table "inside_left") false;
       Test.same (run "inside odd") ("failed", "The job failed", "Not_found");
       Test.same (run "inside refuses") ("failed", "Order 7 is paid already", "Order 7 is paid already");
+      Test.same (run "inside denied") ("failed", "Only the owner may do this", "Only the owner may do this");
+      Test.same (run "inside wrong") ("failed", "The job failed", "a number was expected");
       Test.same (run "inside again") ("waiting", "The job failed", "no answer from redis://" ^ Lyn.Mask.hidden ^ "@h")))
 
 let () = Test.case "a job that is done while the database is away: that is written when it is back, and it doesn't run again" (fun () ->

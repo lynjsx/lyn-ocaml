@@ -137,10 +137,131 @@ let () = Test.case ".env: quotes, comments, line ends and bytes" (fun () ->
     [ ("A=1\nP='s3cret", "its quote isn't closed"); ("A=1\nP=\"s3cret\"more", "there is more behind its closing quote") ])
 
 let () = Test.case "LYN_ENV: the names that are known, and what others mean" (fun () ->
+  (* (lyno test sets LYN_ENV, and the environment wins over .env) *)
+  let quiet = !Lyn.Log.quiet and before = Option.value ~default:"" (Sys.getenv_opt "LYN_ENV") and unread = !C.unread in
+  Fun.protect ~finally:(fun () -> Lyn.Log.quiet := quiet; C.unread := unread; Unix.putenv "LYN_ENV" before) (fun () ->
+      Lyn.Log.quiet := true;
+      let means v = Unix.putenv "LYN_ENV" v; C.env () in
+      List.iter (fun (v, want) -> Test.same_text (v ^ " " ^ means v) (v ^ " " ^ want))
+        [ ("production", "production"); ("PROD", "production"); (" prod ", "production"); ("development", "development"); ("dev", "development"); ("Local", "development"); ("test", "test"); ("testing", "test"); ("staging", "production"); ("prodution", "production"); ("0", "production") ];
+      Test.same_text (means "") !C.fallback;
+      (* a .env that is there and couldn't be read may have said production *)
+      C.unread := true;
+      Test.same (List.map means [ ""; "development"; "production" ]) [ "production"; "production"; "production" ]))
+
+(* ---- a file that is replaced while others wait, and Lyn's own tables in the new one ---- *)
+
+let () = Test.case "who waits for the database while its file is replaced goes to the new one" (fun () ->
+  List.iter (fun ask ->
+      in_file (fun file ->
+          Sql.batch "CREATE TABLE t (n INTEGER)";
+          let holds = Atomic.make false in
+          let t = Thread.create (fun () ->
+              Sql.transaction (fun () ->
+                  ignore (Sql.run "INSERT INTO t VALUES (1)" []);
+                  Atomic.set holds true;
+                  Thread.delay 0.3;
+                  Sys.rename file (file ^ ".old");
+                  Thread.delay 0.1)) () in
+          while not (Atomic.get holds) do Thread.delay 0.01 done;
+          (* it has the connection to the old file in its hand, and gets its turn when that file has gone *)
+          Test.same (ask ()) false;
+          Thread.join t;
+          Test.same (Sys.file_exists file) true))
+    [ (fun () -> Sql.has_table "t"); (fun () -> Sql.transaction (fun () -> Sql.has_table "t")) ])
+
+let () = Test.case "Lyn's own tables are made in the new file too" (fun () ->
+  let module Q = Lyn.Queue in
+  let ready = !Q.ready and me = !Q.me in
+  Q.ready := false;
+  Q.register "inside moved" ~queue:"inside" ~tries:1 ignore;
+  Fun.protect ~finally:(fun () -> Q.ready := ready; Q.me := me; Hashtbl.remove Q.defs "inside moved") (fun () ->
+      in_file (fun file ->
+          Test.same (Q.push { name = "inside moved"; args = [] }) 1;
+          Test.same (List.length (Q.recent 5)) 1;
+          Sys.rename file (file ^ ".old");
+          Test.same (List.length (Q.recent 5)) 0;
+          Test.same (Q.push { name = "inside moved"; args = [] }) 1;
+          (* where the programs' numbers can't be kept, one still has its own, and takes no other for alive *)
+          Unix.mkdir (file ^ "-jobs") 0o700;
+          Fun.protect ~finally:(fun () -> Unix.rmdir (file ^ "-jobs")) (fun () ->
+              Q.me := None;
+              let n = Q.my_number () in
+              Test.same (n > 0, Q.lives n, Q.lives (n + 1), Q.lives 0) (true, true, false, false)))))
+
+(* ---- a file that is no database: who is signed in can't be read ---- *)
+
+let in_junk f =
+  in_file (fun file ->
+      Unix.mkdir (Filename.dirname file) 0o700;
+      Out_channel.with_open_bin file (fun oc -> output_string oc (String.make 4096 'x'));
+      let quiet = !Lyn.Log.quiet in
+      Lyn.Log.quiet := true;
+      Fun.protect ~finally:(fun () -> Lyn.Log.quiet := quiet) f)
+
+module K = Lyn.Console
+module H = Lyn.Http
+
+let () = Test.case "the Admin Console while its accounts can't be read: closed, without the driver's words" (fun () ->
+  let guard = !Lyn.Admin.guard in
+  let ask ?(accept = "text/html") ?(meth = "GET") ?(body = "") p =
+    let a = K.handle (H.Request.make ~peer:"127.0.0.1" ~body ~headers:[ ("Host", "localhost"); ("X-Lyn-Admin", "1"); ("Accept", accept); ("Content-Type", "application/json") ] meth ("/_lyn/admin" ^ p)) in
+    (a.status, if Test.contains a.body "not a database" then "the driver's words" else if Test.contains a.body "The Admin Console stays closed" then "closed" else if Test.contains a.body "rejected by the configured admin guard" then "guard" else "") in
+  in_junk (fun () ->
+      Fun.protect ~finally:(fun () -> Lyn.Admin.guard := guard) (fun () ->
+          Lyn.Admin.guard := None;
+          Test.same (ask "", ask "/login", ask ~accept:"application/json" "", ask "/api/schema") ((403, "closed"), (403, "closed"), (503, "closed"), (503, "closed"));
+          Test.same (ask ~meth:"POST" ~body:{|{"email":"a@b.c","password":"x"}|} "/api/login") (503, "closed");
+          (* a guard that needs the database, and one that doesn't *)
+          Lyn.Admin.guard := Some (fun _ -> Sql.count "SELECT count(*) FROM users" [] > 0);
+          Test.same (ask "", ask "/api/schema") ((403, "closed"), (503, "closed"));
+          Lyn.Admin.guard := Some (fun _ -> true);
+          Test.same (fst (ask ""), fst (ask "/api/schema")) (200, 200)));
+  (* one that fails for a reason of its own refuses *)
   let quiet = !Lyn.Log.quiet in
-  if Sys.getenv_opt "LYN_ENV" = None then
-    let before = Hashtbl.find_opt C.file "LYN_ENV" in
-    Fun.protect ~finally:(fun () -> Lyn.Log.quiet := quiet; match before with Some v -> Hashtbl.replace C.file "LYN_ENV" v | None -> Hashtbl.remove C.file "LYN_ENV") (fun () ->
-        Lyn.Log.quiet := true;
-        List.iter (fun (v, want) -> Hashtbl.replace C.file "LYN_ENV" v; Test.same_text (v ^ " " ^ C.env ()) (v ^ " " ^ want))
-          [ ("production", "production"); ("PROD", "production"); (" prod ", "production"); ("development", "development"); ("dev", "development"); ("Local", "development"); ("test", "test"); ("testing", "test"); ("staging", "production"); ("prodution", "production"); ("0", "production") ]))
+  Lyn.Log.quiet := true;
+  Lyn.Admin.guard := Some (fun _ -> failwith "broke");
+  Fun.protect ~finally:(fun () -> Lyn.Admin.guard := guard; Lyn.Log.quiet := quiet) (fun () ->
+      Test.same (ask "", fst (ask "/api/schema")) ((403, "guard"), 403)))
+
+let () = Test.case "what is shown for who is signed in, while that can't be read: as to nobody, once a request" (fun () ->
+  let asked = ref 0 in
+  let show () = Auth.shown ~missing:"nobody" (fun () -> incr asked; string_of_int (Sql.count "SELECT count(*) FROM users" [])) in
+  let request f = Lyn.Ctx.run (fun _ -> Lyn.Request.Slot.set (H.Request.make "GET" "/"); f ()) in
+  in_junk (fun () ->
+      Test.same (request (fun () -> let a = show () in let b = show () in (a, b, Auth.missing ()))) ("nobody", "nobody", true);
+      Test.same !asked 1;
+      (* who is known already stays who they are *)
+      Test.same (request (fun () -> Auth.Slot.set (Some (Auth.user ~id:"1" ~name:"Ann" ~role:"boss" ())); let a = show () in (a, Auth.missing ()))) ("nobody", false);
+      Test.check "a guard isn't passed" (match request (fun () -> Auth.need_user ()) with _ -> false | exception _ -> true));
+  (* another mistake is one *)
+  Test.same (said (fun () -> request (fun () -> Auth.shown ~missing:"nobody" (fun () -> failwith "a bug")))) "a bug")
+
+let () = Test.case "a session says when it was last used, but not because somebody looks at Studio" (fun () ->
+  let ready = !Auth.ready in
+  Auth.ready := false;
+  Fun.protect ~finally:(fun () -> Auth.ready := ready) (fun () ->
+      in_file (fun _ ->
+          Auth.tables ();
+          let t = String.make 40 'k' and before = Auth.now () - 300 in
+          let hash = `Text (Lyn.Crypto.sha256_hex t) in
+          ignore (Sql.run "INSERT INTO lyn_sessions (hash, user, created, seen) VALUES (?, '1', ?, ?)" [ hash; `Int before; `Int before ]);
+          let r = H.Request.make ~headers:[ ("Cookie", Auth.cookie ^ "=" ^ t) ] "GET" "/" in
+          let seen () = Sql.count "SELECT seen FROM lyn_sessions" [] in
+          Test.same (Option.map snd (Sql.looking ~apart:true (fun () -> Auth.session r))) (Some "1");
+          Test.same (seen ()) before;
+          Test.same (Option.map snd (Auth.session r)) (Some "1");
+          Test.check "now" (seen () > before + 200))))
+
+let () = Test.case "Studio's SQL Runner stops what takes too long, a read and a write" (fun () ->
+  let limit = !Lyn.Studio.query_seconds in
+  Lyn.Studio.query_seconds := 0.3;
+  Fun.protect ~finally:(fun () -> Lyn.Studio.query_seconds := limit) (fun () ->
+      in_file (fun _ ->
+          Sql.batch "CREATE TABLE t (n INTEGER)";
+          let endless = "WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM c) SELECT x FROM c" in
+          let q sql =
+            let body = Json.to_string (Obj [ ("sql", Str sql); ("allowWrite", Bool true) ]) in
+            (Lyn.Studio.handle (H.Request.make ~peer:"127.0.0.1" ~body ~headers:[ ("Host", "localhost"); ("X-Lyn-Studio", "1") ] "POST" "/_lyn/studio/api/db/query")).status in
+          Test.same (List.map q [ endless; "INSERT INTO t " ^ endless; "BEGIN; INSERT INTO t " ^ endless; "INSERT INTO t VALUES (7)" ]) [ 422; 422; 422; 200 ];
+          Test.same (Sql.count "SELECT count(*) FROM t" []) 1)))
