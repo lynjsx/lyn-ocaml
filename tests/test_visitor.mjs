@@ -10,8 +10,9 @@ import { app, check, done, run, same, serve, sleep } from './lib.mjs';
 const PORT = 24781;
 const dir = app('visitor', {
   'ui/index.lyno': '[@route "GET", "/"]\nlet Home () = <p>home</p>\n',
-  'jobs.ml': 'let runs = ref 0\n',
-  'ui/tasks.lyno': '[@schedule "0 3 * * *"]\nlet tidy () = incr Jobs.runs\n[@endpoint "GET", "/runs"] [@public]\nlet count () = Response.text (string_of_int !Jobs.runs)\n',
+  // (Studio's Run now runs the task in a process of its own: a count that both can see)
+  'jobs.ml': 'let file = "runs.txt"\nlet ran () = Out_channel.with_open_gen [ Open_append; Open_creat ] 0o600 file (fun c -> output_char c \'x\')\nlet runs () = if Sys.file_exists file then (Unix.stat file).st_size else 0\n',
+  'ui/tasks.lyno': '[@schedule "0 3 * * *"]\nlet tidy () = Jobs.ran ()\n[@endpoint "GET", "/runs"] [@public]\nlet count () = Response.text (string_of_int (Jobs.runs ()))\n',
   'tests/rule.ml': String.raw`module V = Lyn.Local_visitor
 let req ?(peer = "127.0.0.1") headers = Lyn.Http.Request.make ~peer ~headers "GET" "/"
 let all want l = List.iter (fun h -> Test.check (String.concat "; " (List.map (fun (k, v) -> k ^ ": " ^ v) h)) (V.is_local (req (("Host", "localhost:8000") :: h)) = want)) l

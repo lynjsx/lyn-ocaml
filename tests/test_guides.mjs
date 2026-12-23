@@ -133,7 +133,7 @@ try {
   same((await ask(s, '/_lyn/studio/api/routes')).json.pages.some(p => p.path === '/archive/:year'), true, 'Studio: pages');
   check((await ask(s, '/_lyn/studio/api/db/rows?table=teas')).text.includes('Pu-erh'), 'Studio: a table');
   check((await ask(s, '/_lyn/studio/api/queue')).text.includes('write_report') || (await ask(s, '/_lyn/studio/api/db/rows?table=lyn_jobs')).text.includes('write_report'), 'Studio: jobs');
-  check((await ask(s, '/_lyn/studio/api/db/rows?table=lyn_schedule')).status === 200, 'Studio: schedules, as a table');
+  check((await ask(s, '/_lyn/studio/api/schedules')).json.tasks.length > 0, 'Studio: schedules');
   const graph = (await ask(s, '/_lyn/studio/api/graph')).json, cart = graph.contexts.find(x => x.id === 'client:cart');
   same([cart?.writers.includes('Ui.Components.Cart.AddToCart'), cart?.readers.includes('Ui.Components.Cart.CartCount'), cart?.writers.includes('Ui.Components.Cart.CartCount'), graph.problems],
     [true, true, false, []], 'Studio\'s component graph: context.md\'s cart', JSON.stringify(cart));
