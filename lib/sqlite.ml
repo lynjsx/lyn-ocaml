@@ -10,12 +10,14 @@ type sql_val =
   | Text of string
   | Blob of string
 
-external c_open : string -> raw_db = "lyn_sqlite_open"
+external c_open : string -> bool -> raw_db = "lyn_sqlite_open"
+external c_limit : raw_db -> float -> unit = "lyn_sqlite_limit"
+external c_over : raw_db -> bool = "lyn_sqlite_over"
 external c_close : raw_db -> unit = "lyn_sqlite_close"
 external c_exec_batch : raw_db -> string -> unit = "lyn_sqlite_exec_batch"
 external c_execute : raw_db -> string -> sql_val array -> int = "lyn_sqlite_execute"
 external c_last_insert_rowid : raw_db -> int64 = "lyn_sqlite_last_insert_rowid"
-external c_query : raw_db -> string -> sql_val array -> string array * sql_val array list = "lyn_sqlite_query"
+external c_query : raw_db -> string -> sql_val array -> int -> string array * sql_val array list * int = "lyn_sqlite_query"
 external c_inspect : raw_db -> string -> int * bool = "lyn_sqlite_inspect"
 external c_total_changes : raw_db -> int = "lyn_sqlite_total_changes"
 external c_in_transaction : raw_db -> bool = "lyn_sqlite_in_transaction"
@@ -29,10 +31,19 @@ type t = {
   mutable lock_depth : int;
   mutable tx_depth : int;
   mutable commit_hooks : (unit -> unit) list;
+  path : string;
+  file : (int * int) option; (* which file it was when it was opened, and which its -wal and -shm *)
+  beside : (string * (int * int)) list;
 }
 
-let open_db path =
-  { db = c_open path; mu = Mutex.create (); owner_tid = Atomic.make (-1); lock_depth = 0; tx_depth = 0; commit_hooks = [] }
+let which path = match Unix.stat path with s -> Some (s.st_dev, s.st_ino) | exception Unix.Unix_error _ -> None
+
+(** look: only to read what is there. It makes no file and no -wal, and what would write fails. *)
+let open_db ?(look = false) path =
+  let db = c_open path look in
+  let on_disk = path <> ":memory:" in
+  { db; mu = Mutex.create (); owner_tid = Atomic.make (-1); lock_depth = 0; tx_depth = 0; commit_hooks = []; path; file = (if on_disk then which path else None);
+    beside = (if on_disk && not look then List.filter_map (fun e -> Option.map (fun w -> (path ^ e, w)) (which (path ^ e))) [ "-wal"; "-shm" ] else []) }
 
 let open_memory () = open_db ":memory:"
 
@@ -55,24 +66,67 @@ let with_lock conn f =
 
 let close conn = with_lock conn (fun () -> c_close conn.db)
 
-let exec_batch conn sql = with_lock conn (fun () -> c_exec_batch conn.db sql)
+(** Whether this thread is in the middle of something on it *)
+let mine conn = Atomic.get conn.owner_tid = Thread.id (Thread.self ())
+
+(** Whether what runs in it now was asked for by nobody further out: the lock was just taken *)
+let outermost conn = conn.lock_depth = 1
+
+(** Whether another file has the name it was opened by, or none has *)
+let replaced conn =
+  match conn.file with
+  | None -> false
+  | Some was -> ( match Unix.stat conn.path with s -> (s.st_dev, s.st_ino) <> was | exception Unix.Unix_error (ENOENT, _, _) -> true | exception Unix.Unix_error _ -> false)
+
+(** Closes it unless somebody is using it: whether it did *)
+let close_if_free conn =
+  Mutex.try_lock conn.mu && (Fun.protect ~finally:(fun () -> Mutex.unlock conn.mu) (fun () -> c_close conn.db); true)
+
+(** Whether the app's own SQL (Sql.batch "BEGIN") has a transaction open on it: it goes on where it began *)
+let left_open_by_hand conn = conn.tx_depth = 0 && c_in_transaction conn.db
+
+(** After its file was replaced: its -wal and -shm go, when they still are its own. What a new connection found there
+    would be read into the new file. *)
+let clear_away conn = List.iter (fun (p, was) -> if which p = Some was then try Sys.remove p with Sys_error _ -> ()) conn.beside
+
+(** In a transaction that is gone nothing more is written: SQLite ends one itself (INSERT OR ROLLBACK, a full disk), and
+    what comes after would be saved at once, although the transaction fails. *)
+let still_open conn =
+  if conn.tx_depth > 0 && not (c_in_transaction conn.db) then
+    failwith "This transaction is over: it was rolled back or committed inside its block, so nothing more is written in it"
+
+let exec_batch conn sql = with_lock conn (fun () -> still_open conn; c_exec_batch conn.db sql)
 
 let execute conn sql params =
-  with_lock conn (fun () -> c_execute conn.db sql (Array.of_list params))
+  with_lock conn (fun () -> still_open conn; c_execute conn.db sql (Array.of_list params))
 
 let last_insert_rowid conn =
   with_lock conn (fun () -> c_last_insert_rowid conn.db)
 
-let query conn sql params : row list =
+(** The first rows, at most keep of them, and how many there are *)
+let query_first conn keep sql params : row list * int =
   with_lock conn (fun () ->
-    let cols, rev_rows = c_query conn.db sql (Array.of_list params) in
+    still_open conn;
+    let cols, rev_rows, count = c_query conn.db sql (Array.of_list params) keep in
     let ncols = Array.length cols in
-    List.rev_map (fun arr ->
+    (List.rev_map (fun arr ->
       let rec build i acc =
         if i < 0 then acc else build (i - 1) ((cols.(i), arr.(i)) :: acc)
       in
       build (ncols - 1) []
-    ) rev_rows)
+    ) rev_rows, count))
+
+let query conn sql params : row list = fst (query_first conn (-1) sql params)
+
+exception Too_long
+
+(** f, whose statements have so many seconds together: past them the one that runs is stopped, and this raised *)
+let limited conn seconds f =
+  with_lock conn (fun () ->
+    c_limit conn.db seconds;
+    match f () with
+    | v -> c_limit conn.db 0.; v
+    | exception e -> let over = c_over conn.db in c_limit conn.db 0.; raise (match e with Failure _ when over -> Too_long | e -> e))
 
 let query_one conn sql params =
   match query conn sql params with
@@ -127,16 +181,19 @@ let on_commit conn fn =
     if conn.tx_depth > 0 then conn.commit_hooks <- fn :: conn.commit_hooks
     else fn ())
 
-let transaction conn f =
+(** f in a transaction, or inside one in a savepoint. first runs once the connection is this thread's. *)
+let transaction ?(first = ignore) conn f =
   let hooks_to_run = ref [] in
   let res =
     with_lock conn (fun () ->
-      let depth = conn.tx_depth in
+      first ();
+      still_open conn;
+      let depth = conn.tx_depth and hooks = conn.commit_hooks in
       let sp = Printf.sprintf "lyn_sp_%d" depth in
       if depth = 0 then c_exec_batch conn.db "BEGIN IMMEDIATE"
       else c_exec_batch conn.db ("SAVEPOINT " ^ sp);
       conn.tx_depth <- depth + 1;
-      match f () with
+      match let v = f () in still_open conn; v with
       | v ->
           conn.tx_depth <- depth;
           if depth = 0 then (
@@ -152,10 +209,9 @@ let transaction conn f =
           v
       | exception exn ->
           conn.tx_depth <- depth;
-          if depth = 0 then (
-            (try c_exec_batch conn.db "ROLLBACK" with _ -> ());
-            conn.commit_hooks <- [])
-          else (try c_exec_batch conn.db ("ROLLBACK TO SAVEPOINT " ^ sp) with _ -> ());
+          (* what waited for the commit goes with what is taken back *)
+          conn.commit_hooks <- (if depth = 0 then [] else hooks);
+          (try c_exec_batch conn.db (if depth = 0 then "ROLLBACK" else "ROLLBACK TO SAVEPOINT " ^ sp) with _ -> ());
           raise exn)
   in
   List.iter (fun h -> try h () with _ -> ()) !hooks_to_run;

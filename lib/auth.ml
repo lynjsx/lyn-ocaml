@@ -36,7 +36,7 @@ let session (r : Http.Request.t) =
       let n = now () in
       (match Sql.one "SELECT user, seen FROM lyn_sessions WHERE hash = ? AND seen > ? AND created > ?" [ `Text h; `Int (n - idle); `Int (n - longest) ] (fun r -> (Sql.text r "user", Sql.int r "seen")) with
        | Some (id, seen) ->
-           if n - seen > 60 then ignore (Sql.run "UPDATE lyn_sessions SET seen = ? WHERE hash = ?" [ `Int n; `Text h ]);
+           if n - seen > 60 && not (Sql.only_looking ()) then ignore (Sql.run "UPDATE lyn_sessions SET seen = ? WHERE hash = ?" [ `Int n; `Text h ]);
            Some (h, id)
        | None -> None)
   | _ -> None
@@ -66,6 +66,27 @@ let current () =
       if Request.Slot.get () <> None then Slot.set u;
       u
 
+(** Whether the database, where the sessions and often the users are, can't be read now *)
+let unreadable () = match Sql.has_table "users" with true | false -> false | exception _ -> true
+
+module Missing = Ctx.Slot (struct type t = unit let name = "user unread" end)
+
+(** Whether who is signed in couldn't be read in this request. (The Admin Console can know without the database.) *)
+let missing () = Missing.get () <> None && match Slot.get () with Some (Some _) -> false | _ -> true
+
+(** What is only shown for who is signed in, with f: when the database can't be read, a visitor with a session gets the page
+    as nobody (missing), instead of an error on a page that needs no database. It is asked once a request, and said in the
+    log once a minute. Guards don't ask this way: nobody passes one because of it. *)
+let shown ~missing f =
+  let nobody = missing in
+  let known () = match Slot.get () with Some (Some _) -> true | _ -> false in
+  if Missing.get () <> None && not (known ()) then nobody
+  else
+    try f () with e when unreadable () ->
+      if Request.Slot.get () <> None && not (known ()) then Missing.set ();
+      Log.now_and_then "session" (Printf.sprintf "who is signed in can't be read, so pages are shown as to nobody: %s" (Mask.error e));
+      nobody
+
 let covers grant p =
   grant = "*" || grant = p
   || (String.length grant > 2 && String.ends_with ~suffix:".*" grant && String.length p > String.length grant - 1 && String.starts_with ~prefix:(String.sub grant 0 (String.length grant - 1)) p)
@@ -74,9 +95,12 @@ let covers grant p =
     gives their role and groups *)
 let permissions_of u = u.permissions @ Option.value ~default:[] (List.assoc_opt u.role !roles) @ Rbac.permissions ~id:u.id ~role:u.role
 
-let may u p = p <> "" && List.exists (fun g -> covers g p) (permissions_of u)
-let allowed p = match current () with Some u -> may u p | None -> false
-let has_role r = match current () with Some u -> u.role = r | None -> false
+(* (what the user and lyn.json give is enough without the database) *)
+let may u p =
+  let some = List.exists (fun g -> covers g p) in
+  p <> "" && (some u.permissions || some (Option.value ~default:[] (List.assoc_opt u.role !roles)) || some (Rbac.permissions ~id:u.id ~role:u.role))
+let allowed p = shown ~missing:false (fun () -> match current () with Some u -> may u p | None -> false)
+let has_role r = shown ~missing:false (fun () -> match current () with Some u -> u.role = r | None -> false)
 
 let sign_in = "Sign in first"
 let not_yours = "You may not do this"

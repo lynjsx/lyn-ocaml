@@ -93,7 +93,7 @@ const PORT = await freePort();
 const start = (env = {}) => serve(at, PORT, { bin, args: ['--port', String(PORT)], cwd: at, env: { ...base, ...env } });
 
 // ---- it doesn't start with the doors open ----
-for (const [what, env, re] of [['no key', { APP_KEY: '' }, /APP_KEY is missing/], ['a weak key', { APP_KEY: 'a'.repeat(50) }, /too easy/], ['a misspelled LYN_ENV', { LYN_ENV: 'prodution' }, /LYN_ENV is/], ['a setting that isn\'t a number', { MAX_BODY: '10MB' }, /MAX_BODY/]]) {
+for (const [what, env, re] of [['no key', { APP_KEY: '' }, /APP_KEY is missing/], ['a weak key', { APP_KEY: 'a'.repeat(50) }, /too easy/], ['a setting that isn\'t a number', { MAX_BODY: '10MB' }, /MAX_BODY/]]) {
   const r = await Promise.race([run(['--port', String(PORT)], { bin, cwd: at, env: { ...base, ...env } }), sleep(20000).then(() => ({ code: 0, out: 'it runs' }))]);
   check(r.code !== 0 && re.test(r.out), `it doesn't start with ${what}`, r.out);
 }
@@ -107,6 +107,13 @@ const login = async (name, cookie = '') => (await f('sign_in', [name, `${name}-p
 // ---- production is production without being told ----
 same((await get('/_lyn/studio')).status, 404, 'the built program has no Studio, with LYN_ENV left out');
 same((await get('/_lyn/hmr')).status, 404, 'nor hot reloading');
+await s.stop();
+s = await start({ LYN_ENV: 'Prodution' });
+same([(await get('/_lyn/studio')).status, (await get('/_lyn/hmr')).status], [404, 404], 'a LYN_ENV that is misspelled is production');
+same(s.log.match(/LYN_ENV is \"prodution\", which isn't a name Lyn knows[^\n]*this runs as production/g)?.length, 1, 'and the log says so, once');
+await s.stop();
+s = await start({ LYN_ENV: ' Prod ' });
+check((await get('/_lyn/studio')).status === 404 && !/isn't a name/.test(s.log), 'prod, in any case and with spaces, is known');
 same((await ask(s, '/', { headers: { Host: 'evil.example' } })).status, 403, 'another host name is refused');
 for (const [what, r] of [['a page', await get('/broken')], ['an endpoint', await get('/api/broken')], ['a function', await f('broken')]])
   check(r.status === 500 && !/hunter2|Failure|\.ml|\.lyno/.test(r.text) && /Something went wrong/.test(r.text), `${what} that fails tells the visitor nothing more`, r.text);

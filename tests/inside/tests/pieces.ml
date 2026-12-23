@@ -122,7 +122,7 @@ let () = Test.case "a database file that isn't one is an error, never an empty d
             (fun path ->
               let r = H.Request.make ~headers:[ ("Host", "localhost"); ("X-Lyn-Admin", "1") ] "GET" ("/_lyn/admin" ^ path) in
               let a = Lyn.Ctx.run (fun _ -> Lyn.Request.Slot.set r; Lyn.Console.handle r) in
-              Test.same (path, a.status, Option.map (fun j -> Json.get_string j "error") (Result.to_option (Json.parse a.body))) (path, 500, Some junk))
+              Test.same (path, a.status, Test.contains a.body "SQLite", Test.contains a.body "can&#39;t be read" || Test.contains a.body "can't be read") (path, (if String.starts_with ~prefix:"/api" path then 503 else 403), false, true))
             [ ""; "/login"; "/api/schema"; "/api/rbac"; "/api/rbac/inspect?userId=1" ]);
       (* and once the file can be read, it is: nothing remembers that it couldn't *)
       Sys.remove file;

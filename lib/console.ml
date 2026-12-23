@@ -76,12 +76,16 @@ let env_str k = match Config.get k with Some v when String.trim v <> "" -> Some 
 let env_credentials () = env_str "LYN_ADMIN_PASSWORD" <> None || env_str "LYN_ADMIN_PASSWORD_HASH" <> None
 let users_table () = Auth.has_table "users"
 
+(** A list from the database, or none of it while that can't be read *)
+let or_none f = try f () with _ when Auth.unreadable () -> []
+
 (** The columns of the users table that hold a password's hash *)
 let password_column () = let cols = Auth.columns "users" in List.find_opt (fun c -> List.mem c cols) [ "password_hash"; "password"; "hash" ]
 
-(** Signing in is asked for: an authenticator, LYN_ADMIN_PASSWORD, a users table or the app's own accounts *)
-let login_required () = !Admin.authenticator <> None || env_credentials () || users_table () || !Auth.finder <> None
-let login_available () = !Admin.authenticator <> None || env_credentials () || (users_table () && password_column () <> None)
+(** Signing in is asked for: an authenticator, LYN_ADMIN_PASSWORD, the app's own accounts or a users table. A database that
+    can't be read may have one: only "there is no such table" means that there are no accounts. *)
+let login_required () = !Admin.authenticator <> None || env_credentials () || !Auth.finder <> None || (try users_table () with _ -> true)
+let login_available () = !Admin.authenticator <> None || env_credentials () || (try users_table () && password_column () <> None with _ -> false)
 let guarded () = !Admin.guard <> None
 let dev_loopback () = (not (guarded ())) && (not (login_required ())) && Page.development ()
 let mode () = if dev_loopback () then "dev-loopback" else "guarded"
@@ -139,6 +143,13 @@ let longest = 7 * 24 * 3600
 
 type session = { hash : string; who : Json.t; kind : string; mark : string }
 
+(** Sessions that couldn't be written while the database can't be reached: who signs in with LYN_ADMIN_PASSWORD or the
+    app's own check needs nothing of it. They end with this program. With when each began and was last seen. *)
+let kept : (session * int * int) list ref = ref []
+let kept_lock = Mutex.create ()
+let keep change = Ctx.locked kept_lock (fun () -> kept := List.filteri (fun i _ -> i < 1000) (change !kept))
+let others h = List.filter (fun (s, _, _) -> s.hash <> h)
+
 (** The mark of a quick sign-in's session *)
 let quick_mark = "quick"
 
@@ -166,7 +177,7 @@ let account_mark kind (who : Json.t) =
   | "table" -> (
       (* a new password or another role signs the session out; so does the account's end *)
       match table_mark id with Some (h, role) -> Some (String.sub (Crypto.sha256_hex ("lyn-admin|" ^ h ^ "|" ^ role)) 0 32) | None -> Some "")
-  | _ -> (match Auth.find id with Some u -> Some (String.sub (Crypto.sha256_hex ("lyn-admin|" ^ u.role)) 0 32) | None -> if !Auth.finder = None then None else Some "")
+  | _ -> (match (try Auth.find id with _ when !Admin.authenticator <> None && Auth.unreadable () -> None) with Some u -> Some (String.sub (Crypto.sha256_hex ("lyn-admin|" ^ u.role)) 0 32) | None -> if !Auth.finder = None then None else Some "")
 
 let set_cookie (r : Http.Request.t) ?(age = longest) v =
   let c = Ctx.current () in
@@ -175,9 +186,14 @@ let set_cookie (r : Http.Request.t) ?(age = longest) v =
 
 let session (r : Http.Request.t) =
   match Http.Request.cookie r cookie with
-  | Some t when String.length t >= 20 && String.length t <= 200 && exist () -> (
+  | Some t when String.length t >= 20 && String.length t <= 200 -> (
       let h = Crypto.sha256_hex t and n = now () in
+      let here = List.find_map (fun (s, created, seen) -> if s.hash = h && seen > n - idle && created > n - longest then Some (s, created) else None) !kept in
       match
+        match here with
+        | Some (s, _) -> Some s
+        | None when not (exist ()) -> None
+        | None ->
         Sql.one "SELECT * FROM lyn_admin_sessions WHERE hash = ? AND seen > ? AND created > ?" [ `Text h; `Int (n - idle); `Int (n - longest) ] (fun x ->
             { hash = h; who = (match Json.parse (Sql.text x "user") with Ok j -> j | Error _ -> Null); kind = Sql.text x "kind"; mark = Sql.text x "mark" })
       with
@@ -189,23 +205,32 @@ let session (r : Http.Request.t) =
             else if s.mark = "" then !Admin.authenticator <> None (* an authenticator's; or a quick sign-in from before they were marked *)
             else match current with Some c -> Crypto.constant_time_eq c s.mark | None -> true
           in
-          if not still then (ignore (Sql.run "DELETE FROM lyn_admin_sessions WHERE hash = ?" [ `Text h ]); None)
+          if not still then ((if here <> None then keep (others h) else ignore (Sql.run "DELETE FROM lyn_admin_sessions WHERE hash = ?" [ `Text h ])); None)
           else (
-            ignore (Sql.run "UPDATE lyn_admin_sessions SET seen = ? WHERE hash = ?" [ `Int n; `Text h ]);
+            match here with
+            | Some (_, created) -> keep (fun l -> (s, created, n) :: others h l); Some s
+            | None -> ignore (Sql.run "UPDATE lyn_admin_sessions SET seen = ? WHERE hash = ?" [ `Int n; `Text h ]);
             Some s))
   | _ -> None
 
 let start_session r ~kind ~mark (who : Json.t) =
-  tables ();
-  (match Http.Request.cookie r cookie with Some t -> ignore (Sql.run "DELETE FROM lyn_admin_sessions WHERE hash = ?" [ `Text (Crypto.sha256_hex t) ]) | None -> ());
+  let old = Option.map Crypto.sha256_hex (Http.Request.cookie r cookie) in
   let t = Crypto.random_token () and n = now () in
-  ignore (Sql.run "DELETE FROM lyn_admin_sessions WHERE seen < ? OR created < ?" [ `Int (n - idle); `Int (n - longest) ]);
-  ignore (Sql.run "INSERT INTO lyn_admin_sessions VALUES (?, ?, ?, ?, ?, ?)" [ `Text (Crypto.sha256_hex t); `Text (Json.to_string who); `Text kind; `Text mark; `Int n; `Int n ]);
+  Option.iter (fun h -> keep (others h)) old;
+  (try
+     tables ();
+     Option.iter (fun h -> ignore (Sql.run "DELETE FROM lyn_admin_sessions WHERE hash = ?" [ `Text h ])) old;
+     ignore (Sql.run "DELETE FROM lyn_admin_sessions WHERE seen < ? OR created < ?" [ `Int (n - idle); `Int (n - longest) ]);
+     ignore (Sql.run "INSERT INTO lyn_admin_sessions VALUES (?, ?, ?, ?, ?, ?)" [ `Text (Crypto.sha256_hex t); `Text (Json.to_string who); `Text kind; `Text mark; `Int n; `Int n ])
+   with e when Auth.unreadable () ->
+     Log.warn "admin: the session of who signed in is kept in memory, since the database can't be read: %s" (Mask.error e);
+     keep (fun l -> ({ hash = Crypto.sha256_hex t; who; kind; mark }, n, n) :: l));
   set_cookie r t
 
 let end_session r =
   (* the browser forgets it, also when the table can't be written *)
   set_cookie r ~age:0 "";
+  Option.iter (fun t -> keep (others (Crypto.sha256_hex t))) (Http.Request.cookie r cookie);
   match Http.Request.cookie r cookie with Some t when exist () -> ignore (Sql.run "DELETE FROM lyn_admin_sessions WHERE hash = ?" [ `Text (Crypto.sha256_hex t) ]) | _ -> ()
 
 (** The account of a console session, as the app's Auth.user: the env account may do everything *)
@@ -214,7 +239,7 @@ let user_of (s : session) : Auth.user option =
   match s.kind with
   | "env" -> Some (Auth.user ~id ~name:(Json.get_string s.who "name") ~email:(Json.get_string s.who "email") ~role:"admin" ~permissions:[ "*" ] ())
   | _ -> (
-      match Auth.find id with
+      match (try Auth.find id with _ when Auth.unreadable () -> None) with
       | Some u -> Some u
       | None -> Some (Auth.user ~id ~name:(Json.get_string s.who "name") ~email:(Json.get_string s.who "email") ~role:(Json.get_string s.who "role") ()))
 
@@ -370,7 +395,7 @@ let forbidden_page (r : Http.Request.t) reason = html ~status:403 r (fill Shared
 (* ---- access ---- *)
 
 (** Who is using the console: its own session's account, or the app's signed-in user *)
-let who () = Auth.current ()
+let who () = Auth.shown ~missing:None Auth.current
 
 let is_administrator (u : Auth.user) = is_admin_role u.role || Auth.may u "*" || Auth.may u "admin"
 
@@ -379,12 +404,30 @@ let has_any (u : Auth.user) = is_administrator u || Auth.may u rbac_ability || L
 
 let wants_json (r : Http.Request.t) = match Http.Request.header r "accept" with Some a -> Http.find a "application/json" 0 <> None | None -> false
 
+let unread = "Who may get in can't be read, because the database doesn't answer. The Admin Console stays closed until it does. What went wrong is in the server's log."
+
+(** The accounts can't be read: closed for everybody, the developer too. What the driver said is for the log. *)
+let closed (r : Http.Request.t) ~api e =
+  Log.now_and_then "admin" (Printf.sprintf "admin: who may get in can't be read: %s" (Mask.error e));
+  if api || wants_json r then error 503 unread else forbidden_page r unread
+
+(** Whether only accounts of the database could let somebody in, and it can't be read: with what it said *)
+let accounts_unread () = if explicit_access () then None else match users_table () with true | false -> None | exception e -> Some e
+
 let access_error (r : Http.Request.t) ~api =
   match !Admin.guard with
-  | Some g -> if (try g r with _ -> false) then None else Some (if api then error 403 "Forbidden" else forbidden_page r "Your request was rejected by the configured admin guard.")
+  | Some g -> (
+      match g r with
+      | true -> None
+      | false -> Some (if api then error 403 "Forbidden" else forbidden_page r "Your request was rejected by the configured admin guard.")
+      | exception e ->
+          Log.error "admin guard: %s" (Mask.error e);
+          Some (if Auth.unreadable () then closed r ~api e else if api then error 403 "Forbidden" else forbidden_page r "Your request was rejected by the configured admin guard."))
   | None ->
       if login_required () then
         match who () with
+        | exception e -> Some (closed r ~api e)
+        | None when accounts_unread () <> None -> Option.map (closed r ~api) (accounts_unread ())
         | None -> Some (if api || wants_json r then error 401 "Unauthenticated" else login_page r)
         | Some u -> if has_any u then None else Some (if api then error 403 "Forbidden" else forbidden_page r "The signed-in account has no admin panel it may use.")
       else if Page.development () then not_local r
@@ -538,14 +581,14 @@ let schema (r : Http.Request.t) =
   let found = groups_json items in
   let groups = List.map (fun (_, _, g) -> g) found and slugs = List.map (fun (k, s, _) -> (k, s)) found in
   let user = match who () with Some u -> summary u | None -> Null in
-  let count_roles = List.length (Rbac.roles ()) and count_groups = List.length (Rbac.groups ()) in
+  let count_roles = List.length (or_none Rbac.roles) and count_groups = List.length (or_none Rbac.groups) in
   json
     (Obj
        [ ("ok", Bool true); ("title", Str (title ())); ("prefix", Str prefix); ("rpcPath", Str "/_lyn/rpc"); ("studioUrl", studio_url ());
          ("framework", Port_info.framework ());
          ("features", Arr (List.map (fun s -> Json.Str s) Port_info.admin_features)); ("text", Port_info.admin_text ()); ("mode", Str (mode ())); ("loggedIn", Bool (who () <> None));
          ("loginAvailable", Bool (login_available ())); ("user", user);
-         ("rbacSummary", Obj [ ("permissions", Json.int (List.length (permissions_catalog ()))); ("roles", Json.int count_roles); ("groups", Json.int count_groups) ]);
+         ("rbacSummary", Obj [ ("permissions", Json.int (List.length (or_none permissions_catalog))); ("roles", Json.int count_roles); ("groups", Json.int count_groups) ]);
          ( "counts",
            Obj
              [ ("total", Json.int (List.length items)); ("groups", Json.int (List.length groups)); ("endpoints", Json.int 0); ("rpcs", Json.int 0); ("adminRpcs", Json.int (List.length items));
@@ -605,7 +648,7 @@ let invoke (r : Http.Request.t) =
 let unlimited () =
   match who () with
   | Some u -> is_administrator u
-  | None -> dev_loopback () || guarded ()
+  | None -> (not (Auth.missing ())) && (dev_loopback () || guarded ())
 
 let may_use_rbac () = unlimited () || Auth.allowed rbac_ability
 
@@ -749,8 +792,9 @@ let api action (r : Http.Request.t) =
 
 (** Signs the console's own session in for this request, so panels' guards see its account *)
 let adopt (r : Http.Request.t) =
-  match session r with
-  | Some s -> ( match user_of s with Some u when (match Auth.current () with Some c -> c.id <> u.id | None -> true) -> Auth.Slot.set (Some u) | _ -> ())
+  (* (somebody a guard lets in may have an old session here too: that it can't be read changes nothing for them) *)
+  match (try session r with _ when Auth.unreadable () -> None) with
+  | Some s -> ( match user_of s with Some u when (match who () with Some c -> c.id <> u.id | None -> true) -> Auth.Slot.set (Some u) | _ -> ())
   | None -> ()
 
 let answer (r : Http.Request.t) =
@@ -764,11 +808,14 @@ let answer (r : Http.Request.t) =
         match not_local r with
         | Some e -> e
         | None ->
-            if sub = "/login" then if r.meth = "GET" || r.meth = "HEAD" then login_page r else not_allowed "GET, HEAD"
+            if sub = "/login" && accounts_unread () <> None then closed r ~api:false (Option.get (accounts_unread ()))
+            else if sub = "/login" then if r.meth = "GET" || r.meth = "HEAD" then login_page r else not_allowed "GET, HEAD"
             else if sub = "/api/login" || sub = "/api/logout" || sub = "/api/dev-login" then
               match admin_call r with
               | Some e -> e
-              | None -> (match sub with "/api/login" -> api_login r | "/api/dev-login" -> api_dev_login r | _ -> api_logout r)
+              | None -> (
+                  try match sub with "/api/login" -> api_login r | "/api/dev-login" -> api_dev_login r | _ -> api_logout r
+                  with e when (match e with Answer _ -> false | _ -> Auth.unreadable ()) -> closed r ~api:true e)
             else (
               adopt r;
               match access_error r ~api:api_call with

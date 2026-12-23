@@ -6,8 +6,9 @@
       -- down
       DROP TABLE notes;
 
-    Those not run yet run when the database is opened, each in a transaction; `lyno migrate`, and Studio's Migrations
-    tab, run and roll back batches. *)
+    Those not run yet run when the database is opened, each in a transaction, before anything else uses it: requests wait.
+    When one fails the database is closed again, so every request that needs it says so until the file is mended.
+    `lyno migrate`, and Studio's Migrations tab, run and roll back batches. *)
 
 let dir = ref "database/migrations"
 let table = "lyn_schema_migrations"
@@ -55,29 +56,36 @@ let status () : Json.t =
          | None -> Json.Obj [ ("migration", Str n); ("status", Str "pending"); ("batch", Null); ("ran_at", Null) ])
        names)
 
-(** Runs those not run yet, as one batch: their names *)
-(* two at once (Studio's button twice, lyno migrate beside the app) run one after the other *)
-let lock = Mutex.create ()
-let locked f = ignore (Sql.db ()); Ctx.locked lock f
+(** f with the database to itself: every other request waits, so none sees the tables half-way. When the database isn't
+    open, f is what runs as it opens, in the place of what hasn't run yet. *)
+let alone f =
+  let result = ref None in
+  let once () = result := Some (f ()) in
+  let d = Sql.db ~first:once () in
+  match !result with Some x -> x | None -> ignore d; Sql.using (fun _ -> f ())
 
-let migrate () = locked @@ fun () ->
+(** Runs those not run yet, as one batch: their names *)
+let migrate () = alone @@ fun () ->
   let done_ = List.map (fun (m, _, _) -> m) (ran ()) in
   let pending = List.filter (fun n -> not (List.mem n done_)) (files ()) in
   if pending = [] then []
   else (
     ensure ();
     let batch = last_batch () + 1 in
-    List.iter
+    List.filter
       (fun n ->
         let up, _ = halves (read n) in
         Sql.transaction (fun () ->
-            (try if String.trim up <> "" then Sql.batch up with Failure m -> failwith (Printf.sprintf "%s: %s" n m));
-            ignore (Sql.run (Printf.sprintf "INSERT INTO %s (migration, batch) VALUES (?, ?)" table) [ `Text n; `Int batch ])))
-      pending;
-    pending)
+            (* another program (lyno migrate beside the app) may have run it while this one waited *)
+            Sql.count (Printf.sprintf "SELECT count(*) FROM %s WHERE migration = ?" table) [ `Text n ] = 0
+            && (
+              (try if String.trim up <> "" then Sql.batch up with Failure m -> failwith (Printf.sprintf "%s: %s" n m));
+              ignore (Sql.run (Printf.sprintf "INSERT INTO %s (migration, batch) VALUES (?, ?)" table) [ `Text n; `Int batch ]);
+              true)))
+      pending)
 
 (** Undoes the last batch, the newest first: the names *)
-let rollback () = locked @@ fun () ->
+let rollback () = alone @@ fun () ->
   let last = last_batch () in
   if last = 0 then []
   else

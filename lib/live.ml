@@ -43,7 +43,7 @@ let send channel =
 let kept () = Ctx.locked lock (fun () -> Stdlib.Queue.fold (fun l e -> e :: l) [] events)
 
 let name channel =
-  let who = match Auth.current () with Some u -> "u" ^ u.id | None -> "" in
+  let who = match Auth.shown ~missing:None Auth.current with Some u -> "u" ^ u.id | None -> "" in
   String.sub (Crypto.hmac_sha256_hex ~key:(Config.key ()) (Printf.sprintf "live\000%s\000%s" who channel)) 0 32
 
 let answer (r : Http.Request.t) =

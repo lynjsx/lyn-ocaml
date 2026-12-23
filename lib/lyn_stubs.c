@@ -14,6 +14,7 @@
 #include <string.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <time.h>
 
 #if defined(__APPLE__) || defined(__FreeBSD__) || defined(__OpenBSD__) || defined(__NetBSD__)
 #include <stdlib.h>
@@ -52,14 +53,29 @@ CAMLprim value lyn_random_bytes(value v_len) {
     CAMLreturn(res);
 }
 
-/* Custom block wrapping sqlite3* */
-#define Db_val(v) (*((sqlite3 **)Data_custom_val(v)))
+/* A connection: SQLite's, when what runs on it has to end (0: whenever it is done), and when the other threads last had
+   their turn */
+typedef struct {
+    sqlite3 *db;
+    double until, turn;
+} lyn_db;
+
+/* Custom block wrapping lyn_db* */
+#define Conn_val(v) (*((lyn_db **)Data_custom_val(v)))
+#define Db_val(v) (Conn_val(v) ? Conn_val(v)->db : NULL)
+
+static double seconds(void) {
+    struct timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    return (double)t.tv_sec + (double)t.tv_nsec / 1e9;
+}
 
 static void finalize_db(value v) {
-    sqlite3 *db = Db_val(v);
-    if (db != NULL) {
-        sqlite3_close_v2(db);
-        Db_val(v) = NULL;
+    lyn_db *c = Conn_val(v);
+    if (c != NULL) {
+        Conn_val(v) = NULL;
+        sqlite3_close_v2(c->db);
+        free(c);
     }
 }
 
@@ -107,16 +123,39 @@ static int busy(void *nothing, int times) {
     return 1;
 }
 
-CAMLprim value lyn_sqlite_open(value v_path) {
-    CAMLparam1(v_path);
+/* SQLite asks this again and again while a statement runs. One that takes long gives the other threads a turn every
+   10 ms, as busy does: a page that needs no database doesn't wait for it, and a server that is told to stop hears it.
+   Past its time it is stopped. */
+static int progress(void *p) {
+    lyn_db *c = p;
+    double t = seconds();
+    if (c->until > 0 && t > c->until) return 1;
+    if (t - c->turn >= 0.01) {
+        caml_enter_blocking_section();
+        sqlite3_sleep(1);
+        caml_leave_blocking_section();
+        c->turn = seconds();
+    }
+    return 0;
+}
+
+/* look: only for reading what is there. It makes no file, and leaves the way the file is written (its journal) alone. */
+CAMLprim value lyn_sqlite_open(value v_path, value v_look) {
+    CAMLparam2(v_path, v_look);
     CAMLlocal1(v_db);
+    int look = Bool_val(v_look), on = 1;
     char *path = c_text(v_path, "SQLite open error");
     sqlite3 *db = NULL;
-    int rc = sqlite3_open_v2(path, &db, SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_FULLMUTEX, NULL);
+    int rc = sqlite3_open_v2(path, &db, SQLITE_OPEN_READWRITE | (look ? 0 : SQLITE_OPEN_CREATE) | SQLITE_OPEN_FULLMUTEX, NULL);
     free(path);
     if (rc == SQLITE_OK) {
         sqlite3_busy_handler(db, busy, NULL);
-        sqlite3_exec(db, "PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON;", NULL, NULL, NULL);
+        if (look) {
+            sqlite3_db_config(db, SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, 1, NULL);
+            sqlite3_exec(db, "PRAGMA query_only=ON", NULL, NULL, NULL);
+        } else sqlite3_exec(db, "PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON;", NULL, NULL, NULL);
+        /* closing must not delete the -wal file by its name: when the database was replaced, that name is the new one's */
+        sqlite3_file_control(db, "main", SQLITE_FCNTL_PERSIST_WAL, &on);
         /* a file that isn't a database opens too: only reading it tells */
         rc = sqlite3_exec(db, "SELECT count(*) FROM sqlite_master", NULL, NULL, NULL);
     }
@@ -125,19 +164,34 @@ CAMLprim value lyn_sqlite_open(value v_path) {
         if (db) sqlite3_close_v2(db);
         caml_failwith_value(caml_alloc_sprintf("SQLite open error: %s", String_val(why)));
     }
-    v_db = caml_alloc_custom(&db_ops, sizeof(sqlite3 *), 0, 1);
-    Db_val(v_db) = db;
+    lyn_db *c = calloc(1, sizeof *c);
+    if (!c) { sqlite3_close_v2(db); caml_raise_out_of_memory(); }
+    c->db = db;
+    c->turn = seconds();
+    sqlite3_progress_handler(db, 1000, progress, c);
+    v_db = caml_alloc_custom(&db_ops, sizeof(lyn_db *), 0, 1);
+    Conn_val(v_db) = c;
     CAMLreturn(v_db);
 }
 
 CAMLprim value lyn_sqlite_close(value v_db) {
     CAMLparam1(v_db);
-    sqlite3 *db = Db_val(v_db);
-    if (db != NULL) {
-        sqlite3_close_v2(db);
-        Db_val(v_db) = NULL;
-    }
+    finalize_db(v_db);
     CAMLreturn(Val_unit);
+}
+
+/* What runs on it from now on has this many seconds (0: as long as it takes) */
+CAMLprim value lyn_sqlite_limit(value v_db, value v_seconds) {
+    lyn_db *c = Conn_val(v_db);
+    double s = Double_val(v_seconds);
+    if (c) c->until = s > 0 ? seconds() + s : 0;
+    return Val_unit;
+}
+
+/* Whether that time is over */
+CAMLprim value lyn_sqlite_over(value v_db) {
+    lyn_db *c = Conn_val(v_db);
+    return Val_bool(c && c->until > 0 && seconds() > c->until);
 }
 
 /* Sql_value representation in OCaml:
@@ -228,6 +282,7 @@ CAMLprim value lyn_sqlite_exec_batch(value v_db, value v_sql) {
     sqlite3 *db = Db_val(v_db);
     if (!db) caml_failwith("SQLite database is closed");
     char *sql = c_text(v_sql, "SQLite exec error");
+    Conn_val(v_db)->turn = seconds();
     int rc = sqlite3_exec(db, sql, NULL, NULL, NULL);
     free(sql);
     if (rc != SQLITE_OK) db_fail("SQLite exec error", sqlite3_errmsg(db));
@@ -240,6 +295,7 @@ CAMLprim value lyn_sqlite_execute(value v_db, value v_sql, value v_params) {
     if (!db) caml_failwith("SQLite database is closed");
     sqlite3_stmt *stmt = prepare(db, v_sql, v_params);
     int rc;
+    Conn_val(v_db)->turn = seconds();
     rc = sqlite3_step(stmt);
     int changes = sqlite3_changes(db);
     sqlite3_finalize(stmt);
@@ -256,9 +312,10 @@ CAMLprim value lyn_sqlite_last_insert_rowid(value v_db) {
     CAMLreturn(caml_copy_int64((int64_t)sqlite3_last_insert_rowid(db)));
 }
 
-/* Returns (col_names : string array) * (rows : sql_val array list) */
-CAMLprim value lyn_sqlite_query(value v_db, value v_sql, value v_params) {
-    CAMLparam3(v_db, v_sql, v_params);
+/* Returns (col_names : string array) * (rows : sql_val array list) * how many there were. Of the rows only the first
+   v_keep are made into values (all of them when it is negative). */
+CAMLprim value lyn_sqlite_query(value v_db, value v_sql, value v_params, value v_keep) {
+    CAMLparam4(v_db, v_sql, v_params, v_keep);
     CAMLlocal5(v_cols, v_rows, v_row, v_cell, v_cons);
     CAMLlocal2(v_tmp, v_pair);
 
@@ -276,7 +333,10 @@ CAMLprim value lyn_sqlite_query(value v_db, value v_sql, value v_params) {
     }
 
     v_rows = Val_emptylist;
+    long keep = Long_val(v_keep), count = 0;
+    Conn_val(v_db)->turn = seconds();
     while ((rc = sqlite3_step(stmt)) == SQLITE_ROW) {
+        if (count++ >= keep && keep >= 0) continue;
         v_row = caml_alloc((mlsize_t)ncols, 0);
         for (int i = 0; i < ncols; i++) {
             int ctype = sqlite3_column_type(stmt, i);
@@ -329,9 +389,10 @@ CAMLprim value lyn_sqlite_query(value v_db, value v_sql, value v_params) {
         db_fail("SQLite query error", sqlite3_errmsg(db));
     }
 
-    v_pair = caml_alloc(2, 0);
+    v_pair = caml_alloc(3, 0);
     Store_field(v_pair, 0, v_cols);
     Store_field(v_pair, 1, v_rows);
+    Store_field(v_pair, 2, Val_long(count));
     CAMLreturn(v_pair);
 }
 

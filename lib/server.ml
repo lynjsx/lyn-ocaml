@@ -156,6 +156,10 @@ let main () =
       ignore (Thread.create (fun () -> while Unix.getppid () = parent do Thread.delay 0.5 done; exit 0) ()));
     if not given then (match Unix.getsockname s with ADDR_INET (_, p) -> Printf.printf "Listening on %s\n%!" (show !host p) | _ -> ())
     else prerr_endline "lyno: ready";
+    (* in production the migrations run now, and the log says what goes wrong with them, instead of at the first visitor's
+       question. In development they wait for the first question: a file is often half written. *)
+    if (not given) && Config.production () && try Migrator.files () <> [] with _ -> true then
+      ignore (Thread.create (fun () -> try ignore (Sql.db ()) with e -> Log.error "database: %s" (Mask.error e)) ());
     s
   with
   | s -> Http.serve s (limits ()) handle

@@ -83,7 +83,7 @@ let words n = if n = 1 then "1 mistake" else Printf.sprintf "%d mistakes" n
 
 let main root host port =
   Sys.chdir root;
-  if Sys.file_exists ".env" then Lyn.Config.load ".env";
+  Lyn.Config.load ".env";
   if Lyn.Config.production () then failwith "serve is for development: `lyno build` makes the program for LYN_ENV=production";
   Sys.set_signal Sys.sigpipe Signal_ignore;
   let settings = Project.load "." in
@@ -104,7 +104,7 @@ let main root host port =
   let wrong heading text =
     halt ();
     (* a password that is new in .env since the start isn't shown either *)
-    (try Lyn.Config.load ".env" with Sys_error _ | End_of_file -> ());
+    (try Lyn.Config.load ".env" with Failure _ -> ());
     let over = ref false in
     errors := Some (over, Thread.create (fun () -> explain socket heading text over) ())
   in

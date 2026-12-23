@@ -354,7 +354,7 @@ await alone({ LYN_ENV: 'development', DATABASE: junk, MAIL_COMMAND: '' }, async 
   for (const a of ['live', 'schedules', 'mail', 'cache', 'ui/catalog', 'routes', 'diagnostics']) same((await get(a)).status, 200, `${a} needs no database`);
   same([(await post('schedules/run', { id: 'Work.sweep' })).json.error, (await call('send', ['e@example.com'])).ok, (await sent())[0].error], [no, false, no], 'a task and a mail say it too');
   const admin = await ask('/_lyn/admin/api/schema', { headers: { 'X-Lyn-Admin': '1' } });
-  same([admin.status, admin.json], [500, { ok: false, error: no }], 'the Admin Console lets nobody in');
+  check(admin.status === 503 && admin.json.ok === false && /can't be read/.test(admin.json.error) && !admin.text.includes('SQLite'), 'the Admin Console lets nobody in', admin.text);
   // it is tried again: no restart. The queue tries every 2 seconds: its first new try finds the file as it was too
   await sleep(2300);
   fs.rmSync(junk);

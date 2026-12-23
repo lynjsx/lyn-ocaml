@@ -47,5 +47,7 @@ let start text =
   Confine.program ();
   Task_process.start ();
   if Sys.getenv_opt "LYN_SOCKET" <> Some "1" then Config.fallback := "production";
-  if Sys.file_exists ".env" then Config.load ".env";
-  match Json.parse text with Ok j -> set j | Error e -> failwith ("lyn.json: " ^ e)
+  Config.load ".env";
+  (match Json.parse text with Ok j -> set j | Error e -> failwith ("lyn.json: " ^ e));
+  (* (a database that isn't SQLite's is said now, not at the first question) *)
+  ignore (Sql.path ())
