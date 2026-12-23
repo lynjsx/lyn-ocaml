@@ -47,6 +47,7 @@ let Index () =
     <p id="n">{!n}</p>
     <div>{if !shown then <section>{!n}${f('keep')}<input id="both-keep" type="radio" name="both" checked={!pick = "b"} /></section> else <></>}</div>
     <div>{if !shown then <section><b>x</b><i>{!n}</i>{if !n >= 0 then <u>${f('deep')}<input id="both-deep" type="radio" name="both" checked={!pick = "a"} /></u> else <></>}</section> else <></>}</div>
+    <div>{if !shown then <section>{!n} of {!num} <input id="mixed" value={!text} /> {!zero} left, {!n} seen <input id="mixed-end" value={!text} /></section> else <></>}</div>
     <ul>{List.map (fun r -> <li key={r}><b>{!n}</b>{if r > 0 then <u><input id={"row-" ^ string_of_int r} type="radio" name="row" checked={r = !zero + 1} /></u> else <></>}</li>) !rows}</ul>
   </form>
 ` });
@@ -70,7 +71,7 @@ if (fs.existsSync(path.join(ROOT, 'tests/pages/node_modules/jsdom'))) {
   const r = spawnSync(process.execPath, [path.join(ROOT, 'tests/pages/typed-before.js'), file], { encoding: 'utf8', timeout: 120000 });
   const cases = r.stdout.split('\n').filter(l => /^(ok|FAIL) /.test(l));
   for (const l of cases) check(l.startsWith('ok '), l.split(':')[0], r.stdout);
-  same([r.status, cases.length], [0, 7], 'every case ran');
+  same([r.status, cases.length], [0, 8], 'every case ran');
 } else check(!process.env.CI, 'CI has jsdom (npm ci --ignore-scripts in tests/pages)');
 
 // The program has the runtime that is in runtime/, and runtime/dist is made of it (runtime/build.mjs does all three)

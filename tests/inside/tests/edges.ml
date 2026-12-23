@@ -128,6 +128,36 @@ let () = Test.case "what waits for the end of a transaction: in order, thousands
   say 5;
   Test.same (List.rev !said) [ 2; 3; 4; 5 ])
 
+(* A sign-up that fails takes back what it wrote, and with it the tables that Lyn made for the first session *)
+let () = Test.case "Lyn's own tables, made in a transaction that is taken back, are made again" (fun () ->
+  let module C = Lyn.Console in
+  let flags = [ Auth.ready; Auth.imp_ready; C.ready; Lyn.Mail.ready; Lyn.Queue.ready; Lyn.Schedule.ready; Lyn.Rbac.present ] in
+  let opened = !Sql.opened and were = List.map ( ! ) flags and finder = !Auth.finder in
+  let ann = Auth.user ~id:"1" ~name:"Ann" ~role:"boss" () in
+  let task : Lyn.Schedule.task = { id = "inside t"; name = "t"; cron = "* * * * *"; at = Error ""; run = ignore } in
+  Lyn.Queue.register "inside later" ~queue:"inside" ~tries:1 ignore;
+  Fun.protect
+    ~finally:(fun () -> Sql.opened := opened; List.iter2 ( := ) flags were; Auth.finder := finder; Hashtbl.remove Lyn.Queue.defs "inside later")
+    (fun () ->
+      Auth.users (fun id -> if id = "1" then Some ann else None);
+      let anew () = Sql.opened := Some (Lyn.Sqlite.open_memory ()); List.iter (fun f -> f := false) flags in
+      let all = [ "a sign-in", (fun () -> Auth.login ann); "a token", (fun () -> ignore (Auth.make_token ~name:"t" "1")); "a sign-in as somebody else", (fun () -> ignore (Auth.impersonate "1"));
+                  "the console's sign-in", (fun () -> ignore (C.start_session (Lyn.Request.current ()) ~kind:"user" ~mark:"m" Json.Null)); "a mail", (fun () -> Mail.send ~to_:"a@b.example" ~subject:"s" "t");
+                  "a job", (fun () -> ignore (Lyn.Queue.push { name = "inside later"; args = [] })); "a task", (fun () -> ignore (Lyn.Schedule.claim task 1)); "a permission", (fun () -> ignore (Lyn.Rbac.save_permission ~key:"a.b" ~label:"" ~category:"" ~description:"")) ] in
+      let lyn f = (try Sql.transaction (fun () -> f (); failwith "taken back") with Failure _ -> ()) and own f = Sql.batch "BEGIN"; f (); Sql.batch "ROLLBACK" in
+      let fine f = match f () with () -> "" | exception e -> Printexc.to_string e in
+      List.iter
+        (fun (how, taken_back) ->
+          Test.same (List.filter (fun (_, m) -> m <> "") (List.map (fun (what, f) -> anew (); taken_back f; (what ^ how, fine f)) all)) [])
+        [ (", in a transaction", lyn); (", in one of the app's own", own) ];
+      (* asking makes none, and what is there for a moment isn't remembered *)
+      anew ();
+      let there () = (Auth.exist (), C.exist (), Lyn.Rbac.exists ()) in
+      lyn (fun () -> List.iter (fun (_, f) -> f ()) all; Test.same (there ()) (true, true, true));
+      Test.same (there (), Sql.tables ()) ((false, false, false), []);
+      List.iter (fun (_, f) -> f ()) all;
+      Test.same (there (), List.map ( ! ) flags) ((true, true, true), List.map (fun _ -> true) flags)))
+
 let () = Test.case "a mail's long lines" (fun () ->
   let w n = List.map String.length (String.split_on_char '\n' (Lyn.Mail.wrap (String.make n 'a'))) in
   Test.same (List.map w [ 0; 1; 76; 77; 152; 153 ]) [ [ 0 ]; [ 1 ]; [ 76 ]; [ 76; 1 ]; [ 76; 76 ]; [ 76; 76; 1 ] ];

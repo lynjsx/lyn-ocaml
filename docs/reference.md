@@ -140,7 +140,7 @@
 
 | | |
 |---|---|
-| `Middleware.use ?name f` | runs around every request: `f next r` |
+| `Middleware.use ?name f` | [runs around every request](studio.md#middleware): `f next r` |
 | `Mesh.register name url ?prefixes ?timeout ?retries ()` | [server functions of another app](studio.md#services) |
 
 ## Config, Log, Crypto

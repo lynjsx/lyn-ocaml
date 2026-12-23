@@ -513,8 +513,13 @@ await new Promise(r => fake.listen(HUB, '127.0.0.1', r));
 const demoTmp = path.join(TMP, 'demo-tmp');
 fs.rmSync(demoTmp, { recursive: true, force: true });
 fs.mkdirSync(demoTmp);
+// (one that a server left which was killed two hours ago)
+const leftover = path.join(demoTmp, `lyn-ocaml-demo-${'0a'.repeat(16)}`), then = Date.now() / 1000 - 7200;
+fs.mkdirSync(path.join(leftover, 'dist'), { recursive: true });
+fs.utimesSync(leftover, then, then);
 const g = await serve(dir, await freePort(), { env: { LYN_ENV: '', LYN_GITHUB_BASE: `http://127.0.0.1:${HUB}`, TMPDIR: demoTmp, DEMO_SECRET: 'do-not-leak', APP_KEY: '7b1fe0c29a5d4e8836f2bb90cc41de57a0137f6e' } });
 try {
+  same(fs.readdirSync(demoTmp), [], 'what a killed server left of its demos goes when the next one starts');
   const remote = (repo, more = '&refresh=1') => ask(g, `/_lyn/studio/api/ui/remote?repo=${repo}&branch=main${more}`, { headers: S });
   const limited = await remote('o/limited');
   same([limited.status, limited.json.error], [500, 'GitHub refuses for now (HTTP 403, its rate limit): try again in a while'], 'GitHub\'s rate limit is said as it is');
@@ -607,7 +612,7 @@ try {
   const throws = await demo('cards/throws.lyno', 'cards/throws_demo.lyno');
   same([throws.status, throws.text.trim()], [500, 'The demo didn\'t render:\n\nout of tea'], 'a demo that throws is a 500 with what it says');
   sandboxed(throws, 'a demo that throws');
-  same(fs.readdirSync(demoTmp).filter(n => n.startsWith('lyn-demo')), [], 'their folders are removed afterwards');
+  same(fs.readdirSync(demoTmp).filter(n => n.startsWith('lyn-ocaml-demo')), [], 'their folders are removed afterwards');
   const t0 = Date.now();
   const slow = await demo('cards/loop.lyno', 'cards/loop_demo.lyno');
   same([slow.status, /stopped after 10 seconds/.test(slow.text), Date.now() - t0 < 60000], [500, true, true], 'a demo that never ends is stopped', slow.text.slice(0, 300));

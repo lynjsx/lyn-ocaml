@@ -57,7 +57,7 @@ let () = Test.case "a demo's environment and folder" (fun () ->
   Fun.protect ~finally:(fun () -> Unix.putenv "DEMO_SECRET" ""; Unix.putenv "OCAMLPATH" "") (fun () ->
       let dir = R.temp_folder () in
       Test.same ((Unix.stat dir).st_perm land 0o777) 0o700;
-      Test.check "named for what it is" (String.starts_with ~prefix:"lyn-demo-" (Filename.basename dir));
+      Test.check "named for what it is" (String.starts_with ~prefix:R.folder_name (Filename.basename dir));
       let env = Array.to_list (R.demo_env dir [ "EXTRA=1" ]) in
       Test.check "no secret" (not (List.exists (fun e -> String.starts_with ~prefix:"DEMO_SECRET=" e) env));
       Test.check "what finds OCaml" (List.mem "OCAMLPATH=/somewhere/ocaml" env);
@@ -111,3 +111,25 @@ let () = Test.case "a demo's process that a signal ends; folders that can't be r
       R.remove file;
       if Unix.geteuid () <> 0 then Test.check "still there" (Sys.file_exists sub && Sys.file_exists file));
   Test.check "and then gone" (not (Sys.file_exists top)))
+
+let () = Test.case "what a killed server left of its demos goes when the next one starts" (fun () ->
+  let ( / ) = Filename.concat and temp = Filename.get_temp_dir_name () in
+  let two_hours_ago = Unix.gettimeofday () -. 7200. in
+  let old p = Unix.utimes p two_hours_ago two_hours_ago in
+  let dir name = Unix.mkdir (temp / name) 0o700; Out_channel.with_open_bin (temp / name / "f") (fun oc -> output_string oc "x"); temp / name in
+  let left = R.temp_folder () in
+  Unix.mkdir (left / "sub") 0o700;
+  let recent = R.temp_folder () in
+  (* others' folders, a file and a link of that name stay as they are *)
+  let hex = Lyn.Crypto.random_hex 16 in
+  let other = dir ("lyn-other-demo-" ^ hex) and longer = dir (R.folder_name ^ hex ^ "-mine") in
+  let file = temp / (R.folder_name ^ Lyn.Crypto.random_hex 16) and link = temp / (R.folder_name ^ Lyn.Crypto.random_hex 16) in
+  Out_channel.with_open_bin file (fun oc -> output_string oc "x");
+  Unix.symlink other link;
+  List.iter old [ left; other; longer; file ];
+  Fun.protect ~finally:(fun () -> List.iter R.remove [ left; recent; link; other; longer; file ]) (fun () ->
+      R.sweep ();
+      Test.same (List.map Sys.file_exists [ left; recent; other / "f"; longer / "f"; file; link / "f" ]) [ false; true; true; true; true; true ]);
+  (* and no temporary folder at all is no trouble *)
+  let before = Filename.get_temp_dir_name () in
+  Fun.protect ~finally:(fun () -> Filename.set_temp_dir_name before) (fun () -> Filename.set_temp_dir_name (temp / "lyn-nowhere"); R.sweep ()))

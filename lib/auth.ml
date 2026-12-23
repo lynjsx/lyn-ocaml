@@ -17,15 +17,13 @@ let longest = 7 * 24 * 3600
 
 let ready = ref false
 let tables () =
-  if not !ready then (
-    Sql.batch
-      "CREATE TABLE IF NOT EXISTS lyn_sessions (hash TEXT PRIMARY KEY, user TEXT NOT NULL, created INTEGER NOT NULL, seen INTEGER NOT NULL);
-       CREATE TABLE IF NOT EXISTS lyn_tokens (hash TEXT PRIMARY KEY, user TEXT NOT NULL, name TEXT NOT NULL, created INTEGER NOT NULL, expires INTEGER NOT NULL)";
-    ready := true)
+  Sql.ensure ready
+    "CREATE TABLE IF NOT EXISTS lyn_sessions (hash TEXT PRIMARY KEY, user TEXT NOT NULL, created INTEGER NOT NULL, seen INTEGER NOT NULL);
+     CREATE TABLE IF NOT EXISTS lyn_tokens (hash TEXT PRIMARY KEY, user TEXT NOT NULL, name TEXT NOT NULL, created INTEGER NOT NULL, expires INTEGER NOT NULL)"
 
 (** Whether they are there: reading makes none (localhost's cookies are those of every port, so another app's session comes
     here too) *)
-let exist () = !ready || Sql.has_table "lyn_sessions" && Sql.has_table "lyn_tokens" && (ready := true; true)
+let exist () = Sql.are_there ready [ "lyn_sessions"; "lyn_tokens" ]
 
 let now () = int_of_float (Unix.time ())
 let find id = match !finder with Some f -> f id | None -> None
@@ -173,7 +171,7 @@ let all_accounts n = match !lister with Some f -> List.filteri (fun i _ -> i < n
 (* ---- impersonation: Studio signs in as someone else, and back ---- *)
 
 let imp_ready = ref false
-let imp_tables () = tables (); if not !imp_ready then (Sql.batch "CREATE TABLE IF NOT EXISTS lyn_impersonations (hash TEXT PRIMARY KEY, by TEXT NOT NULL)"; imp_ready := true)
+let imp_tables () = tables (); Sql.ensure imp_ready "CREATE TABLE IF NOT EXISTS lyn_impersonations (hash TEXT PRIMARY KEY, by TEXT NOT NULL)"
 
 let session_hash () =
   match Started.get () with
@@ -184,7 +182,7 @@ let session_hash () =
 let impersonator () =
   match session_hash () with
   | None -> None
-  | Some _ when not (!imp_ready || Sql.has_table "lyn_impersonations") -> None
+  | Some _ when not (Sql.are_there imp_ready [ "lyn_impersonations" ]) -> None
   | Some h -> Sql.one "SELECT by FROM lyn_impersonations WHERE hash = ?" [ `Text h ] (fun r -> Sql.text r "by")
 
 (** Signs in as the user with this id; the one signed in now is remembered, to go back to *)

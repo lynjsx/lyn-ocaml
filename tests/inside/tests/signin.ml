@@ -208,3 +208,11 @@ let () = Test.case "ten attempts a minute from an address, twenty in five minute
       for i = 0 to 10_001 do ignore (C.attempt ("many:" ^ string_of_int i) 10 (-1)) done;
       Test.same (C.attempt "many:0" 10 60) (Ok ());
       Test.check "only those still counting are kept" (Hashtbl.length C.buckets < 1000)))
+
+let () = Test.case "sign-ins from one IPv6 network are counted together" (fun () ->
+  set "LYN_ADMIN_PASSWORD" "pw";
+  Fun.protect ~finally:(fun () -> unset "LYN_ADMIN_PASSWORD") (fun () ->
+      (* (each for another account: that has a limit of its own) *)
+      let try_ n peer = status (login ~peer (body (Printf.sprintf "somebody%d@example.com" n) "wrong")) in
+      let first = List.init 10 (fun n -> try_ n (Printf.sprintf "2001:db8:9:1::%x" (n + 1))) in
+      Test.same (List.sort_uniq compare first, try_ 10 "2001:db8:9:1:ffff::1", try_ 11 "2001:db8:9:2::1") ([ 401 ], 429, 401)))

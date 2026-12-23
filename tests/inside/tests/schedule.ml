@@ -89,6 +89,19 @@ let () = Test.case "a task that still runs is left out" (fun () ->
       S.run t;
       Test.same !ran 1))
 
+let () = Test.case "a run that shows as ended has given the task back: the next one begins at once" (fun () ->
+  alone (fun () ->
+      S.add "inside again" "0 12 * * *" ignore;
+      let t = List.hd !S.tasks in
+      Test.same (List.sort_uniq compare (List.init 200 (fun _ -> (S.run_now t).status))) [ "ran" ];
+      (* the scheduler's own *)
+      let running () = match S.json () with Arr [ j ] -> Json.get j "running" = Some (Bool true) | _ -> raise (Test.Wrong "one task") in
+      for day = 1 to 20 do
+        S.tick (at 2028 1 day 12 0);
+        until "it ended" (fun () -> not (running ()));
+        Test.same (S.run_now t).status "ran"
+      done))
+
 let () = Test.case "Run now of a task that fails, with a database in memory" (fun () ->
   alone (fun () ->
       S.add "inside fails" "0 0 1 1 *" (fun () -> failwith "no tea");

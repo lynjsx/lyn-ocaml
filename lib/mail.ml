@@ -5,9 +5,7 @@ type message = { id : int; to_ : string; from : string; subject : string; text :
 
 let ready = ref false
 let tables () =
-  if not !ready then (
-    Sql.batch "CREATE TABLE IF NOT EXISTS lyn_mail (id INTEGER PRIMARY KEY AUTOINCREMENT, receiver TEXT NOT NULL, sender TEXT NOT NULL, subject TEXT NOT NULL, text TEXT NOT NULL, html TEXT NOT NULL, at INTEGER NOT NULL)";
-    ready := true)
+  Sql.ensure ready "CREATE TABLE IF NOT EXISTS lyn_mail (id INTEGER PRIMARY KEY AUTOINCREMENT, receiver TEXT NOT NULL, sender TEXT NOT NULL, subject TEXT NOT NULL, text TEXT NOT NULL, html TEXT NOT NULL, at INTEGER NOT NULL)"
 
 (** One address, with nothing in it that could be a second header or a second receiver *)
 let is_address s =

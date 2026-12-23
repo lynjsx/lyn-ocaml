@@ -224,3 +224,9 @@ let () = Test.case "JSON's \\u: pairs, half a pair, and what isn't one" (fun () 
   let read s = match J.parse ("\"" ^ s ^ "\"") with Ok (Str t) -> t | Ok _ -> "?" | Error _ -> "wrong" in
   Test.same_text (String.concat "|" (List.map read [ {|\ud83d\ude00|}; {|\ud800|}; {|\udc00x|}; {|\ud800\u0041|}; {|\ud800\ud83d\ude00|}; {|\ud800\ud800|}; {|\ud800x|}; {|\ud800\n|}; {|\u00e9|}; {|\u1_23|}; {|\u12|}; {|\uzzzz|}; {|\ud800\ue000|}; {|\ud800\u12|}; {|\udbff\udfff|} ]))
     "😀|�|�x|�A|�😀|��|�x|�\n|é|wrong|wrong|wrong|�\u{E000}|wrong|\u{10FFFF}")
+
+let () = Test.case "what people type, with a line break after it, isn't an address, a date or one of the list" (fun () ->
+  let wrong rule l = List.map (fun s -> rule s <> None) l in
+  Test.same (wrong Validate.email [ "a@b.example"; "a@b.example\n"; "a@b.example\r\n"; "\na@b.example"; "a@b.example\nBcc: c@d.example"; "a@b.example " ]) [ false; true; true; true; true; true ];
+  Test.same (wrong Validate.date [ "2026-12-31"; "2026-12-31\n"; "\n2026-12-31"; "2026-12-3\n"; "2026-02-29"; "2028-02-29" ]) [ false; true; true; true; true; false ];
+  Test.same (wrong (Validate.one_of [ "Assam" ]) [ "Assam"; "Assam\n" ]) [ false; true ])

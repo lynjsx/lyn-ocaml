@@ -192,6 +192,8 @@ let second t (m : made) : string option =
   let own = u.mangled in
   let b = Buffer.create 1024 in
   let bad pos what = mistake_in t u pos what; u.broken <- true in
+  (* A call of a function of the app, on that function's line: what fails in its last call leaves no other place of the app *)
+  let calls (v : unit_) (i : Items.item) name text = sprintf "\n# %d %S\n(Sys.opaque_identity (%s))\n# 1 \"made by lyno\"\n" (name_line v i name) v.path text in
   let names_at pos f = try f () with Types.Cannot m -> bad pos m; "(assert false)" in
   (* places *)
   let type_of n = match List.assoc_opt (sprintf "__h%d" n) sg.vals with Some (Types.Con (_, [ ty ])) -> ty | _ -> Types.Var "a" in
@@ -249,10 +251,10 @@ let second t (m : made) : string option =
                   | Opt n -> sprintf "?%s:(match %s with Lyn.Json.Null -> None | x -> Lyn.Codec.d_option %s x)" n x d)
                 xs args
             in
-            sprintf "let () = Lyn.Rpc.register %S ~guards:%s ~params:%d ~names:[%s] (function [%s] -> (fun () -> %s (%s %s)) | _ -> raise (Lyn.Codec.Wrong \"another number of values\"));;\n" g.gname
+            sprintf "let () = Lyn.Rpc.register %S ~guards:%s ~params:%d ~names:[%s] (function [%s] -> (fun () -> %s %s) | _ -> raise (Lyn.Codec.Wrong \"another number of values\"));;\n" g.gname
               (guards_text a.guards) (List.length args) (String.concat "; " (List.mapi (fun k (l, _) -> match l with Plain -> sprintf "%S" (sprintf "arg%d" (k + 1)) | Lab n | Opt n -> sprintf "%S" n) args)) (String.concat "; " xs)
               (fst (Types.codec codecs ~dec:false v.mangled r))
-              (if v == u then f else g.gml) (String.concat " " ds)
+              (calls v item f ((if v == u then f else g.gml) ^ " " ^ String.concat " " ds))
           with
           | text -> Buffer.add_string b text
           | exception Types.Cannot m -> say (sprintf "`%s` is called by the browser: %s" f m)))
@@ -295,7 +297,7 @@ let second t (m : made) : string option =
           | Page_ (_, path) ->
               check_params i.start path ("c_" ^ f);
               let around = List.map (fun v -> sprintf "(%S, fun __k -> %s.c_Layout ~children:__k ())" (String.concat "." v.segs ^ ".Layout") v.mangled) (layouts t u) in
-              Printf.bprintf b "let () = Lyn.Page.add %S ~name:%S ~guards:%s ~layouts:[%s] (fun __q -> c_%s %s);;\n" path full guards (String.concat "; " around) f (query i.start ("c_" ^ f) ())
+              Printf.bprintf b "let () = Lyn.Page.add %S ~name:%S ~guards:%s ~layouts:[%s] (fun __q -> %s);;\n" path full guards (String.concat "; " around) (calls u i f (sprintf "c_%s %s" f (query i.start ("c_" ^ f) ())))
           | Endpoint (meth, path, cross) ->
               check_params i.start path f;
               (match List.assoc_opt f sg.vals with
@@ -303,13 +305,13 @@ let second t (m : made) : string option =
                   | Con (c, []) when List.mem (Types.base c) [ [ "Response"; "t" ]; [ "Lyn__Response"; "t" ]; [ "Prelude"; "Response"; "t" ]; [ "Http"; "response" ]; [ "Lyn__Http"; "response" ] ] -> ()
                   | r -> bad i.start (sprintf "An endpoint gives a Response.t, not %s: Response.text \"...\", Response.json ..." (Types.show r)))
               | None -> ());
-              Printf.bprintf b "let () = Lyn.Page.endpoint %S %S ~name:%S ~guards:%s ~cross_site:%b (fun __q -> %s %s);;\n" meth path full guards cross f (query i.start f ())
+              Printf.bprintf b "let () = Lyn.Page.endpoint %S %S ~name:%S ~guards:%s ~cross_site:%b (fun __q -> %s);;\n" meth path full guards cross (calls u i f (f ^ " " ^ query i.start f ()))
           | Job { queue; tries } ->
               let args, _ = match List.assoc_opt f sg.vals with Some ty -> arrows ty | None -> ([], Types.Var "a") in
               let xs = List.mapi (fun k _ -> sprintf "x%d" k) args in
               let ds = List.map2 (fun x (_, ty) -> sprintf "(%s %s)" (names_at i.start (fun () -> snd (Types.codec codecs ~dec:true own ty))) x) xs args in
-              Printf.bprintf b "let () = Lyn.Queue.register %S ~queue:%S ~tries:%d (function [%s] -> ignore (%s %s) | _ -> failwith \"another number of values\");;\n" full queue tries (String.concat "; " xs) f (String.concat " " ds)
-          | Schedule cron -> unit_function "schedule"; Printf.bprintf b "let () = Lyn.Schedule.add %S %S (fun () -> ignore (%s ()));;\n" full cron f
+              Printf.bprintf b "let () = Lyn.Queue.register %S ~queue:%S ~tries:%d (function [%s] -> ignore %s | _ -> failwith \"another number of values\");;\n" full queue tries (String.concat "; " xs) (calls u i f (f ^ " " ^ String.concat " " ds))
+          | Schedule cron -> unit_function "schedule"; Printf.bprintf b "let () = Lyn.Schedule.add %S %S (fun () -> ignore %s);;\n" full cron (calls u i f (f ^ " ()"))
           | Admin { group; kind; title; order; view; description; icon; confirm; columns } ->
               if not (List.exists (function Permission _ | Role _ -> true | _ -> false) a.guards) then
                 bad i.start (sprintf "Nothing says who may open the admin panel `%s`: add [@permission \"...\"] or [@role \"...\"]" f);
@@ -329,9 +331,9 @@ let second t (m : made) : string option =
                   if has "Admin.table" then "table" else if has "Admin.stats" then "stats" else if has "Admin.chart" then "chart" else if has "Admin.detail" then "detail"
                   else if has "Admin.text" then "log" else "custom"
               in
-              let line = 1 + List.length (List.filter (fun c -> c = '\n') (List.init (min i.start (String.length u.src)) (String.get u.src))) in
-              Printf.bprintf b "let () = Lyn.Admin.add %S ~group:%S ~kind:%S ~title:%S ~order:%d ~guards:%s ~params:[%s] ~view:%S ~description:%S ~icon:%S ~confirm:%S ~columns:[%s] ~source:%S (fun __q -> %s %s);;\n"
-                full group kind title order guards (String.concat "; " params) view description icon confirm (String.concat "; " (List.map (Printf.sprintf "%S") columns)) (Printf.sprintf "%s:%d" u.path line) f (query i.start f ())
+              let line = line_of u.starts i.start in
+              Printf.bprintf b "let () = Lyn.Admin.add %S ~group:%S ~kind:%S ~title:%S ~order:%d ~guards:%s ~params:[%s] ~view:%S ~description:%S ~icon:%S ~confirm:%S ~columns:[%s] ~source:%S (fun __q -> %s);;\n"
+                full group kind title order guards (String.concat "; " params) view description icon confirm (String.concat "; " (List.map (Printf.sprintf "%S") columns)) (Printf.sprintf "%s:%d" u.path line) (calls u i f (f ^ " " ^ query i.start f ()))
           | Server_ | Plain_ -> ()))
     u.items;
   if last u.segs = "NotFound" || last u.segs = "Not_found" then

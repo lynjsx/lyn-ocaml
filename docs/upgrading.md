@@ -62,6 +62,19 @@ takes the next one with it.
 **A database that can't be opened when the app starts** no longer stops an app with jobs: the queue tries again every two
 seconds.
 
+**What went wrong is for you alone.** While you develop, the page of an error, of a file that doesn't compile and of an app
+that stopped says what it was only in a browser on [this computer](security.md#this-computer), and hides passwords and keys
+there. Until now everybody who reached `lyno serve` read it, through a tunnel or in your network too; now they read "Something
+went wrong". The terminal has it all. The same goes for what a server function or an endpoint answers when it fails.
+
+**An error names the line of your `.lyno` file**, on the page and in the log. Until now it named lines of Lyn's own files, and
+for an exception that your code raises itself (`raise`) no place, or that of another exception.
+
+**Rate limits count an IPv6 visitor by the first half of the address**, those of the Admin Console's sign-in too. Another
+address of the same network is no way round them any more.
+
+**The program in `dist/` names no folder of your computer.** Until now it had the one in which you compiled Lyn.
+
 **Temporary files of `lyno`.** Stopped in the middle of a build, `lyno` left two small files (`lyno......out` and `.err`) in
 the system's temporary folder. It leaves none now; delete the old ones when you like.
 

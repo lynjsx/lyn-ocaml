@@ -9,11 +9,9 @@ let register name ~queue ~tries run = Hashtbl.replace defs name { queue; tries; 
 
 let ready = ref false
 let tables () =
-  if not !ready then (
-    Sql.batch
-      "CREATE TABLE IF NOT EXISTS lyn_jobs (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, queue TEXT NOT NULL, args TEXT NOT NULL, status TEXT NOT NULL, tries INTEGER NOT NULL, due REAL NOT NULL, error TEXT NOT NULL, created INTEGER NOT NULL, progress INTEGER NOT NULL DEFAULT 0, note TEXT NOT NULL DEFAULT '');
-       CREATE INDEX IF NOT EXISTS lyn_jobs_due ON lyn_jobs (status, due)";
-    ready := true)
+  Sql.ensure ready
+    "CREATE TABLE IF NOT EXISTS lyn_jobs (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, queue TEXT NOT NULL, args TEXT NOT NULL, status TEXT NOT NULL, tries INTEGER NOT NULL, due REAL NOT NULL, error TEXT NOT NULL, created INTEGER NOT NULL, progress INTEGER NOT NULL DEFAULT 0, note TEXT NOT NULL DEFAULT '');
+     CREATE INDEX IF NOT EXISTS lyn_jobs_due ON lyn_jobs (status, due)"
 
 (** Puts a job in its queue: its number. after: seconds from now *)
 let push ?(after = 0.) (j : job) =

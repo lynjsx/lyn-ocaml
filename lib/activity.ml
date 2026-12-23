@@ -103,7 +103,7 @@ let prune root =
   let dir = root / "studio" / "mail" in
   let now = Unix.gettimeofday () in
   (* of a process that died while it wrote *)
-  List.iter (fun f -> match Unix.stat f with { st_mtime; _ } when st_mtime < now -. 60. -> remove f | _ -> () | exception Unix.Unix_error _ -> ()) (files dir ".tmp");
+  List.iter (fun f -> match Unix.stat f with { st_mtime; _ } when st_mtime < now -. 60. -> remove f | _ -> () | exception Unix.Unix_error _ -> ()) (files dir ".tmp" @ files (root / "studio") ".tmp");
   let oldest = stamp (now -. seconds) in
   let rec go n bytes = function
     | [] -> []

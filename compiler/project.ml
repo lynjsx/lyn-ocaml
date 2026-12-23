@@ -56,6 +56,19 @@ let problem t file line what =
 
 let mistake_in t (u : unit_) pos what = problem t u.path (line_of u.starts pos) what
 
+(** Where `let Name` stands: the line of the name, not of the annotations before it *)
+let name_line (u : unit_) (i : Items.item) name =
+  let rec go from =
+    match Lexer.find u.src from name with
+    | Some k when k < i.stop ->
+        let before = String.trim (String.sub u.src i.start (k - i.start)) in
+        let ends w = String.length before >= String.length w && String.sub before (String.length before - String.length w) (String.length w) = w in
+        let whole = k + String.length name >= String.length u.src || not (Lexer.is_id u.src.[k + String.length name]) in
+        if whole && (ends "let" || ends "and" || ends "rec") then k else go (k + 1)
+    | _ -> i.start
+  in
+  line_of u.starts (go i.start)
+
 (** Runs f; a mistake is noted, and makes the unit one nothing else is built on *)
 let guarded t u f =
   match f () with

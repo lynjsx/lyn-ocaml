@@ -75,11 +75,11 @@ let of_project ~compile (t : Project.t) =
       List.iter
         (fun (i : Items.item) ->
           let name = match Emit.defined i with f :: _ -> f | [] -> "" in
-          let line = if name = "" then line_of u.starts i.start else Graph.name_line u i name in
+          let line = if name = "" then line_of u.starts i.start else name_line u i name in
           (match i.kind with
           | Component c ->
               Option.iter
-                (fun k -> comps := J.Obj [ ("name", str (modname ^ "." ^ c.cname)); ("file", str u.path); ("line", int (Graph.name_line u i c.cname)); ("interactive", J.Bool (interactive u k c)) ] :: !comps)
+                (fun k -> comps := J.Obj [ ("name", str (modname ^ "." ^ c.cname)); ("file", str u.path); ("line", int (name_line u i c.cname)); ("interactive", J.Bool (interactive u k c)) ] :: !comps)
                 (List.assoc_opt c.cname u.comps)
           | _ -> ());
           match annotations t i with

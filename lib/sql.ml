@@ -115,13 +115,21 @@ let steps table l =
         l)
 
 (** Each change to the tables, by name: those this database doesn't have yet are made, in order, all or none *)
-let migrate l = steps "lyn_migrations" (List.map (fun (n, sql) -> (n, fun () -> batch sql)) l)
+let migrate l = steps "lyn_migrations" (List.map (fun (n, sql) -> (n, fun () -> try batch sql with Failure m -> failwith (n ^ ": " ^ m))) l)
 
 (** First data: f runs one time for a database *)
 let seed name f = steps "lyn_seeds" [ (name, f) ]
 
 (** Whether the database, where there is one, has this table. Lyn's own question: the profiler doesn't show it. *)
 let has_table name = there () && Sqlite.query (db ()) "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ? COLLATE NOCASE" [ Text name ] <> []
+
+(** Makes tables that Lyn itself needs, when they are needed for the first time. That they are there is remembered in ready,
+    but not while a transaction is open: what it made is gone when it is taken back. *)
+let ensure ready sql = if not !ready then Sqlite.with_lock (db ()) (fun () -> batch sql; ready := not (Sqlite.in_transaction (db ())))
+
+(** Whether they are there: asking makes none *)
+let are_there ready names =
+  !ready || (there () && Sqlite.with_lock (db ()) (fun () -> List.for_all has_table names && (ready := not (Sqlite.in_transaction (db ())); true)))
 
 (** The names of a table's columns, in small letters *)
 let column_names table =

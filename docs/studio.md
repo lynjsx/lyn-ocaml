@@ -11,7 +11,7 @@ http://127.0.0.1:8080/_lyn/studio, while `lyno serve` runs. It is the same page 
 | Database | every table and its rows, a SQL box (only reading, unless you allow writing), the migrations, the queue's jobs |
 | Activity | the channels of `Live.send` and what was sent, the scheduled tasks and how they went, and the mail |
 | UI & Generator | components to add from Lyn's kit or from a GitHub repository, with a preview; a page with a table from a model (CRUD) |
-| Profiler | the last 80 requests: time, SQL and its time, the answer; passwords and cookies are masked, and in the SQL each value whose column has a secret's name, or each text whose column can't be told (`INSERT INTO t VALUES (?)`: name the columns to see it) |
+| Profiler | the last 80 requests: time, SQL and its time, the answer, what went wrong; passwords and cookies are masked, and in the SQL each value whose column has a secret's name, or each text whose column can't be told (`INSERT INTO t VALUES (?)`: name the columns to see it) |
 | Diagnostics | what `lyno check` says, and every file it read |
 
 It has no password. That is why it is only there in development, and only for a browser on the same computer, not through a
@@ -62,7 +62,8 @@ run code here. For a repository other than Lyn's own, the page asks before it lo
 - the app has 10 seconds to render the page and the build 2 minutes; either is stopped, with everything it started,
   when it takes longer, writes more than 5 MB or needs more than 2 GB of memory (4 GB to build). One that throws says what;
 - one demo runs once at a time: a second click waits for the first. When your app stops or `lyno serve` starts it again,
-  a demo that is still being made ends too, and its folder is removed;
+  a demo that is still being made ends too, and its folder is removed (one that was killed can't do that: the next one
+  removes what is older than an hour);
 - the page is shown in a sandboxed frame (`sandbox="allow-scripts"`, without Studio's origin), and says the same in its
   own `Content-Security-Policy: sandbox allow-scripts; ...`, on errors too.
 
@@ -83,7 +84,9 @@ let () =
       Response.with_header "Server-Timing" (Printf.sprintf "app;dur=%.1f" ((Unix.gettimeofday () -. t) *. 1000.)) a)
 ```
 
-The first one added is the outermost. Studio lists them by name.
+The first one added is the outermost. Studio lists them by name. A middleware can stop a request as a page does: after
+`refuse "..."`, `Auth.need_user ()` or `Page.not_found ()` the visitor gets the same page or text, and the middleware around
+it sees that answer.
 
 ### Services
 
@@ -98,7 +101,7 @@ in its headers for whom: `X-Forwarded-For`, `Forwarded`, `X-Real-IP`, `CF-Connec
 `X-Client-IP`, `X-Cluster-Client-IP`, `Fly-Client-IP` and `X-Forwarded-Host`. Studio and hot reloading answer only when
 every address and name in them is this computer's, and not when a proxy sends only `Via` or `X-Forwarded-Proto`, without an
 address. Studio says why when it refuses. A visitor through a tunnel gets your pages, and loads them again by hand after a
-change.
+change. When one fails, they read that something went wrong, and you read in the terminal what it was.
 
 **What Lyn can't see:** anything that passes on no address looks like your own browser, and its visitors get Studio. Don't
 let others reach `lyno serve` through one of these:

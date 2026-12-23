@@ -100,6 +100,12 @@ let () = Test.case "mails: a failed one without words, files that aren't mails, 
       Unix.utimes (dir / "old.tmp") 1000. 1000.;
       ignore (A.mails ());
       Test.same (List.map Filename.basename (A.files dir ".tmp")) [ "new.tmp" ];
+      (* also one of what isn't a mail *)
+      let studio = root / "studio" in
+      write (studio / "old.tmp") "x"; write (studio / "new.tmp") "x";
+      Unix.utimes (studio / "old.tmp") 1000. 1000.;
+      Test.same (List.length (A.mails ())) 2;
+      Test.same (List.map Filename.basename (A.files studio ".tmp")) [ "new.tmp" ];
       A.clear_mails ();
       Test.same (Array.length (Sys.readdir dir)) 0;
       (* the disk says no: nobody notices *)

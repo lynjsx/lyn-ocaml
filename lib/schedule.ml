@@ -128,7 +128,7 @@ let ready = ref false
 
 (** Once a minute, also when the server starts again in the same one *)
 let claim t minute =
-  if not !ready then (Sql.batch "CREATE TABLE IF NOT EXISTS lyn_schedule (name TEXT PRIMARY KEY, minute INTEGER NOT NULL)"; ready := true);
+  Sql.ensure ready "CREATE TABLE IF NOT EXISTS lyn_schedule (name TEXT PRIMARY KEY, minute INTEGER NOT NULL)";
   Sql.run "INSERT INTO lyn_schedule VALUES (?, ?) ON CONFLICT (name) DO UPDATE SET minute = excluded.minute WHERE minute < excluded.minute" [ `Text t.id; `Int minute ] > 0
 
 (** It didn't even start *)

@@ -84,3 +84,14 @@ let () = Test.case "every answer of the console is kept to itself" (fun () ->
   Test.same (C.html (req ~meth:"HEAD" []) "<p>x</p>").body "";
   let e = C.not_allowed "POST, DELETE" in
   Test.same (e.status, H.Response.header e "Allow") (405, Some "POST, DELETE"))
+
+let () = Test.case "whose address it is, for counting: an IPv4 address whole, of an IPv6 address the first half" (fun () ->
+  Test.same
+    (List.map Lyn.Guard.network
+       [ "192.0.2.7"; " 192.0.2.7 "; "192.0.2.7:4711"; "::ffff:192.0.2.7"; "[::FFFF:192.0.2.7]:80"; "2001:db8:1:2:3:4:5:6"; "2001:DB8:1:2::9"; "[2001:db8:1:2::9]:443"; "2001:db8:1:3::9"; "2001:db8::1"; "::1"; "1::"; "::";
+         "1:2:3:4:5:6:7::"; "::2:3:4:5:6:7:8"; "::ffff:c000:207"; "unknown"; "" ])
+    [ "192.0.2.7"; "192.0.2.7"; "192.0.2.7"; "192.0.2.7"; "192.0.2.7"; "2001:db8:1:2::/64"; "2001:db8:1:2::/64"; "2001:db8:1:2::/64"; "2001:db8:1:3::/64"; "2001:db8:0:0::/64"; "0:0:0:0::/64"; "1:0:0:0::/64"; "0:0:0:0::/64";
+       "1:2:3:4::/64"; "0:2:3:4::/64"; "192.0.2.7"; "unknown"; "" ];
+  (* so another address of the same network is no way round a limit *)
+  let ask peer = Lyn.Ctx.run (fun _ -> Lyn.Request.Slot.set (req ~peer []); match Lyn.Guard.check "inside.counted" [ Lyn.Guard.Rate (2, 60) ] with () -> 200 | exception Lyn.Fail.Denied (s, _) -> s) in
+  Test.same (List.map ask [ "2001:db8:1:2::1"; "2001:db8:1:2::2"; "2001:db8:1:2:3::"; "2001:db8:1:3::1"; "192.0.2.7"; "192.0.2.8"; "::ffff:192.0.2.7"; "192.0.2.7" ]) [ 200; 200; 429; 200; 200; 200; 200; 429 ])

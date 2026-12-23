@@ -1,5 +1,5 @@
 // lyno serve follows changes, shows mistakes and comes back; lyno build makes a program that runs by itself.
-import { app, serve, run, ask, rpc, chrome, check, same, done, sleep, LYNO, TMP, freePort } from './lib.mjs';
+import { app, serve, run, ask, rpc, chrome, check, same, done, sleep, ROOT, TMP, freePort } from './lib.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 
@@ -78,7 +78,8 @@ const home = await ask(d, '/', { headers: own });
 check(home.status === 200 && home.text.includes('<h1>Two</h1>'), 'the program runs in another folder, without the sources', home.text.slice(0, 300));
 check(!home.text.includes('lyn-hmr') && !home.text.includes('/hmr.js'), 'without what is for development');
 same((await ask(d, '/app.css', { headers: own })).text.trim(), 'h1 { color: blue }', 'with its public files');
-check(!fs.readFileSync(path.join(away, 'app')).includes(dir), 'the program has no path of this computer in it');
+const program = fs.readFileSync(path.join(away, 'app'));
+same([dir, fs.realpathSync(dir), ROOT, fs.realpathSync(ROOT)].filter(d => program.includes(d)), [], 'the program has no path of this computer in it: not the app\'s, not the one of Lyn\'s sources');
 await d.stop();
 const weak = await run(['--port', String(PORT)], { bin: path.join(away, 'app'), cwd: away, env: { LYN_ENV: 'production', HOSTS: 'x.example' } });
 check(weak.code !== 0 && /APP_KEY/.test(weak.out), 'it doesn\'t start in production without an APP_KEY', weak.out);

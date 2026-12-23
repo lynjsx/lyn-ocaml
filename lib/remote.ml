@@ -284,9 +284,11 @@ let demo_env home extra =
     (List.filter_map (fun k -> match Sys.getenv_opt k with Some v when v <> "" -> Some (k ^ "=" ^ v) | _ -> None) allowed_env
     @ [ "HOME=" ^ home; "TMPDIR=" ^ home; "LYN_ENV=development" ] @ extra)
 
+let folder_name = "lyn-ocaml-demo-"
+
 (** A new folder of the demo's own (a random name), readable by this user only *)
 let temp_folder () =
-  let d = Filename.concat (Filename.get_temp_dir_name ()) ("lyn-demo-" ^ Crypto.random_hex 16) in
+  let d = Filename.concat (Filename.get_temp_dir_name ()) (folder_name ^ Crypto.random_hex 16) in
   Unix.mkdir d 0o700;
   d
 
@@ -303,6 +305,21 @@ let rec remove p =
       quietly (fun () -> Unix.rmdir p)
   | _ -> quietly (fun () -> Unix.unlink p)
   | exception Unix.Unix_error _ -> ()
+
+(** Removes the folders of demos whose server was killed before it could: this user's, from more than an hour ago (a demo
+    takes some minutes at most) *)
+let sweep () =
+  let temp = Filename.get_temp_dir_name () in
+  let old = Unix.gettimeofday () -. 3600. in
+  Array.iter
+    (fun n ->
+      let d = Filename.concat temp n in
+      if String.starts_with ~prefix:folder_name n && String.length n = String.length folder_name + 32 then
+        match Unix.lstat d with
+        | { st_kind = S_DIR; st_uid; st_mtime; _ } when st_uid = Unix.geteuid () && st_mtime < old -> remove d
+        | _ -> ()
+        | exception Unix.Unix_error _ -> ())
+    (try Sys.readdir temp with Sys_error _ -> [||])
 
 (** The demos' processes and folders there are now. When this program ends (lyno serve starts it again after a change)
     they end with it: nobody else would stop them, or remove what they wrote. *)

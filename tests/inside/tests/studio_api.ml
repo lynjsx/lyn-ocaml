@@ -104,6 +104,16 @@ let () = Test.case "a table SQLite lists but can't count: that table says why, t
       Test.same (Json.get (one "plain") "rows", Json.get (one "shapes") "rows", Json.get (one "shapes") "columns") (Some (Json.Int 0L), Some Json.Null, Some (Json.Arr []));
       Test.check "and why" (Json.get_string (one "shapes") "error" <> "")))
 
+let () = Test.case "a migration written in the code that fails says which one it is, and nothing of it stays" (fun () ->
+  let ten = ("inside_010", "CREATE TABLE inside_ten (id INTEGER)") in
+  Sql.migrate [];
+  let said = match Sql.migrate [ ten; ("inside_011", "CREAT TABLE inside_eleven (id INTEGER)") ] with () -> "nothing" | exception Failure m -> m in
+  Test.check said (String.starts_with ~prefix:"inside_011: " said && Test.contains said "CREAT");
+  let made () = (Lyn.Sql.has_table "inside_ten", Sql.count "SELECT count(*) FROM lyn_migrations WHERE name LIKE 'inside_01%'" []) in
+  Test.same (made ()) (false, 0);
+  Sql.migrate [ ten ];
+  Fun.protect ~finally:(fun () -> Sql.batch "DROP TABLE inside_ten; DELETE FROM lyn_migrations WHERE name = 'inside_010'") (fun () -> Test.same (made ()) (true, 1)))
+
 let () = Test.case "migrations written in the code, and the queue with nothing in it" (fun () ->
   Sql.migrate [ ("inside_001", "CREATE TABLE IF NOT EXISTS inside_m (id INTEGER PRIMARY KEY)") ];
   let m = Json.get_array (snd (api "migrations")) "migrations" in

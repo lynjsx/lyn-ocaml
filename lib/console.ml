@@ -15,8 +15,13 @@ let json ?(status = 200) (j : Json.t) = Http.Response.json ~status j
 (** Its message goes through the one masking function, as Studio's do *)
 let error ?(headers = []) status m = List.fold_left (fun a (k, v) -> Http.Response.with_header k v a) (json ~status (Obj [ ("ok", Bool false); ("error", Str (Mask.message m)) ])) headers
 
-(** What went wrong here: the developer reads it, a visitor of the server doesn't *)
-let trouble e = Log.error "admin: %s" (Mask.error e); error 500 (if Page.development () then Mask.text_of e else "Internal Server Error")
+(** What the console says of an error. Only the developer reads what it was, also when a guard lets others in; the log has
+    it always, and while developing where it came from. *)
+let trouble_text what e =
+  let trace = Printexc.get_backtrace () in
+  Log.error "%s: %s%s" what (Mask.error e) (if Page.development () then "\n" ^ trace else "");
+  if Page.developer () then Mask.text_of e else "Internal Server Error"
+let trouble e = error 500 (trouble_text "admin" e)
 
 let not_allowed allow = error ~headers:[ ("Allow", allow) ] 405 "Method Not Allowed"
 
@@ -123,12 +128,10 @@ let cookie = "lyn_admin"
 let ready = ref false
 
 let tables () =
-  if not !ready then (
-    Sql.batch "CREATE TABLE IF NOT EXISTS lyn_admin_sessions (hash TEXT PRIMARY KEY, user TEXT NOT NULL, kind TEXT NOT NULL, mark TEXT NOT NULL, created INTEGER NOT NULL, seen INTEGER NOT NULL)";
-    ready := true)
+  Sql.ensure ready "CREATE TABLE IF NOT EXISTS lyn_admin_sessions (hash TEXT PRIMARY KEY, user TEXT NOT NULL, kind TEXT NOT NULL, mark TEXT NOT NULL, created INTEGER NOT NULL, seen INTEGER NOT NULL)"
 
 (** Whether it is there: reading makes none *)
-let exist () = !ready || (Sql.has_table "lyn_admin_sessions" && (ready := true; true))
+let exist () = Sql.are_there ready [ "lyn_admin_sessions" ]
 
 let now () = int_of_float (Unix.time ())
 let idle = 12 * 3600
@@ -267,7 +270,7 @@ let scalars (j : Json.t) k =
 let api_login (r : Http.Request.t) =
   if r.meth <> "POST" then not_allowed "POST"
   else
-    let address = Http.Request.ip r in
+    let address = Guard.network (Http.Request.ip r) in
     match attempt ("addr:" ^ address) 10 60 with
     | Error secs -> too_many secs
     | Ok () -> (
@@ -594,8 +597,7 @@ let invoke (r : Http.Request.t) =
                 | exception Fail.Not_found_page -> fail 422 "A field is missing, or isn't the value it should be" [ ("errors", Obj []) ]
                 | exception Fail.Denied (s, m) -> fail s m []
                 | exception e ->
-                    Log.error "admin %s: %s" p.fn (Printexc.to_string e);
-                    fail 500 (if Page.development () then Mask.text_of e else "Internal Server Error") []))
+                    fail 500 (trouble_text ("admin " ^ p.fn) e) []))
 
 (* ---- Access Control ---- *)
 

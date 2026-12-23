@@ -13,10 +13,10 @@ let tables_sql =
 let present = ref false
 
 (** Whether the tables are there. Once they are, that isn't asked again; before, another process may make them. *)
-let exists () = !present || (Sql.has_table "lyn_rbac_group_members" && (present := true; true))
+let exists () = Sql.are_there present [ "lyn_rbac_group_members" ]
 
 (** Makes them: only a change does, never reading *)
-let ensure () = if not (exists ()) then (Sql.batch tables_sql; present := true)
+let ensure () = Sql.ensure present tables_sql
 
 let covers grant p =
   grant = "*" || grant = p

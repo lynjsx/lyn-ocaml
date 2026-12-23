@@ -57,6 +57,10 @@ try {
   }, 'Studio lists the services');
 
   same((await rpc(f, 'Billing.total', [21])).json, { ok: true, result: 42 }, 'a call goes to the service');
+  // (the app that calls is on this computer too, but whoever asks it may be anywhere)
+  const wrong = await rpc(f, 'Billing.total', ['x'], '', { 'X-Forwarded-For': '192.0.2.7' }), here = await rpc(f, 'Billing.total', ['x']);
+  same([wrong, here].map(r => [r.status, r.json.error]), Array(2).fill([400, 'The server didn\'t understand this']), 'values of the wrong type: nobody reads which');
+  check(b.log.includes('Wrong values for Billing.total: expected an int, got a string'), 'but the service\'s own terminal says it', b.log.slice(-500));
   same((await rpc(f, 'Billing.whoami', [null])).status, 401, 'as nobody');
   const ann = (await rpc(f, 'Ui.Pages.Index.sign_in', [null])).cookie;
   same((await rpc(f, 'Billing.whoami', [null], ann)).json, { ok: true, result: 'ann' }, 'as the user signed in here');

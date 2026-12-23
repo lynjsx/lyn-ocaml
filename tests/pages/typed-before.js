@@ -170,6 +170,19 @@ const cases = {
     return p;
   },
 
+  // Text of several values right before an input: the server's text is one piece, the block's is several. The inputs are
+  // the server's all the same.
+  async mixedText() {
+    let served;
+    const p = await open(($) => { served = ['mixed', 'mixed-end'].map($); for (const el of served) el.value = 'typed'; });
+    const now = () => [served[0].parentNode.textContent, ...['mixed', 'mixed-end'].map((id, i) => p.$(id) === served[i])];
+    assert.deepStrictEqual([now(), served.map((el) => el.value)], [['0 of 5  0 left, 0 seen ', true, true], ['typed', 'typed']]);
+    p.S.n = 3;
+    await p.settle();
+    assert.deepStrictEqual(now(), ['3 of 5  0 left, 3 seen ', true, true]);
+    return p;
+  },
+
   // No script can choose a file: the inputs that are kept have it still, and nothing sets it
   async chosenFile() {
     const p = await open(($) => {

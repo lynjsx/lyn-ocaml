@@ -29,8 +29,9 @@ lyno serve --port 3000 --host 127.0.0.1
 HOSTS=192.168.1.20 lyno serve --host 0.0.0.0
 ```
 
-[Studio](studio.md#tunnels-and-proxies) and hot reloading are only for a browser on your own computer: on another one, load
-the page again after a change. A mistake in the app is shown to everyone who can reach it, with its file and line.
+[Studio](studio.md#tunnels-and-proxies), hot reloading and what is wrong in the app are only for a browser on your own
+computer. There, a page that fails or doesn't compile says why, with the file and line, and hides passwords and keys. On
+another one you load the page again after a change, and read only that something went wrong. The terminal has it all.
 
 ## lyno check
 

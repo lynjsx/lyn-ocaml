@@ -31,7 +31,7 @@ let dispatch (r : Http.Request.t) : Http.Response.t =
   else if r.path = "/_lyn/rpc" then Rpc.answer r
   else if r.path = "/_lyn/live" && r.meth = "GET" then Live.answer r
   else if r.path = "/_lyn/health" then Http.Response.text "ok"
-  else if r.path = "/_lyn/hmr" && Page.hot () then
+  else if r.path = "/_lyn/hmr" && Page.for_developer r then
     Http.Response.json (Obj [ ("code", Str (Lazy.force build_id)); ("css", Str (Crypto.sha256_hex (stamp App.it.public))) ]) |> Http.Response.with_header "Cache-Control" "no-store"
   else if prefixed "/_lyn/files/" r.path && r.meth <> "POST" then Storage.answer r (Http.url_decode ~plus:false (after "/_lyn/files/" r.path))
   else if r.path = "/_lyn/admin" || prefixed "/_lyn/admin/" r.path then Console.handle r
@@ -43,9 +43,15 @@ let dispatch (r : Http.Request.t) : Http.Response.t =
     | _ -> Http.Response.text ~status:404 "Not found")
   else match Http.Static.serve App.it.public r with Some a -> a | None -> Page.answer r
 
+(** Through the app's middlewares. In each of them, as in a page, what goes wrong becomes an answer. *)
+let through_middlewares (r : Http.Request.t) =
+  let guard f (r : Http.Request.t) = Page.guarded r (r.meth ^ " " ^ r.path) (fun () -> f r) in
+  Middleware.wrap ~guard dispatch r
+
 let handle (r : Http.Request.t) : Http.Response.t =
   Ctx.run (fun c ->
       Request.Slot.set r;
+      Live.begins ();
       let t = Unix.gettimeofday () in
       let route () : Json.t =
         if r.path = "/_lyn/rpc" then
@@ -58,7 +64,7 @@ let handle (r : Http.Request.t) : Http.Response.t =
           | None -> Null
       in
       let user () : Json.t = match Auth.current () with Some u -> Auth.user_json u | None -> Null in
-      let a = Profiler.around r ~user ~impersonating:(fun () -> Auth.impersonator () <> None) ~route (fun () -> Middleware.wrap (fun r -> Page.guarded r (r.meth ^ " " ^ r.path) (fun () -> dispatch r)) r) in
+      let a = Profiler.around r ~user ~impersonating:(fun () -> Auth.impersonator () <> None) ~route (fun () -> through_middlewares r) in
       let a = List.fold_left (fun a (k, v) -> Http.Response.add_header k v a) a (List.rev c.headers) in
       let default k v a = if Http.Response.header a k = None then Http.Response.with_header k v a else a in
       let a = a |> default "X-Content-Type-Options" "nosniff" |> default "Referrer-Policy" "strict-origin-when-cross-origin" |> default "X-Frame-Options" "SAMEORIGIN" in
@@ -103,8 +109,9 @@ let start () =
   Sys.set_signal Sys.sigint (Signal_handle stop);
   if Page.development () then Profiler.start ();
   Activity.start ();
-  (* `lyno serve` started it: Studio is in use here, and its Sent Mail keeps nothing older than a day *)
-  if Sys.getenv_opt "LYN_SOCKET" = Some "1" then (Activity.renew (); ignore (Activity.mails ()));
+  (* `lyno serve` started it: Studio is in use here, its Sent Mail keeps nothing older than a day, and what a server that was
+     killed left behind goes *)
+  if Sys.getenv_opt "LYN_SOCKET" = Some "1" then (Activity.renew (); ignore (Activity.mails ()); Remote.sweep ());
   Profiler.rpc_names := (fun n -> match Hashtbl.find_opt Rpc.all n with Some f -> f.names | None -> []);
   Queue.start ();
   Schedule.start ()

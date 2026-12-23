@@ -10,7 +10,7 @@ let max_batch = 100
 let no status msg : int * Json.t = (status, Obj [ ("ok", Bool false); ("error", Str msg) ])
 let missing = no 404 "There is no such function"
 
-(** One call: its status and answer. Only what refuse says is told to the visitor. *)
+(** One call: its status and answer. Only what refuse says is told to the visitor; the developer is told the rest too. *)
 let call (j : Json.t) : int * Json.t =
   match (Json.get j "fn", Json.get j "args") with
   | Some (Str name), (Some (Arr _) | None as args) -> (
@@ -29,11 +29,14 @@ let call (j : Json.t) : int * Json.t =
             if (Ctx.current ()).redirect <> None then failwith "Page.redirect is for pages: here the handler goes on, so use Browser.navigate there";
             (200, Obj [ ("ok", Bool true); ("result", r) ])
           with
-          | Codec.Wrong m -> no 400 (if Config.production () then "The server didn't understand this" else "Wrong values for " ^ name ^ ": " ^ m)
+          | Codec.Wrong m ->
+              let m = Printf.sprintf "Wrong values for %s: %s" name m in
+              if Page.development () then Log.warn "%s" m;
+              no 400 (if Page.developer () then m else "The server didn't understand this")
           | Fail.Refused m -> no 422 m
           | Fail.Denied (s, m) -> no s m
           | Fail.Not_found_page -> no 404 "It isn't there any more"
-          | e -> Fail.say name e; no 500 Fail.sorry))
+          | e -> let trace = Printexc.get_raw_backtrace () in Fail.say ~trace name e; no 500 (Page.told ~developer:(Page.developer ()) e trace)))
   | _ -> no 400 "The server didn't understand this"
 
 let answer (r : Http.Request.t) : Http.Response.t =

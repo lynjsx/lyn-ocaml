@@ -67,7 +67,8 @@ let is_path k v = List.mem k [ "PWD"; "OLDPWD"; "SSH_AUTH_SOCK" ] || (v.[0] = '/
 let secret_values () =
   let env = List.filter_map (fun s -> match String.index_opt s '=' with Some i -> Some (String.sub s 0 i, String.sub s (i + 1) (String.length s - i - 1)) | None -> None) (Array.to_list (Unix.environment ())) in
   let all = Hashtbl.fold (fun k v l -> (k, v) :: l) Config.file env in
-  List.concat_map (fun (k, v) -> if String.length v >= 4 && secret_key k && not (is_path k v) then [ v; Http.url_encode v ] else []) all
+  (* (also as Printexc writes a text that an exception carries) *)
+  List.concat_map (fun (k, v) -> if String.length v >= 4 && secret_key k && not (is_path k v) then [ v; Http.url_encode v; String.escaped v ] else []) all
 
 (** The text with each of these replaced, the longest first where several begin *)
 let replace (pairs : (string * string) list) s =
@@ -178,6 +179,9 @@ let secrets s = Json.sanitize_utf8 s |> replace (List.map (fun v -> (v, hidden))
 
 (** What secrets leaves of a message, at most 1,000 characters of it. More than 64 KiB of one isn't even looked at. *)
 let message s = cut 1000 (secrets (fst (start 65536 s)))
+
+(** What a page for the developer says of an error: longer than a message, with where it came from *)
+let page s = secrets (fst (start 65536 s))
 
 (** What an exception says, without the constructor of the usual ones *)
 let text_of = function

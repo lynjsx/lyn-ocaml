@@ -87,6 +87,7 @@ let prop n = if is_js_name n then "." ^ n else "[" ^ js_string n ^ "]"
 let key n = if is_js_name n && n <> "__proto__" then n else "[" ^ js_string n ^ "]"
 let local (v : Scope.var) = sprintf "%s_%d" (String.map (fun c -> if c = '\'' then '$' else c) v.name) v.uid
 
+(** The line that what follows is on. A parenthesis comes after it, not before: OCaml counts it as a part of what is in it. *)
 let sync file pos = sprintf "\n# %d %S\n" (file.line pos) file.path
 
 let new_hole o use pos what =
@@ -265,7 +266,7 @@ let rec ml ?(blk = false) ctx e : string =
     | Infix (":=", _, a, b) when is_state a -> sprintf "%s := %s" (Option.get (find env (bare a))).name (gap file a.e b.s ":=" ^ go b)
     | Apply ({ d = Ident [ ("incr" | "decr") as f ]; _ }, [ (Plain, _, a) ]) when is_state a -> sprintf "%s %s" f (Option.get (find env (bare a))).name
     | Infix ((("<" | ">" | "<=" | ">=") as o), _, a, b) when not (is_number a || is_number b) ->
-        sprintf "((Lyn.Ui.comparable %s (%s)) %s (%s))" (new_hole ctx.o Cmp a.s (short file a)) (go a) o (go b)
+        sprintf "((Lyn.Ui.comparable %s (%s)) %s%s (%s))" (new_hole ctx.o Cmp a.s (short file a)) (go a) o (gap file a.e b.s o) (go b)
     | Ident [ (("compare" | "min" | "max") as f) ] when find env e = None -> sprintf "(Lyn.Ui.%s_ok %s)" f (new_hole ctx.o Cmp e.s f)
     | Apply (f, args) ->
         let b = Buffer.create 64 in
@@ -283,16 +284,17 @@ let rec ml ?(blk = false) ctx e : string =
         Buffer.contents b
     | Record (base, fs) ->
         let path = String.concat "." in
-        sprintf "{ %s%s }"
+        sprintf "{ %s%s }%s"
           (match base with Some b -> go b ^ " with " | None -> "")
           (String.concat "; "
              (List.map
                 (fun (n, at, v) ->
                   match v with
-                  | Some v -> sprintf "%s%s = (%s)" (sync file at) (path n) (go v)
+                  | Some v -> sprintf "%s%s = %s(%s)" (sync file at) (path n) (sync file v.s) (go v)
                   | None -> ( match Hashtbl.find_opt env.t.puns at with Some { kind = State; name; _ } -> sprintf "%s = !%s" (path n) name | _ -> sync file at ^ path n))
                 fs))
-    | If (c, a, None) when markup env a -> sprintf "(if %s then %s else Lyn.Ui.nothing)" (sync file c.s ^ go c) (go a)
+          (sync file e.e)
+    | If (c, a, None) when markup env a -> sprintf "(if %s%s then %s%s else Lyn.Ui.nothing)" (sync file c.s) (go c) (sync file a.s) (go a)
     | Let (_, bs, _) when List.exists (fun b -> Scope.special b.bexpr <> None && (match (bare b.bexpr).d with Apply (f, _) -> find env f = None | _ -> false)) bs ->
         let b = List.find (fun b -> Scope.special b.bexpr <> None) bs in
         mistake b.bexpr.s "State belongs at the start of a component, not inside a condition, a list or a function"
@@ -329,9 +331,9 @@ and tails ctx e ~(other : expr -> string) (f : expr -> string) =
   | If (c, a, None) -> sprintf "(if %s%s then %s else Lyn.Ui.nothing)" (sync file c.s) (other c) (f a)
   | Match (_, cs) | Try (_, cs) ->
       let bodies = List.map (fun c -> c.body) cs in
-      "(" ^ copy file e (fun x -> if List.memq x bodies then "(" ^ f x ^ ")" else other x) ^ ")"
-  | Let (_, bs, b) when not (List.exists (fun b -> Scope.special b.bexpr <> None) bs) -> "(" ^ copy file e (fun x -> if x == b then f x else other x) ^ ")"
-  | Seq (_, b) | Open (_, b) -> "(" ^ copy file e (fun x -> if x == b then f x else other x) ^ ")"
+      sync file e.s ^ "(" ^ copy file e (fun x -> if List.memq x bodies then "(" ^ f x ^ ")" else other x) ^ ")"
+  | Let (_, bs, b) when not (List.exists (fun b -> Scope.special b.bexpr <> None) bs) -> sync file e.s ^ "(" ^ copy file e (fun x -> if x == b then f x else other x) ^ ")"
+  | Seq (_, b) | Open (_, b) -> sync file e.s ^ "(" ^ copy file e (fun x -> if x == b then f x else other x) ^ ")"
   | _ -> f e
 
 (** What stands between tags, as markup *)
@@ -434,7 +436,7 @@ and component_ml ?(blk = false) ctx e j inner =
   ignore e;
   let args = if j.kids = [] then args else args @ [ sprintf "~children:(Lyn.Ui.frag %s)" (inner j.kids) ] in
   let own f = if c.cfile.path = env.file.path then last (String.split_on_char '.' f) else f in
-  let call f = let f = own f in sprintf "(%s%s %s ())" (sync env.file j.tags) f (String.concat " " args) in
+  let call f = let f = own f in sprintf "%s(%s %s ())" (sync env.file j.tags) f (String.concat " " args) in
   if not blk then call c.island else if as_html ctx e c then sprintf "(Lyn.Ui.in_block %s)" (call c.island) else call c.plain
 
 (** A component the browser can't render, with nothing in it that changes: its HTML goes along as it is *)
@@ -1138,7 +1140,7 @@ and each ctx n fn l =
       let body = js { ctx with obj = q; each = true; items } b in
       let pats = List.map (fun p -> String.sub env.file.src p.ps (p.pe - p.ps)) ps in
       push ctx
-        (sprintf "Lyn.Ui.each __c %S (%s%s) (fun __c %s -> %s)" name (sync env.file l.s) (ml ctx l)
+        (sprintf "Lyn.Ui.each __c %S %s(%s) (fun __c %s -> %s)" name (sync env.file l.s) (ml ctx l)
            (if n = "List.mapi" then String.concat " " pats else "_ " ^ List.hd pats) (gathered !items));
       let m = match n with "List.concat_map" -> "L.List_concat_map" | "List.filter_map" -> "L.List_filter_map" | _ -> "L.List_map" in
       sprintf "%s((%s)=>%s,$(%s,%S))" m q body ctx.obj name

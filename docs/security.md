@@ -11,7 +11,7 @@
 | SQL | values go through `?` |
 | Passwords | PBKDF2-SHA256, 600,000 rounds |
 | Sessions | `HttpOnly`, `SameSite=Lax`, `Secure` behind HTTPS; only a hash is in the database |
-| Errors | the visitor hears "Something went wrong", the log has the rest |
+| Errors | the visitor hears "Something went wrong", the log has the rest; what it was is shown only while you develop, and only on [this computer](#this-computer), without passwords and keys |
 | Redirects | stay on the site, except `Response.redirect_away` |
 | Requests | limits for size, time and number: [Settings](configuration.md) |
 | Files in `public/` | nothing hidden, nothing outside of it |
@@ -22,10 +22,11 @@
 
 ## This computer
 
-Studio without a guard, the Admin Console when nothing else decides who gets in (no `LYN_ADMIN_PASSWORD`, no
-`Admin.authenticate`, no `Admin.protect`), and the console's quick sign-in are only for a browser on the computer that
-runs `lyno serve`. A connection from 127.0.0.1 isn't enough for that: a tunnel (ngrok, cloudflared) or a reverse proxy runs
-on this computer too, and connects from 127.0.0.1 for a visitor anywhere. So a request is from this computer when
+Studio without a guard, what an error was, hot reloading, the Admin Console when nothing else decides who gets in (no
+`LYN_ADMIN_PASSWORD`, no `Admin.authenticate`, no `Admin.protect`), and the console's quick sign-in are only for a
+browser on the computer that runs `lyno serve`. A connection from 127.0.0.1 isn't enough for that: a tunnel (ngrok,
+cloudflared) or a reverse proxy runs on this computer too, and connects from 127.0.0.1 for a visitor anywhere. So a
+request is from this computer when
 
 - the connection comes from 127.0.0.0/8 or ::1 (the address that connected, never one that `TRUSTED_PROXIES` took from a
   header), and

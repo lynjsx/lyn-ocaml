@@ -346,5 +346,7 @@ let around (r : Http.Request.t) ~user ?(impersonating = fun () -> false) ~route 
       try record r a ~count ~total ~route:(safe ~default:Json.Null route) ~ms ~queries:(List.rev first) ~error ~user:(safe ~default:Json.Null user) ~impersonating:(safe ~default:false impersonating) with _ -> ()
     in
     match answer () with
-    | a -> finish a (if a.Http.Response.status >= 500 then Some (Printf.sprintf "HTTP %d" a.status) else None); a
+    | a ->
+        let error = if a.Http.Response.status < 500 then None else match Fail.Last.get () with Some e -> Some (Mask.text_of e) | None -> Some (Printf.sprintf "HTTP %d" a.status) in
+        finish a error; a
     | exception e -> let b = Printexc.get_raw_backtrace () in finish (Http.Response.text ~status:500 "") (Some (Mask.text_of e)); Printexc.raise_with_backtrace e b

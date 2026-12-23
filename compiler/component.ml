@@ -78,7 +78,7 @@ let statement ctx e =
           gathered !items)
         kinds
     in
-    sprintf "(Lyn.Ui.gather __i (fun __c -> %s)); (%s)" (String.concat "; " gathers) (ml ctx e))
+    sprintf "(Lyn.Ui.gather __i (fun __c -> %s)); %s(%s)" (String.concat "; " gathers) (sync env.file e.s) (ml ctx e))
 
 (* ---- markup of which only parts can change ---- *)
 
@@ -109,7 +109,7 @@ let rec sk ctx e : string =
         let fn, gather = render_fn ctx (fun ctx -> sprintf "L.text(%s)" (js ctx e)) in
         ctx.o.texts <- sprintf "\"%d\":%s" n fn :: ctx.o.texts;
         let h = new_hole ctx.o Node e.s (short file e) in
-        sprintf "(Lyn.Ui.slot __i %d %s %s(%s) %s)" n h (sync file e.s) (ml ctx e) gather
+        sprintf "(Lyn.Ui.slot __i %d %s %s(%s) %s)%s" n h (sync file e.s) (ml ctx e) gather (sync file e.e)
 
 and block ctx e =
   let n = number ctx.o in
@@ -226,7 +226,7 @@ and state_let ctx v what args b name =
       let hoisted = ref [] in
       let x = js { ctx with lazies = Hashtbl.create 8; hoisted = Some hoisted } e in
       o.inits := (name, if !hoisted = [] then x else sprintf "(()=>{%sreturn %s;})()" (hoists !hoisted) x) :: !(o.inits));
-    sprintf "let %s = Lyn.Ui.state __i %S %s (%s%s) in " v.name name (hole e) (sync file e.s) (ml ctx e)
+    sprintf "let %s = Lyn.Ui.state __i %S %s %s(%s) in " v.name name (hole e) (sync file e.s) (ml ctx e)
   in
   match (what, args) with
   | "state", [ (Plain, _, e) ] -> first e
@@ -248,8 +248,8 @@ and state_let ctx v what args b name =
                   use_module o "server";
                   List.iter (fun (l, i, a) -> if l <> Plain then mistake i "live takes a server function without labels"; if dyn env a then mistake a.s "What live asks for is settled when the page is made: it can't follow state") fargs;
                   let enc = List.map (fun (_, _, a) -> sprintf "Lyn.Ui.enc %s (%s)" (new_hole o Enc a.s (short file a)) (ml ctx a)) fargs in
-                  sprintf "let __now = Lyn.Live.now () in let %s = Lyn.Ui.state __i %S %s (%s%s) in Lyn.Ui.set_live __i %S __now (%s) %S [%s]; " v.name name (hole value)
-                    (sync file value.s) (ml ctx value) name (ml ctx channel) g.gname (String.concat "; " enc)
+                  sprintf "let __now = Lyn.Live.now () in let %s = Lyn.Ui.state __i %S %s %s(%s) in Lyn.Ui.set_live __i %S __now %s(%s) %S [%s]; " v.name name (hole value)
+                    (sync file value.s) (ml ctx value) name (sync file channel.s) (ml ctx channel) g.gname (String.concat "; " enc)
               | _ -> mistake value.s "live needs a [@server] function it can ask again: live \"tasks\" (list_tasks ())")
           | _ -> mistake value.s "live needs a [@server] function it can ask again: live \"tasks\" (list_tasks ())")
       | None -> mistake value.s "live needs a [@server] function it can ask again: live \"tasks\" (list_tasks ())")

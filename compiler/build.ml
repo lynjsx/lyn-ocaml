@@ -187,7 +187,8 @@ let make ?(link = true) ?cache ?(buffers = []) ?(extra = fun (_ : t) -> ([] : (s
     let done_ = List.for_all (fun e -> Sys.file_exists (path (name ^ e))) [ ".cmi"; ".cmx"; ".o"; ".key" ] && read_file (path (name ^ ".key")) = k in
     if not done_ then (
       (try Sys.remove (path (name ^ ".key")) with Sys_error _ -> ());
-      let ok, _, err = run ~dir "ocamlopt" (opt @ [ "-I"; "." ] @ flags @ [ "-c"; name ^ ".ml" ]) in
+      (* -g: without it an exception that the app raises itself doesn't say from where *)
+      let ok, _, err = run ~dir "ocamlopt" (opt @ [ "-g"; "-I"; "." ] @ flags @ [ "-c"; name ^ ".ml" ]) in
       if ok then write (path (name ^ ".key")) k else report err)
   in
   (* the modules that stand for folders *)
@@ -253,7 +254,8 @@ let make ?(link = true) ?cache ?(buffers = []) ?(extra = fun (_ : t) -> ([] : (s
       let mark = exe ^ ".key" in
       if not (Sys.file_exists exe && (try read_file mark = key with Sys_error _ -> false)) then (
         (try Sys.remove mark with Sys_error _ -> ());
-        let ok, _, err = run ~dir "ocamlopt" (opt @ [ "-I"; "."; "unix.cmxa"; "threads.cmxa" ] @ extra_link () @ [ "lyn.cmxa" ] @ List.map (fun u -> u ^ ".cmx") units @ [ "-o"; Filename.basename exe ^ ".new" ]) in
+        (* -S: no debugger's information, which names folders of this computer (OCaml's own table of lines stays) *)
+        let ok, _, err = run ~dir "ocamlopt" (opt @ [ "-ccopt"; "-Wl,-S"; "-I"; "."; "unix.cmxa"; "threads.cmxa" ] @ extra_link () @ [ "lyn.cmxa" ] @ List.map (fun u -> u ^ ".cmx") units @ [ "-o"; Filename.basename exe ^ ".new" ]) in
         if ok then (Sys.rename (exe ^ ".new") exe; write mark key) else problem t "lyn.json" 1 ("The program can't be put together: " ^ String.trim err));
       { project = t; program = (if t.problems = [] then Some exe else None) })
 

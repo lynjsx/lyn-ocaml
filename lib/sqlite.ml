@@ -178,6 +178,8 @@ let tables conn =
 (** How many statements sql holds (2: more than one), and whether the first only reads *)
 let inspect conn sql = with_lock conn (fun () -> c_inspect conn.db sql)
 
+let in_transaction conn = with_lock conn (fun () -> c_in_transaction conn.db)
+
 (** Whether SQL of the app's (Sql.batch "BEGIN") has a transaction open, rather than [transaction] *)
 let left_open conn = with_lock conn (fun () -> conn.tx_depth = 0 && c_in_transaction conn.db)
 

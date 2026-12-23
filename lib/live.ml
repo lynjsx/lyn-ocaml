@@ -18,7 +18,14 @@ type event = { id : int; channel : string; at : float }
 (** The last ones, the oldest first *)
 let events : event Stdlib.Queue.t = Stdlib.Queue.create ()
 
-let now () = Ctx.locked lock (fun () -> !cursor)
+let last () = Ctx.locked lock (fun () -> !cursor)
+
+(** What a page asks from: the number there was before any of its code ran, the same for all that is live on it. So it hears
+    of a change that came while a value was being read, also of one that was read elsewhere on the page. *)
+module From = Ctx.Slot (struct type t = int let name = "live" end)
+
+let begins () = From.set (last ())
+let now () = match From.get () with Some n -> n | None -> last ()
 
 let add channel =
   Ctx.locked lock (fun () ->
