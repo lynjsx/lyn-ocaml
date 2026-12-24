@@ -1,0 +1,105 @@
+(* VirtualList: shows a long list (10,000 rows and more) in a box of fixed height, and puts only the rows that can
+   be seen, and a few more above and below (the overscan), into the page. A filter box narrows the rows; a click
+   picks one.
+
+   Copy this file into ui/components/ of an app. It needs no other file.
+
+   Moving through the list: the slider at the right side of the box, the keys (arrows, Page Up, Page Down, Home,
+   End) when the box has the focus (click it or Tab to it), and the buttons ▲ ▼. A handler in Lyn OCaml can't read
+   how far an element was scrolled (Event has value, checked, key ... but no scroll position), so the box doesn't
+   scroll by itself: the slider is its scroll bar, and the mouse wheel doesn't move it.
+
+   Props:
+     ~rows                a list of rows; a row is a list of (column key, text). A row's "id" names it
+     ~columns             the columns to show: (key, label)
+     ?row_height          pixels of a row (default 40)
+     ?height              pixels of the box (default 460)
+     ?overscan            rows put into the page above and below what is seen (default 6)
+     ?search_placeholder  (default "Filter rows...")
+     ?onPick              called with the row that was clicked
+
+   Usage:
+
+     [@route "GET", "/log"]
+     let LogPage () =
+       let rows = List.init 10000 (fun i ->
+         [ ("id", string_of_int (i + 1)); ("event", Printf.sprintf "Event %d" (i + 1)); ("level", if i mod 7 = 0 then "warn" else "info") ]) in
+       <VirtualList rows={rows} columns={[ ("id", "#"); ("event", "Event"); ("level", "Level") ]} height={400} />
+*)
+
+let vl_cell (row : (string * string) list) key = Option.value ~default:"" (List.assoc_opt key row)
+
+let vl_filter (rows : (string * string) list list) (columns : (string * string) list) (query : string) =
+  let needle = String.lowercase_ascii (String.trim query) in
+  if needle = "" then rows
+  else List.filter (fun row -> List.exists (fun (key, _) -> contains (String.lowercase_ascii (vl_cell row key)) needle) columns) rows
+
+(* 12345 is "12,345" *)
+let rec vl_thousands n = if n < 1000 then string_of_int n else vl_thousands (n / 1000) ^ "," ^ Printf.sprintf "%03d" (n mod 1000)
+
+let vl_cell_style = "flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;padding-right:8px"
+let vl_step_style = "width:22px;height:22px;padding:0;border:1px solid #cbd5e1;border-radius:4px;background:#fff;cursor:pointer;font-size:10px;line-height:1"
+
+let VirtualList ~(rows : (string * string) list list) ~(columns : (string * string) list) ?(row_height = 40) ?(height = 460) ?(overscan = 6)
+    ?(search_placeholder = "Filter rows...") ?(onPick = fun (_ : (string * string) list) -> ()) () =
+  let top = state 0 in
+  let search = state "" in
+  let picked = state "" in
+  let filtered = vl_filter rows columns !search in
+  let total = List.length filtered in
+  let row_h = max 1 row_height in
+  let seen = max 1 ((height + row_h - 1) / row_h) in
+  let max_top = max 0 (total - seen) in
+  let at = max 0 (min max_top !top) in
+  let first = max 0 (at - overscan) in
+  let last = if total = 0 then -1 else min (total - 1) (at + seen + overscan) in
+  let slice = List.filteri (fun i _ -> i >= first && i <= last) filtered in
+  let numbered = List.mapi (fun i row -> (first + i, row)) slice in
+  let go n = top := max 0 (min max_top n) in
+  let keys e =
+    match Event.key e with
+    | "ArrowDown" -> Event.prevent e; go (at + 1)
+    | "ArrowUp" -> Event.prevent e; go (at - 1)
+    | "PageDown" | " " -> Event.prevent e; go (at + seen)
+    | "PageUp" -> Event.prevent e; go (at - seen)
+    | "Home" -> Event.prevent e; go 0
+    | "End" -> Event.prevent e; go max_top
+    | _ -> ()
+  in
+  <section class="lyn-virtual-list" style="font:13px/1.4 ui-sans-serif,system-ui,sans-serif;border:1px solid #e2e8f0;border-radius:10px;overflow:hidden;background:#fff;color:#0f172a">
+    <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;padding:10px 14px;border-bottom:1px solid #e2e8f0;background:#f8fafc">
+      <input type="search" value={search} placeholder={search_placeholder} aria-label="Filter"
+        onInput={fun e -> search := Event.value e; top := 0}
+        style="padding:6px 10px;border:1px solid #cbd5e1;border-radius:6px;font:13px inherit;min-width:220px" />
+      <span style="color:#64748b">
+        {if total = 0 then "0 rows" else Printf.sprintf "Window %d–%d of %s" (first + 1) (last + 1) (vl_thousands total)}
+      </span>
+    </div>
+    <div style="display:flex;padding:8px 14px;border-bottom:1px solid #e2e8f0;background:#f8fafc;font-weight:600;color:#475569">
+      {List.map (fun (key, label) -> <div key={key} style={vl_cell_style}>{label}</div>) columns}
+      <div style="width:30px"></div>
+    </div>
+    <div style="display:flex">
+      <div tabindex="0" role="listbox" aria-label="Rows" aria-rowcount={string_of_int total} onKeyDown={keys}
+        style={Printf.sprintf "flex:1;height:%dpx;overflow:hidden;position:relative;outline-offset:-2px" height}>
+        <div style={Printf.sprintf "transform:translateY(%dpx)" (- (at - first) * row_h)}>
+          {List.map (fun (i, row) ->
+            let id = match List.assoc_opt "id" row with Some id -> id | None -> "#" ^ string_of_int i in
+            <div key={id} role="option" aria-selected={if !picked = id then "true" else "false"}
+              onClick={fun _ -> picked := id; onPick row}
+              style={Printf.sprintf "height:%dpx;box-sizing:border-box;display:flex;align-items:center;padding:0 14px;border-bottom:1px solid #f1f5f9;cursor:pointer;background:%s"
+                row_h (if !picked = id then "#ecfdf5" else "#fff")}>
+              {List.map (fun (key, _) -> <div key={key} style={vl_cell_style}>{vl_cell row key}</div>) columns}
+            </div>) numbered}
+        </div>
+      </div>
+      <div style={Printf.sprintf "width:30px;height:%dpx;display:flex;flex-direction:column;align-items:center;gap:4px;padding:4px 0;border-left:1px solid #f1f5f9;box-sizing:border-box" height}>
+        <button type="button" aria-label="Up" disabled={at <= 0} onClick={fun _ -> go (at - seen)} style={vl_step_style}>▲</button>
+        <input type="range" aria-label="Scroll" min="0" max={string_of_int max_top} step="1" value={string_of_int at}
+          disabled={max_top = 0}
+          onInput={fun e -> go (Option.value ~default:0 (int_of_string_opt (Event.value e)))}
+          style="flex:1;width:18px;margin:0;writing-mode:vertical-lr;cursor:pointer" />
+        <button type="button" aria-label="Down" disabled={at >= max_top} onClick={fun _ -> go (at + seen)} style={vl_step_style}>▼</button>
+      </div>
+    </div>
+  </section>

@@ -1,9 +1,16 @@
 {
-  "name": "roster",
-  "title": "ShiftGrid",
+  "name": "ShiftGrid",
   "version": "0.1.0",
   "styles": ["/style.css"],
   "login": "/login",
+  "pages": "ui/pages",
+  "components": "ui/components",
+  "public": "public",
+  "cache": ".lyn-cache",
+  "navigation": "spa",
+  "database": "database/app.sqlite",
+  "migrations": "database/migrations",
+  "port": 8080,
   "roles": {
     "manager": ["*"],
     "lead": ["roster.*", "requests.*", "staff.view", "payroll.view", "payroll.export"],

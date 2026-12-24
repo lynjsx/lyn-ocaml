@@ -2,6 +2,7 @@
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import http from 'node:http';
+import net from 'node:net';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -34,6 +35,17 @@ export function run(args, options = {}) {
   });
 }
 
+const given = new Set();
+const somebodyAt = port => new Promise(r => { const c = net.connect(port, '127.0.0.1', () => { c.destroy(); r(true); }); c.on('error', () => r(false)); });
+/** A port where nobody listens, another one each time: the tests of another project may run beside these. It is below
+    those that a computer gives to its outgoing connections. */
+export async function freePort() {
+  for (;;) {
+    const port = 20000 + Math.floor(Math.random() * 12000);
+    if (!given.has(port) && !await somebodyAt(port)) { given.add(port); return port; }
+  }
+}
+
 // A test that stops half-way leaves no server and no Chrome on their ports for the next one
 process.on('exit', () => running.forEach(p => p.kill()));
 for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.on(signal, () => process.exit(1));
@@ -46,7 +58,8 @@ export async function serve(dir, port, options = {}) {
   p.stderr.on('data', d => s.log += d);
   const closed = new Promise(r => p.on('close', code => { s.ended = code; running.delete(p); r(); }));
   s.stop = async () => { if (s.ended === null) p.kill('SIGTERM'); await closed; };
-  for (let i = 0; i < 400; i++) {
+  // 20 s; under make coverage (BISECT_FILE) the program is put together more slowly
+  for (let i = 0; i < (process.env.BISECT_FILE ? 3600 : 400); i++) {
     if (s.ended !== null) throw new Error(`the server of ${dir} ended with ${s.ended}:\n${s.log}`);
     // "Listening" too: the answer could come from another server on that port
     if (s.log.includes('Listening on')) try { await ask(s, '/_lyn/health'); return s; } catch { /* not yet */ }
@@ -69,7 +82,8 @@ export function ask(s, url, { method = 'GET', headers = {}, body } = {}) {
         done({ status: res.statusCode, headers: res.headers, text, json, cookie: (res.headers['set-cookie'] || []).map(c => c.split(';')[0]).join('; ') });
       });
     });
-    r.on('error', fail);
+    // which request, and the end of what the server said: a connection closed without an answer says nothing else
+    r.on('error', e => fail(new Error(`${method} ${url}: ${e.message}${s.log ? '\n--- the server said, at the end:\n' + s.log.slice(-3000) : ''}`)));
     r.on('timeout', () => r.destroy(new Error('no answer within 30 s')));
     r.end(body);
   });
@@ -80,7 +94,8 @@ export const rpc = (s, fn, args = [], cookie = '', headers = {}) => ask(s, '/_ly
   headers: { 'Content-Type': 'application/json', 'X-Lyn-Rpc': '1', ...(cookie ? { Cookie: cookie } : {}), ...headers },
 });
 
-const CHROME = [process.env.CHROME, '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome', '/usr/bin/google-chrome', '/usr/bin/chromium', '/usr/bin/chromium-browser'].find(f => f && fs.existsSync(f));
+// CHROME=none: no browser, as on a computer without one (not in CI)
+const CHROME = process.env.CHROME === 'none' && !process.env.CI ? undefined : [process.env.CHROME, '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome', '/usr/bin/google-chrome', '/usr/bin/chromium', '/usr/bin/chromium-browser'].find(f => f && fs.existsSync(f));
 
 /** A headless Chrome, or null when there is none on this computer; in CI that is an error, so nothing is left out unseen */
 export async function chrome(port) {

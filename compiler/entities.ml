@@ -52,3 +52,17 @@ let clean s =
     List.mapi (fun i l -> if i = 0 then right l else if i = last then left l else left (right l)) lines
     |> List.filter (fun l -> l <> "")
     |> String.concat " "
+
+(** The events that elements have. Another one is allowed (one of the app's own), but not a slip of the pen in one of these. *)
+let events =
+  [
+    "Click"; "DblClick"; "DoubleClick"; "AuxClick"; "ContextMenu"; "MouseDown"; "MouseUp"; "MouseMove"; "MouseOver"; "MouseOut"; "MouseEnter";
+    "MouseLeave"; "Wheel"; "KeyDown"; "KeyUp"; "KeyPress"; "Focus"; "Blur"; "FocusIn"; "FocusOut"; "Input"; "BeforeInput"; "Change"; "Submit"; "Reset";
+    "Invalid"; "Select"; "SelectStart"; "SelectionChange"; "Search"; "FormData"; "TouchStart"; "TouchEnd"; "TouchMove"; "TouchCancel"; "PointerDown";
+    "PointerUp"; "PointerMove"; "PointerOver"; "PointerOut"; "PointerEnter"; "PointerLeave"; "PointerCancel"; "PointerRawUpdate"; "GotPointerCapture";
+    "LostPointerCapture"; "Drag"; "DragStart"; "DragEnd"; "DragEnter"; "DragLeave"; "DragOver"; "Drop"; "Copy"; "Cut"; "Paste"; "Scroll"; "ScrollEnd";
+    "ScrollSnapChange"; "Resize"; "Load"; "LoadStart"; "LoadEnd"; "Error"; "Abort"; "Toggle"; "BeforeToggle"; "BeforeMatch"; "Close"; "Cancel"; "Show";
+    "Command"; "Play"; "Playing"; "Pause"; "Ended"; "Seeking"; "Seeked"; "TimeUpdate"; "VolumeChange"; "Waiting"; "Stalled"; "Suspend"; "Progress";
+    "RateChange"; "DurationChange"; "LoadedData"; "LoadedMetadata"; "CanPlay"; "CanPlayThrough"; "Emptied"; "Encrypted"; "CueChange"; "CompositionStart";
+    "CompositionUpdate"; "CompositionEnd"; "AnimationStart"; "AnimationEnd"; "AnimationIteration"; "AnimationCancel"; "TransitionStart"; "TransitionEnd";
+    "TransitionRun"; "TransitionCancel"; "FullscreenChange"; "FullscreenError"; "SlotChange"; "Mount" ]

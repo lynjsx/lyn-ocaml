@@ -1,5 +1,5 @@
 // The same OCaml has the same result on the server and in the browser: each line is shown by both.
-import { app, serve, ask, chrome, check, same, done } from './lib.mjs';
+import { app, serve, ask, chrome, check, same, done, freePort } from './lib.mjs';
 
 // n = 7, x = 2.5, s = "Héllo, wörld", t = "ocaml", l = [3; 1; 2], o = Some 4, b = true, are state
 const lines = String.raw`
@@ -36,6 +36,8 @@ string_of_float x
 string_of_float (float_of_int n)
 string_of_float (x /. 3.0)
 string_of_float 1e15
+(let f = x /. 3.0 in let s = Printf.sprintf "%.15g" f in if float_of_string s = f then s else Printf.sprintf "%.17g" f)
+(let f = 12345678901.55 +. x in let s = Printf.sprintf "%.15g" f in if float_of_string s = f then s else Printf.sprintf "%.17g" f)
 string_of_int (n * 1000000)
 Printf.sprintf "%d|%5d|%-5d|%05d|%+d" n n n n n
 Printf.sprintf "%.2f|%8.3f|%f|%-8.1f|%08.2f" x x x x (-.x)
@@ -154,10 +156,10 @@ ${lines.map((e, i) => `    <p id="l${i}">{let n = !n and x = !x and s = !s and t
   </main>
 `,
 });
-const s = await serve(dir, 8751);
+const s = await serve(dir, await freePort());
 const html = (await ask(s, '/')).text;
 check(html.includes('id="l0"'), 'the page is there', html.slice(0, 3000));
-const c = html.includes('id="l0"') && await chrome(8752);
+const c = html.includes('id="l0"') && await chrome(await freePort());
 if (c) {
   const p = await c.page();
   // what the server wrote, before any script

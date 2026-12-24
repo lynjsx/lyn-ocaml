@@ -1,4 +1,5 @@
-(** Whether a request comes from this computer, for what only the developer may use: Studio and hot reloading.
+(** Whether a request comes from this computer, for what only the developer may use: Studio, hot reloading, the
+    Admin Console when nothing else decides who gets in, and its quick sign-in.
 
     A connection from 127.0.0.1 isn't enough: a tunnel (ngrok, cloudflared) or a proxy runs on this computer too, and
     connects from there for visitors anywhere. Most say in a header for whom, so every address in such a header has to
@@ -40,13 +41,46 @@ let parts v =
       if p = "" then None else Some p)
     (String.split_on_char ',' v)
 
-(** What the for= in a Forwarded header (RFC 7239) say, each up to the next separator *)
-let forwarded_for v =
-  List.concat_map
-    (fun p -> match String.index_opt p '=' with
-      | Some i when String.lowercase_ascii (String.trim (String.sub p 0 i)) = "for" -> parts (String.sub p (i + 1) (String.length p - i - 1))
-      | _ -> [])
-    (String.split_on_char ',' (String.map (fun c -> if c = ';' then ',' else c) v))
+(** A Forwarded header (RFC 7239) as names and values, or None when it isn't one from end to end: a visitor sends the
+    first part and the proxy adds the rest, so text after a value, a quote left open or a for= after a space could hide
+    what the proxy wrote *)
+let forwarded v =
+  let n = String.length v in
+  let rec skip f i = if i < n && f v.[i] then skip f (i + 1) else i in
+  let blank c = c = ' ' || c = '\t' and separator c = c = ';' || c = ',' in
+  let token c = c > ' ' && c < '\127' && not (String.contains {|"\(),/:;<=>?@[]{}|} c) in
+  let plain c = c > ' ' && c < '\127' && not (separator c || c = '"' || c = '\\') in
+  let rec pairs acc i =
+    let i = skip (fun c -> blank c || separator c) i in
+    if i = n then Some (List.rev acc)
+    else
+      let e = skip token i in
+      let eq = skip blank e in
+      if e = i || eq = n || v.[eq] <> '=' then None
+      else
+        let from = skip blank (eq + 1) in
+        let value, after =
+          if from < n && v.[from] = '"' then match String.index_from_opt v (from + 1) '"' with Some q -> (String.sub v (from + 1) (q - from - 1), q + 1) | None -> ("", from)
+          else let e = skip plain from in (String.sub v from (e - from), e)
+        in
+        let next = skip blank after in
+        if after = from || (next < n && not (separator v.[next])) then None
+        else pairs ((String.lowercase_ascii (String.sub v i (e - i)), String.trim value) :: acc) next
+  in
+  pairs [] 0
+
+(** The name in a Host header, in small letters, without its port or an IPv6 address's brackets. None when all of it isn't
+    a name, maybe with a port: localhost:80@evil.test, [::1].evil.test and [localhost] name nothing. *)
+let host_name h =
+  let h = String.lowercase_ascii (String.trim h) in
+  let n = bare h in
+  let letter c = match c with 'a' .. 'z' | '0' .. '9' | '-' | '_' | '.' -> true | c -> c >= '\128' in
+  let address = String.contains n ':' && String.for_all (fun c -> match c with '0' .. '9' | 'a' .. 'f' | ':' | '.' -> true | _ -> false) n
+    && match Unix.inet_addr_of_string n with _ -> true | exception Failure _ -> false in
+  if address || (n <> "" && n.[0] <> '.' && h.[0] <> '[' && String.for_all letter n) then Some n else None
+
+(** Whether a Host header names this computer: localhost, *.localhost, 127.0.0.1 or [::1], with any port *)
+let is_local_host h = match host_name h with Some n -> n = "localhost" || String.ends_with ~suffix:".localhost" n || is_loopback n | None -> false
 
 (** Some why, when the request isn't from this computer or nothing says that it is *)
 let elsewhere (r : Http.Request.t) =
@@ -54,11 +88,13 @@ let elsewhere (r : Http.Request.t) =
   let headers = List.map (fun (k, v) -> (String.map (fun c -> match c with 'a' .. 'z' | '0' .. '9' -> c | _ -> '-') k, v)) r.headers in
   (* X-Real-IP, CF-Connecting-IP, True-Client-IP, X-Client-IP, X-Cluster-Client-IP, Fly-Client-IP, X-Original-Forwarded-For... *)
   let names_address k = List.exists (fun suffix -> String.ends_with ~suffix k) [ "forwarded-for"; "real-ip"; "connecting-ip"; "client-ip" ] in
-  let addresses (k, v) = if k = "forwarded" then forwarded_for v else if names_address k then parts v else [] in
-  let host = Option.map (fun h -> String.lowercase_ascii (bare h)) (Http.Request.header r "host") in
+  let said name v = List.filter_map (fun (n, v) -> if n = name then Some v else None) (Option.value ~default:[ ("for", "") ] (forwarded v)) in
+  let addresses (k, v) = if k = "forwarded" then said "for" v else if names_address k then parts v else [] in
+  let host = Option.bind (Http.Request.header r "host") host_name in
   (* a tunnel that asks for localhost says here which name the visitor used *)
-  let other_name n = let n = String.lowercase_ascii (bare n) in not (n = "localhost" || String.ends_with ~suffix:".localhost" n || is_loopback n || Some n = host) in
-  let remote (k, v) = List.exists (fun a -> not (is_loopback (bare a))) (addresses (k, v)) || (k = "x-forwarded-host" && List.exists other_name (parts v)) in
+  let other_name n = not (is_local_host n || (host <> None && host_name n = host)) in
+  let names (k, v) = if k = "forwarded" then said "host" v else if k = "x-forwarded-host" then parts v else [] in
+  let remote h = List.exists (fun a -> not (is_loopback (bare a))) (addresses h) || List.exists other_name (names h) in
   let passed_on (k, _) = k = "via" || k = "forwarded" || String.starts_with ~prefix:"x-forwarded-" k || names_address k in
   let shown v = String.map (fun c -> if c >= ' ' && c <= '~' then c else '?') (if String.length v > 100 then String.sub v 0 100 else v) in
   if not (is_loopback r.peer) then Some "it comes from another computer"
@@ -70,3 +106,10 @@ let elsewhere (r : Http.Request.t) =
     | None, None -> if Http.Request.behind_proxy r then Some (r.peer ^ " is a proxy in TRUSTED_PROXIES, and it didn't send the visitor's address") else None
 
 let is_local r = elsewhere r = None
+
+(** For a refusal: why, after a colon; nothing for the developer *)
+let reason r = match elsewhere r with None -> "" | Some why -> ": " ^ why
+
+(** Every browser and tunnel sends Host; a request without one is a program's on this computer. A name the developer
+    allowed (LYN_ADMIN_HOSTS) doesn't count: it may be a tunnel's. *)
+let asks_for_this_computer (r : Http.Request.t) = match Http.Request.header r "host" with None -> true | Some h -> String.trim h = "" || is_local_host h

@@ -7,23 +7,24 @@ let sprintf = Printf.sprintf
 
 (* ---- programs ---- *)
 
-(** Runs a program, with what it says and whether it went well *)
+(** Runs a program, with what it says and whether it went well. What it says is in files that have no name any more, so
+    nothing is left of them, also when lyno is stopped meanwhile *)
 let run ?(dir = "") prog args =
   let argv = Array.of_list (prog :: args) in
-  let file suffix = Filename.temp_file "lyno" suffix in
-  let out = file ".out" and err = file ".err" in
-  let read p = let s = try read_file p with Sys_error _ -> "" in (try Sys.remove p with Sys_error _ -> ()); s in
-  let fo = Unix.openfile out [ O_WRONLY; O_TRUNC; O_CLOEXEC ] 0o600 and fe = Unix.openfile err [ O_WRONLY; O_TRUNC; O_CLOEXEC ] 0o600 in
+  let file () = let p = Filename.temp_file "lyno" "" in let fd = Unix.openfile p [ O_RDWR; O_CLOEXEC ] 0o600 in Sys.remove p; fd in
+  let fo = file () in
+  let fe = file () in
+  let read fd = ignore (Unix.lseek fd 0 SEEK_SET); let ic = Unix.in_channel_of_descr fd in Fun.protect ~finally:(fun () -> close_in ic) (fun () -> In_channel.input_all ic) in
   let null = Unix.openfile "/dev/null" [ O_RDONLY; O_CLOEXEC ] 0 in
   let before = Sys.getcwd () in
   if dir <> "" then Sys.chdir dir;
   let pid = try Ok (Unix.create_process prog argv null fo fe) with Unix.Unix_error (e, _, _) -> Error (Unix.error_message e) in
   if dir <> "" then Sys.chdir before;
-  List.iter Unix.close [ fo; fe; null ];
+  Unix.close null;
   let rec wait pid = try snd (Unix.waitpid [] pid) with Unix.Unix_error (EINTR, _, _) -> wait pid in
   match pid with
-  | Error m -> ignore (read out, read err); (false, "", sprintf "%s can't be started: %s" prog m)
-  | Ok pid -> let st = wait pid in let o = read out in let e = read err in (st = WEXITED 0, o, e)
+  | Error m -> ignore (read fo, read fe); (false, "", sprintf "%s can't be started: %s" prog m)
+  | Ok pid -> let st = wait pid in let o = read fo in let e = read fe in (st = WEXITED 0, o, e)
 
 (* ---- where things are ---- *)
 
@@ -58,6 +59,10 @@ let tools =
      { where; version; includes = std @ l; stamp = sprintf "%s %s %d %f %s" version own st.st_size st.st_mtime (Digest.to_hex (Digest.file Sys.executable_name)) })
 
 let includes () = List.concat_map (fun d -> [ "-I"; d ]) (Lazy.force tools).includes
+
+(* LYN_LINK: more for ocamlopt to link into the program, as "-I <dir> <archive>.cmxa". Only for working on Lyn itself:
+   the coverage job (make coverage) links bisect_ppx's runtime this way into the apps the tests build. *)
+let extra_link () = List.filter (fun a -> a <> "") (String.split_on_char ' ' (Option.value ~default:"" (Sys.getenv_opt "LYN_LINK")))
 
 (* ---- files ---- *)
 
@@ -111,6 +116,7 @@ let report t u text =
         let m = if String.starts_with ~prefix:"Error: " m then String.sub m 7 (String.length m - 7) else m in
         let m = match Lexer.find m 0 ": this match" with Some i when String.starts_with ~prefix:"Error" m -> "T" ^ String.sub m (i + 3) (String.length m - i - 3) | _ -> m in
         let same = List.nth u.segs (List.length u.segs - 1) in
+        let unbound = match Lexer.find m 0 "Unbound module " with Some i -> List.hd (String.split_on_char '.' (List.hd (String.split_on_char ' ' (String.sub m (i + 15) (String.length m - i - 15))))) | None -> "" in
         (* a module with a mistake has no interface: what needs it would say so again *)
         let follows = match Lexer.find m 0 "Unbound module " with
           | Some i ->
@@ -120,7 +126,7 @@ let report t u text =
         in
         if follows then ()
         else if Lexer.find m 0 "which is the current compilation unit" <> None then problem t u.path n (Printf.sprintf "This file is the module %s, so %s means the file itself here: give the file another name" (String.concat "." u.segs) same)
-        else if f = u.path || List.exists (fun v -> v.path = f) t.units then problem t f n (plain t m)
+        else if f = u.path || List.exists (fun v -> v.path = f) t.units then problem t f n (plain t m ^ if unbound = "" then "" else not_read t unbound)
         else problem t u.path 1 ("Lyn made OCaml here that doesn't compile, which is its mistake, not yours: " ^ plain t m)
     | None -> ()
   in
@@ -150,13 +156,36 @@ let flags u = [ "-w"; "-a+8"; "-warn-error"; "+8"; "-error-style"; "short"; "-no
   @ List.concat_map (fun d -> [ "-open"; String.concat "__" d ]) (let rec pre acc l = match l with [] | [ _ ] -> List.rev acc | x :: r -> let p = (match acc with [] -> [ x ] | h :: _ -> h @ [ x ]) in pre (p :: acc) r in pre [] u.segs)
 
 (** Problems are in the project; program is there when there are none and link is true *)
-let make ?(link = true) ?(cache = ".lyn-cache/build") ?(buffers = []) ?(extra = fun (_ : t) -> ([] : (string * string) list)) root : made =
+(* One build of a folder at a time: lyno serve, check, build and test put their files in the same .lyn-cache/build,
+   and one of them reading a file another is writing again is a mistake that isn't in the .lyno files *)
+let building = Mutex.create ()
+
+let locked dir f =
+  Mutex.lock building;
+  let fd = try Some (Unix.openfile (Filename.concat dir ".lock") [ O_RDWR; O_CREAT; O_CLOEXEC ] 0o644) with Unix.Unix_error _ -> None in
+  Option.iter (fun fd -> try Unix.lockf fd F_LOCK 0 with Unix.Unix_error _ -> ()) fd;
+  Fun.protect ~finally:(fun () -> Option.iter Unix.close fd; Mutex.unlock building) f
+
+(* What was compiled of a file that is gone would still be found by the others *)
+let forget_gone dir names =
+  let ours n = List.mem n names || List.mem n [ "Start__"; "Main__"; "Tests__" ] || String.starts_with ~prefix:"Test__" n in
+  Array.iter
+    (fun f ->
+      let n = Filename.remove_extension f in
+      (* (only what lyno compiled has a key beside it) *)
+      if List.mem (Filename.extension f) [ ".key"; ".types" ] && n <> "" && Lexer.is_cap n.[0] && not (ours n) then
+        List.iter (fun e -> try Sys.remove (Filename.concat dir (n ^ e)) with Sys_error _ -> ()) [ ".cmi"; ".cmx"; ".o"; ".cmo"; ".ml"; ".types"; ".key" ])
+    (try Sys.readdir dir with Sys_error _ -> [||])
+
+let make ?(link = true) ?cache ?(buffers = []) ?(extra = fun (_ : t) -> ([] : (string * string) list)) root : made =
   let tl = Lazy.force tools in
+  let dir = match cache with Some c -> c | None -> Filename.concat (Project.cache_dir root) "build" in
+  Lyn.Sql.mkdir dir;
+  locked dir @@ fun () ->
   Know.forget ();
   let t = load ~buffers root in
-  let dir = Filename.concat root cache in
-  Lyn.Sql.mkdir dir;
-  if t.units = [] && t.problems = [] then problem t "lyn.json" 1 "There are no .lyno files here yet: a page is in ui/pages, for example";
+  if t.units = [] && t.problems = [] then problem t "lyn.json" 1 "There are no .lyno or .lml files here yet: a page is in ui/pages, for example";
+  forget_gone dir (List.map (fun u -> u.mangled) t.units @ Hashtbl.fold (fun d () l -> String.concat "__" d :: l) t.dirs []);
   define t;
   List.iter (check_permissions t) t.units;
   check_addresses t;
@@ -171,7 +200,8 @@ let make ?(link = true) ?(cache = ".lyn-cache/build") ?(buffers = []) ?(extra = 
     let done_ = List.for_all (fun e -> Sys.file_exists (path (name ^ e))) [ ".cmi"; ".cmx"; ".o"; ".key" ] && read_file (path (name ^ ".key")) = k in
     if not done_ then (
       (try Sys.remove (path (name ^ ".key")) with Sys_error _ -> ());
-      let ok, _, err = run ~dir "ocamlopt" (opt @ [ "-I"; "." ] @ flags @ [ "-c"; name ^ ".ml" ]) in
+      (* -g: without it an exception that the app raises itself doesn't say from where *)
+      let ok, _, err = run ~dir "ocamlopt" (opt @ [ "-g"; "-I"; "." ] @ flags @ [ "-c"; name ^ ".ml" ]) in
       if ok then write (path (name ^ ".key")) k else report err)
   in
   (* the modules that stand for folders *)
@@ -233,11 +263,12 @@ let make ?(link = true) ?(cache = ".lyn-cache/build") ?(buffers = []) ?(extra = 
     else
       let units = List.map fst names @ [ "Start__" ] @ List.map (fun u -> u.mangled) order @ List.map fst main in
       let exe = path (if more = [] then "app" else "tests") in
-      let key = hash (tl.stamp ^ json ^ all ^ String.concat " " units ^ String.concat "" (List.map snd main)) in
+      let key = hash (tl.stamp ^ String.concat " " (extra_link ()) ^ json ^ all ^ String.concat " " units ^ String.concat "" (List.map snd main)) in
       let mark = exe ^ ".key" in
       if not (Sys.file_exists exe && (try read_file mark = key with Sys_error _ -> false)) then (
         (try Sys.remove mark with Sys_error _ -> ());
-        let ok, _, err = run ~dir "ocamlopt" (opt @ [ "-I"; "."; "unix.cmxa"; "threads.cmxa"; "lyn.cmxa" ] @ List.map (fun u -> u ^ ".cmx") units @ [ "-o"; Filename.basename exe ^ ".new" ]) in
+        (* -S: no debugger's information, which names folders of this computer (OCaml's own table of lines stays) *)
+        let ok, _, err = run ~dir "ocamlopt" (opt @ [ "-ccopt"; "-Wl,-S"; "-I"; "."; "unix.cmxa"; "threads.cmxa" ] @ extra_link () @ [ "lyn.cmxa" ] @ List.map (fun u -> u ^ ".cmx") units @ [ "-o"; Filename.basename exe ^ ".new" ]) in
         if ok then (Sys.rename (exe ^ ".new") exe; write mark key) else problem t "lyn.json" 1 ("The program can't be put together: " ^ String.trim err));
       { project = t; program = (if t.problems = [] then Some exe else None) })
 

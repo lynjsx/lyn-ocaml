@@ -33,5 +33,10 @@ No data goes through the channel, so one channel can serve people with different
 
 - The name may be made from values: `live (Printf.sprintf "order-%d" id) (order id)`.
 - In a transaction, `Live.send` waits until it is saved.
+- What changes while a page is being made reaches that page too.
+- The server keeps the last 1,000 changes in memory. A page that missed some of them, or that stayed open while the program
+  started again, asks once for all it follows.
 - `all := ...` in a handler shows something at once; the next answer of the server replaces it.
 - Pages ask every few seconds, so this isn't for games or cursors.
+- While you develop, [Studio's Live Hub](studio.md#activity-what-the-app-does-when-nobody-looks) shows what was sent, and sends to a
+  channel for you.

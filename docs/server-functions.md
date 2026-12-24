@@ -41,7 +41,8 @@ let recount () = List.length (Teas.all ())
 ```
 
 - `[@public]` everybody, `[@auth]` who is signed in, `[@permission]`, `[@role]`.
-- `[@rate_limit 10, 60]`: 10 times in 60 seconds from one address, also when they sign in with another account.
+- `[@rate_limit 10, 60]`: 10 times in 60 seconds from one address, also when they sign in with another account. Of an IPv6
+  address the first half counts, since whoever has one has all that begin so.
 - A function that no browser code calls can't be called from outside, whatever stands above it.
 
 ## Is it theirs?
@@ -78,7 +79,9 @@ let MyTools () =
 `refuse "..."` stops the function, and the visitor may read the text: `with Refused why` gets it. Not being signed in, a
 missing permission and a rate limit arrive there too.
 
-Any other exception is written to the log, and the browser only hears "Something went wrong". `with _ ->` catches all.
+Any other exception is written to the log, and the browser only hears "Something went wrong". While you develop, a browser
+on [this computer](security.md#this-computer) hears what it was and on which line, without passwords and keys. `with _ ->`
+catches all.
 
 ## Asking when the page opens
 

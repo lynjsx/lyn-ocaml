@@ -1,5 +1,10 @@
-(** Admin panels: [@admin group="Shop", title="Orders"] [@permission "orders.see"] let orders ?search () = Admin.table ...
-    They are at /_lyn/admin, for who passes the panel's own guard, in development too. *)
+(** Admin panels: functions the Admin Console at /_lyn/admin shows and runs.
+
+      [@admin group="Shop", title="Orders", view="table"] [@permission "orders.see"]
+      let orders ?search () = Admin.table [ "Number"; "Total" ] (...)
+
+    Their labelled parameters are the form's fields; what they give is shown by its kind: a table, numbers, a chart,
+    a text or a message. *)
 
 type view =
   | Stats of (string * string) list
@@ -7,68 +12,146 @@ type view =
   | Chart of (string * float) list
   | Text of string
   | Done of string
+  | Detail of (string * string) list
+  | Json of Json.t
 
 let stats l = Stats l
 let table columns rows = Table (columns, rows)
 let chart l = Chart l
 let text s = Text s
 let done_ s = Done s
+let detail l = Detail l
+let json j = Json j
 
-type panel = { name : string; group : string; action : bool; title : string; order : int; guards : Guard.t list; params : (string * string * bool) list; run : Http.Request.t -> view }
+(** What the console shows of a view: the result of `api/invoke` *)
+let to_json : view -> Json.t = function
+  | Stats l -> Obj (List.map (fun (k, v) -> (k, Json.Str v)) l)
+  | Table (cols, rows) ->
+      Arr
+        (List.map
+           (fun row ->
+             let rec pair cs vs = match (cs, vs) with c :: cs, v :: vs -> (c, Json.Str v) :: pair cs vs | c :: cs, [] -> (c, Json.Str "") :: pair cs [] | [], _ -> [] in
+             Json.Obj (pair cols row))
+           rows)
+  | Chart l -> Arr (List.map (fun (k, v) -> Json.Obj [ ("label", Str k); ("value", Float v) ]) l)
+  | Text s -> Str s
+  | Done s -> Obj [ ("message", Str s) ]
+  | Detail l -> Obj (List.map (fun (k, v) -> (k, Json.Str v)) l)
+  | Json j -> j
+
+(** The kinds of panel the console knows *)
+let views = [ "table"; "stats"; "chart"; "log"; "detail"; "form"; "import"; "action"; "custom" ]
+
+type param = { pname : string; ptype : string; required : bool }
+
+type panel = {
+  id : string;
+  fn : string;
+  group : string;
+  view : string;
+  title : string;
+  description : string;
+  icon : string;
+  confirm : string;
+  columns : string list;
+  order : int;
+  guards : Guard.t list;
+  params : param list;
+  source : string;
+  discovery : string;
+  run : Http.Request.t -> view;
+}
 
 let panels : panel list ref = ref []
-let add name ~group ~kind ~title ~order ~guards ~params run =
-  panels := List.sort (fun a b -> compare (a.group, a.order, a.title) (b.group, b.order, b.title)) ({ name; group; action = kind = "action"; title; order; guards; params; run } :: !panels)
 
+let sort () = panels := List.sort (fun a b -> compare (a.order, String.lowercase_ascii a.title, a.id) (b.order, String.lowercase_ascii b.title, b.id)) !panels
+
+(** A panel the compiler found: [@admin ...] *)
+let add name ~group ~kind ~title ~order ~guards ~params ?(view = "") ?(description = "") ?(icon = "") ?(confirm = "") ?(columns = []) ?(source = "") run =
+  let view = if List.mem view views then view else if kind = "action" then "action" else "custom" in
+  let params = List.map (fun (pname, ptype, required) -> { pname; ptype; required }) params in
+  panels :=
+    { id = "admin_rpc:" ^ name; fn = name; group; view; title; description; icon; confirm; columns; order; guards; params; source; discovery = "attribute"; run }
+    :: List.filter (fun p -> p.id <> "admin_rpc:" ^ name) !panels;
+  sort ()
+
+(** A panel made in code, without [@admin]:
+
+      let () = Admin.register "orders.export" ~group:"Shop" ~title:"Export" ~permission:"orders.see" (fun args -> ...)
+
+    args are the form's fields, by name. *)
+let register id ~group ~title ?(view = "custom") ?(description = "") ?(icon = "") ?(confirm = "") ?(columns = []) ?(order = 100) ?permission ?role
+    ?(params = []) (run : (string * string) list -> view) =
+  let guards = (match permission with Some p -> [ Guard.Permission p ] | None -> []) @ match role with Some r -> [ Guard.Role r ] | None -> [] in
+  if guards = [] then raise (Invalid_argument (Printf.sprintf "Admin.register %S: say who may use it, ~permission:\"...\" or ~role:\"...\"" id));
+  let params = List.map (fun (pname, ptype, required) -> { pname; ptype; required }) params in
+  panels :=
+    { id = "registered:" ^ id; fn = id; group; view = (if List.mem view views then view else "custom"); title; description; icon; confirm; columns; order; guards; params;
+      source = ""; discovery = "registered"; run = (fun r -> run r.Http.Request.query) }
+    :: List.filter (fun p -> p.id <> "registered:" ^ id) !panels;
+  sort ()
+
+type group_info = { gname : string; gicon : string; gorder : int option; gdescription : string }
+
+let groups_info : (string * group_info) list ref = ref []
+
+(** How a group looks in the console's menu: let () = Admin.group "Shop" ~icon:"cart" ~order:1 ~description:"..." () *)
+let group name ?(icon = "") ?order ?(description = "") () =
+  groups_info := (String.lowercase_ascii name, { gname = name; gicon = icon; gorder = order; gdescription = description }) :: List.remove_assoc (String.lowercase_ascii name) !groups_info
+
+(** Whether who is signed in passes a panel's own guards *)
 let passes p =
   List.for_all (function Guard.Auth -> Auth.current () <> None | Permission x -> Auth.allowed x | Role _ | Rate _ | Public -> true) p.guards
   && match List.filter_map (function Guard.Role r -> Some r | _ -> None) p.guards with [] -> true | l -> List.exists Auth.has_role l
 
-let show = function
-  | Stats l -> "<dl>" ^ String.concat "" (List.map (fun (k, v) -> Printf.sprintf "<div><dt>%s</dt><dd>%s</dd></div>" (Html.escape k) (Html.escape v)) l) ^ "</dl>"
-  | Table (c, r) -> Look.table c r
-  | Chart l ->
-      let most = List.fold_left (fun m (_, v) -> Float.max m v) 1e-9 l in
-      "<table><tbody>" ^ String.concat "" (List.map (fun (k, v) -> Printf.sprintf "<tr><th>%s</th><td style=\"width:70%%\"><div class=\"bar\" style=\"width:%.1f%%\"></div></td><td>%s</td></tr>" (Html.escape k) (Float.max 0. (v /. most *. 100.)) (Html.escape (Ui.float_text v))) l) ^ "</tbody></table>"
-  | Text s -> "<pre>" ^ Html.escape s ^ "</pre>"
-  | Done s -> "<p class=\"note\">" ^ Html.escape s ^ "</p>"
+(* ---- CSV, for import panels ---- *)
 
-let form p (r : Http.Request.t) given =
-  if p.params = [] && not p.action then ""
-  else
-    Printf.sprintf "<form method=\"%s\" action=\"%s\">" (if p.action then "post" else "get") (Html.escape r.path)
-    ^ String.concat ""
-        (List.map
-           (fun (n, kind, needed) ->
-             Printf.sprintf "<label>%s<input name=\"%s\" value=\"%s\"%s%s></label>" (Html.escape n) (Html.escape n)
-               (Html.escape (Option.value ~default:"" (List.assoc_opt n given)))
-               (match kind with "int" -> " type=\"number\"" | "float" -> " type=\"number\" step=\"any\"" | _ -> "")
-               (if needed then " required" else ""))
-           p.params)
-    ^ Printf.sprintf "<button>%s</button></form>" (if p.action then Html.escape p.title else "Show")
+(** The rows of a CSV text, the first one being the names of the columns: [("name", "Ada"); ("email", "...")] each.
+    Quotes ("a, b"), doubled quotes and line ends inside quotes are understood. *)
+let csv (text : string) : (string * string) list list =
+  let n = String.length text in
+  let rows = ref [] and row = ref [] and cell = Buffer.create 64 in
+  let end_cell () = row := Buffer.contents cell :: !row; Buffer.clear cell in
+  let end_row () = end_cell (); (match List.rev !row with [ "" ] -> () | r -> rows := r :: !rows); row := [] in
+  let rec go i quoted =
+    if i >= n then (if Buffer.length cell > 0 || !row <> [] then end_row ())
+    else
+      let c = text.[i] in
+      if quoted then
+        if c = '"' then if i + 1 < n && text.[i + 1] = '"' then (Buffer.add_char cell '"'; go (i + 2) true) else go (i + 1) false
+        else (Buffer.add_char cell c; go (i + 1) true)
+      else
+        match c with
+        | '"' when Buffer.length cell = 0 -> go (i + 1) true
+        | ',' -> end_cell (); go (i + 1) false
+        | '\r' -> go (i + 1) false
+        | '\n' -> end_row (); go (i + 1) false
+        | c -> Buffer.add_char cell c; go (i + 1) false
+  in
+  (* a byte order mark isn't part of the first name *)
+  go (if n >= 3 && String.sub text 0 3 = "\xEF\xBB\xBF" then 3 else 0) false;
+  match List.rev !rows with
+  | [] -> []
+  | head :: rest ->
+      let head = List.map String.trim head in
+      List.map
+        (fun r ->
+          let rec pair h v = match (h, v) with h :: hs, v :: vs -> (h, v) :: pair hs vs | h :: hs, [] -> (h, "") :: pair hs [] | [], _ -> [] in
+          pair head r)
+        rest
 
-let answer (r : Http.Request.t) =
-  let mine = List.filter passes !panels in
-  let url p = "/_lyn/admin/" ^ p.name in
-  let groups = List.sort_uniq compare (List.map (fun p -> p.group) mine) in
-  let menu = List.map (fun g -> (g, List.filter_map (fun p -> if p.group = g then Some (p.title, url p) else None) mine)) groups in
-  let page = Look.page ~name:(App.it.title ^ " admin") ~menu ~here:r.path in
-  if mine = [] then match Auth.current () with None -> raise (Fail.Denied (401, Auth.sign_in)) | Some _ -> raise Fail.Not_found_page
-  else if r.path = "/_lyn/admin" then page "Admin" "<p>Choose a panel.</p>"
-  else
-    match List.find_opt (fun p -> url p = r.path) mine with
-    | None -> raise Fail.Not_found_page
-    | Some p -> (
-        Guard.check p.name p.guards;
-        let sent = r.meth = "POST" in
-        if sent && (Request.cross_site r || not p.action) then raise (Fail.Denied (403, "This has to come from the site itself"));
-        let given = if sent then fst (Http.Request.form r) else r.query in
-        let given = List.filter (fun (n, _) -> List.exists (fun (m, _, _) -> m = n) p.params) given in
-        let head = form p r given in
-        if p.action && not sent then page p.title head
-        else
-          (* an empty field is one that wasn't filled in *)
-          match p.run { r with params = []; query = List.filter (fun (_, v) -> v <> "") given } with
-          | v -> page p.title (head ^ show v)
-          | exception Fail.Refused m -> page ~status:422 p.title (head ^ "<p class=\"note bad\">" ^ Html.escape m ^ "</p>")
-          | exception Fail.Not_found_page -> page ~status:422 p.title (head ^ "<p class=\"note bad\">A field is missing, or isn't the number it should be</p>"))
+(* ---- who may open the console ---- *)
+
+(** A guard of your own: only a request it gives true for is let in, and nothing else is asked.
+      let () = Admin.protect (fun r -> Request.header "x-office" = Some "1") *)
+let guard : (Http.Request.t -> bool) option ref = ref None
+let protect f = guard := Some f
+
+(** How the console's own sign-in page checks an account, when the app's users aren't in a `users` table:
+      let () = Admin.authenticate (fun ~email ~password -> ... Some user or None) *)
+let authenticator : (email:string -> password:string -> Auth.user option) option ref = ref None
+let authenticate f = authenticator := Some f
+
+(** Host names the console answers to besides localhost, as LYN_ADMIN_HOSTS does *)
+let hosts : string list ref = ref []
+let allow_hosts l = hosts := l

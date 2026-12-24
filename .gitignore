@@ -3,6 +3,9 @@ build/
 .lyn-cache/
 node_modules/
 /examples/*/data/
+/examples/*/database/*.sqlite*
+/examples/*/storage/
 /examples/*/dist/
 .env
 .DS_Store
+_coverage/

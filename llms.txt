@@ -3,12 +3,14 @@
 > Web framework: OCaml with HTML in it. One file has the page, its state and its server functions. `lyno` compiles the
 > app with the OCaml compiler to one program. No opam packages.
 
-Commands: lyno new my-app, lyno serve [--port 8000], lyno check, lyno test, lyno build, lyno key.
+Commands: lyno new my-app, lyno serve [--port 8080], lyno check, lyno test, lyno build, lyno key.
 
 Files: lyn.json (name, title, styles, login, roles), db.ml (tables), ui/pages/*.lyno (pages), ui/components/*.lyno,
 ui/pages/layout.lyno (Layout ~children ()), ui/pages/not_found.lyno (NotFound ()), public/, tests/*.ml.
 A file is a module by its path: ui/pages/teas.lyno is Ui.Pages.Teas. In its own folder the nearest name wins, so
 don't name a page or folder like a module it uses. `.ml` files have no markup.
+`card.lyno` and `card.lml` mean the same and may be mixed; `"extension"` in lyn.json ("lyno" or "lml") is what generators
+write; `lyno new my-app --ext=lml`.
 
 ```ocaml
 (* ui/pages/teas.lyno *)

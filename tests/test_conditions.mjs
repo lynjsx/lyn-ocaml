@@ -1,6 +1,6 @@
 // if and match in a component's body: they follow state in the browser, what reads no state is decided by the
 // server, and what only a branch reads that the server rules out isn't in the page.
-import { app, serve, run, ask, chrome, check, same, done } from './lib.mjs';
+import { app, serve, run, ask, chrome, check, same, done, freePort } from './lib.mjs';
 
 // ---- what follows state: the body, and [clicks on #b, what is on the page then] ----
 const plus = '<button id="b" onClick={fun _ -> incr n}>+</button>';
@@ -97,7 +97,7 @@ for (const [n, body] of Object.entries(keep)) files[`ui/k_${n}.lyno`] = page(`k_
 files['ui/plain.lyno'] = `[@route "GET", "/plain"]\nlet Plain ?(admin = false) () = if admin then <p>a</p> else <p>g</p>\n`;
 
 const dir = app('conditions', files, { roles: { boss: ['never'] } });
-const s = await serve(dir, 8756);
+const s = await serve(dir, await freePort());
 const first = await ask(s, '/value');
 if (!check(first.status === 200, 'the app compiles', first.text.replace(/[\s\S]*<pre>|<\/pre>[\s\S]*/g, ''))) { await s.stop(); done('conditions'); process.exit(); }
 
@@ -110,7 +110,7 @@ for (const n of Object.keys(keep)) {
   else check(!admin.includes(word), `${n}: nor does the page of an admin without the permission`);
 }
 
-const c = await chrome(8757);
+const c = await chrome(await freePort());
 if (c) {
   const p = await c.page();
   const now = () => p.js(`document.querySelector('#o')?.textContent ?? null`);

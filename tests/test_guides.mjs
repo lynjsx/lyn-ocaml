@@ -3,7 +3,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
-import { ROOT, app, ask, check, chrome, done, rpc, run, same, serve, sleep } from './lib.mjs';
+import { ROOT, app, ask, check, chrome, done, rpc, run, same, serve, sleep, freePort } from './lib.mjs';
 
 const read = f => fs.readFileSync(path.join(ROOT, 'docs', f), 'utf8');
 const files = { 'lyn.json': JSON.stringify({ ...JSON.parse(read('auth.md').match(/```json\n([^]*?)```/)[1]), title: 'Guides', styles: ['/app.css'] }), 'public/app.css': 'body{margin:0}', 'public/report.txt': 'all' };
@@ -18,7 +18,7 @@ check(programs >= 50, 'the programs were found', programs);
 const shown = { order: 'OrderForm', basket: 'Basket', steps: 'Steps', markup: 'Markup trusted_html="<b>bold</b>"', words: 'SearchBox', tools: 'Tools', quote: 'Quote', parcel: 'Parcel', offer: 'Offer cost={"1234 cents"}', theme: 'Theme', bench: 'Workbench', browser: 'BrowserTools', loan: 'LoanCheck', mine: 'MyTools', password: 'ChangePassword' };
 files['ui/shown.lyno'] = Object.entries(shown).map(([p, c]) => `[@route "GET", "/show/${p}"]\nlet Show_${p} () = <div id="here"><${c} /></div>\n`).join('\n');
 const dir = app('guides', files);
-fs.rmSync(path.join(dir, 'data'), { recursive: true, force: true });
+for (const d of ['data', 'database', 'storage']) fs.rmSync(path.join(dir, d), { recursive: true, force: true });
 
 const compiled = await run(['check', dir]);
 if (!check(compiled.code === 0, 'all programs of the guides compile together', compiled.out)) { done('Guides'); process.exit(); }
@@ -30,7 +30,7 @@ const plain = html => html.replace(/<!--.*?-->/g, '');
 const JSONH = { 'Content-Type': 'application/json' }, FORM = { 'Content-Type': 'application/x-www-form-urlencoded' };
 let s, c;
 try {
-  s = await serve(dir, 8767, { env: ENV });
+  s = await serve(dir, await freePort(), { env: ENV });
   const get = async (url, cookie = '', headers = {}) => { const r = await ask(s, url, { headers: { Accept: 'text/html', ...(cookie ? { Cookie: cookie } : {}), ...headers } }); return { ...r, text: plain(r.text) }; };
   const post = (url, body, headers = {}) => ask(s, url, { method: 'POST', body, headers });
   const f = (name, args, cookie) => rpc(s, name, args.length ? args : [null], cookie);
@@ -101,25 +101,39 @@ try {
   // queue-and-schedule.md, mail.md, storage.md, admin.md, studio.md
   same([(await post('/api/welcome', '{"email":"bob@example.com"}', { ...JSONH, Cookie: ann })).status, (await post('/api/welcome', '{"email":"no"}', { ...JSONH, Cookie: ann })).status], [202, 422], 'a job with mail');
   let mail = '';
-  for (let i = 0; i < 100 && !/bob@example/.test(mail); i++) { await sleep(50); mail = (await get('/_lyn/studio/mail')).text; }
+  for (let i = 0; i < 100 && !/bob@example/.test(mail); i++) { await sleep(50); mail = (await get('/_lyn/studio/api/db/rows?table=lyn_mail')).text; }
   check(/Welcome, Ann/.test(mail) && /bob@example\.com/.test(mail) && /Glad you are here/.test(mail), 'Studio shows the mail', mail.slice(-600));
   const id = (await f('Ui.Pages.Report.start_report', [], ann)).json.result;
   let state = '';
   for (let i = 0; i < 100 && state !== 'done 100%'; i++) { await sleep(50); state = (await f('Ui.Pages.Report.report_state', [id], ann)).json.result; }
   same(state, 'done 100%', 'how far a job is');
-  same(fs.readFileSync(path.join(dir, 'data/files/reports/last.txt'), 'utf8'), 'Orders: 5 rows', 'what it stored');
+  same(fs.readFileSync(path.join(dir, 'storage/reports/last.txt'), 'utf8'), 'Orders: 5 rows', 'what it stored');
   const photo = (name, bytes) => ask(s, '/photos/upload', { method: 'POST', headers: { Cookie: ann, 'Content-Type': 'multipart/form-data; boundary=x' }, body: Buffer.concat([Buffer.from(`--x\r\nContent-Disposition: form-data; name="file"; filename="${name}"\r\nContent-Type: image/png\r\n\r\n`), bytes, Buffer.from('\r\n--x--\r\n')]) });
   const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==', 'base64');
   same([(await photo('cup.png', png)).text, (await photo('fake.png', Buffer.from('<script>'))).status], ['cup.png', 422], 'an upload, and one that isn\'t what it says');
   const [[name, url]] = (await f('Ui.Pages.Photos.photos', [], ann)).json.result;
   const kept = await ask(s, url);
   same([name, kept.status, kept.headers['content-type'], (await ask(s, url.replace(/until=\d/, 'until=9'))).status], ['cup.png', 200, 'image/png', 404], 'a signed address');
-  same((await get('/_lyn/admin')).status, 303, 'admin asks who is there');
-  const admin = p => get(`/_lyn/admin/Ui.Panels.Shop.${p}`, ann);
-  check(/<dt>Teas<\/dt><dd>4/.test((await admin('today')).text) && /Sencha/.test((await admin('stock?word=sen&least=1')).text) && !/Assam/.test((await admin('stock?word=sen')).text) && /class="bar"/.test((await admin('bars')).text) && /Ask Ann/.test((await admin('help')).text), 'admin pages');
-  const made = await ask(s, '/_lyn/admin/Ui.Panels.Shop.add_tea', { method: 'POST', headers: { ...FORM, Cookie: ann }, body: 'name=Pu-erh&cents=900' });
-  check(/Pu-erh is number 5/.test(made.text), 'an action', made.text.slice(-400));
-  for (const [p, word] of [['', '/archive/:year'], ['/functions', 'check_loan'], ['/schedules', '0 3 \\* \\* \\*'], ['/tables?name=teas', 'Pu-erh'], ['/jobs', 'write_report']]) check(new RegExp(word).test((await get(`/_lyn/studio${p}`)).text), `Studio${p}`);
+  const console_ = (await get('/_lyn/admin'));
+  check(console_.status === 200 && /Sign in/i.test(console_.text) && /admin-login|login/.test(console_.text), 'the console asks who is there');
+  const AH = { 'X-Lyn-Admin': '1', ...JSONH, Cookie: ann };
+  const schema = (await ask(s, '/_lyn/admin/api/schema', { headers: AH })).json;
+  same(schema.items.filter(i => i.group === 'Shop').map(i => [i.fn.split('.').pop(), i.type]), [['today', 'stats'], ['stock', 'table'], ['bars', 'chart'], ['add_tea', 'action'], ['import_teas', 'import']], 'admin.md\'s panels, with their views');
+  const invoke = (fn, args) => ask(s, '/_lyn/admin/api/invoke', { method: 'POST', headers: AH, body: JSON.stringify({ id: `admin_rpc:Ui.Panels.Shop.${fn}`, args }) });
+  same((await invoke('today', {})).json.result.Teas, '4', 'admin pages: numbers');
+  const stock = (await invoke('stock', { word: 'sen', least: 1 })).json.result;
+  check(stock.some(r => r.Tea === 'Sencha') && !stock.some(r => r.Tea === 'Assam'), 'a table, with the fields as arguments', stock);
+  check((await invoke('bars', {})).json.result.every(b => typeof b.label === 'string' && typeof b.value === 'number'), 'bars');
+  same((await invoke('help', {})).json.result, 'Ask Ann.', 'a text');
+  same((await invoke('add_tea', { name: 'Pu-erh', cents: 900 })).json.result, { message: 'Pu-erh is number 5' }, 'an action');
+  const refused = await invoke('add_tea', { name: '', cents: 900 });
+  same([refused.status, Object.keys(refused.json.errors)], [422, ['name']], 'and its refusal, beside the field');
+  same((await invoke('import_teas', { csv: 'name,cents\n"Earl Grey, strong",500\n' })).json.result, { Imported: '1' }, 'an import from CSV');
+  same((await ask(s, '/_lyn/studio/api/routes')).json.serverFunctions.some(f => /check_loan/.test(f.function)), true, 'Studio: server functions');
+  same((await ask(s, '/_lyn/studio/api/routes')).json.pages.some(p => p.path === '/archive/:year'), true, 'Studio: pages');
+  check((await ask(s, '/_lyn/studio/api/db/rows?table=teas')).text.includes('Pu-erh'), 'Studio: a table');
+  check((await ask(s, '/_lyn/studio/api/queue')).text.includes('write_report') || (await ask(s, '/_lyn/studio/api/db/rows?table=lyn_jobs')).text.includes('write_report'), 'Studio: jobs');
+  check((await ask(s, '/_lyn/studio/api/schedules')).json.tasks.length > 0, 'Studio: schedules');
   const graph = (await ask(s, '/_lyn/studio/api/graph')).json, cart = graph.contexts.find(x => x.id === 'client:cart');
   same([cart?.writers.includes('Ui.Components.Cart.AddToCart'), cart?.readers.includes('Ui.Components.Cart.CartCount'), cart?.writers.includes('Ui.Components.Cart.CartCount'), graph.problems],
     [true, true, false, []], 'Studio\'s component graph: context.md\'s cart', JSON.stringify(cart));
@@ -130,7 +144,7 @@ try {
   check(!guest.includes('1234 cents') && !/We pay/.test(guest.replace(/<script data-lyn-components[^]*?<\/script>/, '')) && boss.includes('1234 cents'), 'a guest gets no cost, not in the data either', guest.match(/<script type="application\/json"[^]*?<\/script>/g)?.join('\n'));
   check(!/Edit|\/orders"/.test((await get('/show/tools')).text) && /Edit/.test((await get('/show/tools', ann)).text), 'a tag with a permission');
 
-  c = await chrome(8768);
+  c = await chrome(await freePort());
   if (c) {
     const p = await c.page();
     const here = () => p.js(`document.querySelector('#here')?.innerText.replace(/\\s+/g, ' ').trim()`);

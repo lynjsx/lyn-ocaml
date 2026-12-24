@@ -1,6 +1,6 @@
 # Lyn OCaml
 
-Pages, state and server functions in one `.lyno` file: OCaml with HTML in it. No opam packages, no Node.js, one program
+Pages, state and server functions in one `.lyno` (or `.lml`) file: OCaml with HTML in it. No opam packages, no Node.js, one program
 at the end.
 
 ```ocaml
@@ -50,7 +50,7 @@ make install PREFIX=$HOME/.local
 lyno new my-app && cd my-app && lyno serve
 ```
 
-Open http://127.0.0.1:8000.
+Open http://127.0.0.1:8080.
 
 ## What is in it
 
@@ -60,7 +60,7 @@ Open http://127.0.0.1:8000.
 [files](docs/storage.md), [cache](docs/cache.md), [admin pages](docs/admin.md), [Studio](docs/studio.md),
 [tests](docs/testing.md), [one program to deploy](docs/deploying.md). [All guides](docs/README.md).
 
-This is version 0.2.2, an early one. [Limits](docs/limits.md) says what isn't there and where it was tried.
+This is version 0.3.0, an early one. [Limits](docs/limits.md) says what isn't there and where it was tried.
 
 ## Examples
 

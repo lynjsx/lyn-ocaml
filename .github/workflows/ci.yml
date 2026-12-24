@@ -30,6 +30,57 @@ jobs:
       - if: runner.os == 'macOS'
         run: brew install ocaml dune
       - run: ocamlfind ocamlopt -version || ocamlopt -version
+      - run: npm ci --ignore-scripts
+        working-directory: tests/pages
       - run: make
       - run: make check-demos
       - run: make test
+
+  # What confines a live demo on Linux knows the system's calls by number, and ARM's are others. (There is no Chrome on
+  # these computers: the suites that need none.)
+  arm:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '22'
+      - run: |
+          sudo apt-get update
+          sudo apt-get install -y ocaml ocaml-dune libsqlite3-dev sqlite3 build-essential
+      - run: make
+      - run: node tests/test_demos.mjs
+      - run: node tests/test_inside.mjs
+      - run: node tests/test_parity.mjs
+
+  # Line coverage of the whole suite (bisect_ppx, only here and in `make coverage`): tests/coverage.mjs fails when
+  # the library, or the lines a pull request changes, are covered less than its minimums
+  coverage:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '22'
+      - timeout-minutes: 15
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y -o Acquire::Retries=3 -o Acquire::http::Timeout=60 ocaml opam libsqlite3-dev sqlite3 build-essential
+          opam init --bare --disable-sandboxing --no-setup -y
+          opam switch create cov ocaml-system -y
+          opam install --switch=cov -y dune ocamlfind bisect_ppx
+      - run: npm ci --ignore-scripts
+        working-directory: tests/pages
+      - run: opam exec --switch=cov -- make coverage
+        env:
+          # points, just under what was measured. What can't be: a live demo's page is drawn by a program that may write
+          # no file, also none of bisect_ppx's, and macOS's half of what confines it runs on macOS only
+          COVERAGE_MIN_LIBRARY: '93'
+          COVERAGE_MIN_CHANGED: '98'

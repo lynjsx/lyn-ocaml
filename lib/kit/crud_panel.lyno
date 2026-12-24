@@ -1,0 +1,172 @@
+(* CrudPanel: a table to create, read, update and delete rows, with search, Prev/Next pages and a form above the
+   table for a new row or the one being edited. Fields named in ~required must be filled in before it saves.
+
+   Copy this file into ui/components/ of an app. It needs no other file (its pages are its own Prev/Next, not the
+   Pagination component).
+
+   By itself it keeps the rows in the page, which is enough for a prototype. To keep them in the database give it
+   ~onSave and ~onDelete with your server functions: onSave gets the row (its "id" is "" for a new one) and gives
+   back the row as it was saved, with its id ([] keeps the row as it was given); a `refuse "why"` there shows "why"
+   above the form. For a whole page on a table of the database, with search, sorting and pages done by SQL, let
+   Lyn's CRUD generator write one.
+
+   Props:
+     ~title         the heading
+     ~columns       the fields: (key, label)
+     ?required      keys of the fields that can't be empty (default none)
+     ?rows          the first rows; a row is a list of (key, text) with an "id" (default none)
+     ?per_page      rows on a page (default 10)
+     ?onSave        (string * string) list -> (string * string) list, called before a row is saved
+     ?onDelete      string -> unit, called with the id before a row is deleted
+
+   Usage:
+
+     [@server] [@auth]
+     let save_tea (row : (string * string) list) =
+       let field k = Option.value ~default:"" (List.assoc_opt k row) in
+       Validate.need [ ("Name", Validate.required (field "name")) ];
+       let id = match int_of_string_opt (field "id") with
+         | Some id -> ignore (Sql.run "UPDATE teas SET name = ? WHERE id = ?" [ `Text (field "name"); `Int id ]); id
+         | None -> Sql.insert "INSERT INTO teas (name) VALUES (?)" [ `Text (field "name") ] in
+       ("id", string_of_int id) :: List.remove_assoc "id" row
+
+     [@server] [@auth]
+     let delete_tea id = ignore (Sql.run "DELETE FROM teas WHERE id = ?" [ `Int (int_of_string id) ])
+
+     <CrudPanel title="Teas" columns={[ ("name", "Name"); ("origin", "Origin") ]} required={[ "name" ]} rows={teas}
+       onSave={fun row -> save_tea row} onDelete={fun id -> delete_tea id} />
+*)
+
+let cp_cell (row : (string * string) list) key = Option.value ~default:"" (List.assoc_opt key row)
+
+let cp_filter (rows : (string * string) list list) (columns : (string * string) list) (query : string) =
+  let needle = String.lowercase_ascii (String.trim query) in
+  if needle = "" then rows
+  else List.filter (fun row -> List.exists (fun (key, _) -> contains (String.lowercase_ascii (cp_cell row key)) needle) columns) rows
+
+(* The first required field that is empty: "Name is required." *)
+let cp_missing (columns : (string * string) list) (required : string list) (draft : (string * string) list) =
+  match List.find_opt (fun (key, _) -> List.mem key required && String.trim (cp_cell draft key) = "") columns with
+  | Some (_, label) -> label ^ " is required."
+  | None -> ""
+
+let cp_next_id (rows : (string * string) list list) =
+  1 + List.fold_left (fun n row -> max n (Option.value ~default:0 (int_of_string_opt (cp_cell row "id")))) 0 rows
+
+let cp_small = "padding:4px 9px;border:1px solid #cbd5e1;border-radius:5px;background:#fff;cursor:pointer"
+let cp_pager = "padding:4px 10px;border:1px solid #cbd5e1;border-radius:6px;background:#fff;cursor:pointer"
+let cp_green = "padding:7px 14px;border:none;border-radius:6px;background:#10b981;color:#fff;font-weight:600;cursor:pointer"
+
+let CrudPanel ~(title : string) ~(columns : (string * string) list) ?(required = ([] : string list))
+    ?(rows = ([] : (string * string) list list)) ?(per_page = 10)
+    ?(onSave = fun (_ : (string * string) list) -> ([] : (string * string) list)) ?(onDelete = fun (_ : string) -> ()) () =
+  let all = state rows in
+  let next_id = state (cp_next_id rows) in
+  let search = state "" in
+  let page = state 1 in
+  let editing = state "" in
+  let show_form = state false in
+  let draft = state ([] : (string * string) list) in
+  let error = state "" in
+  let busy = state false in
+  let filtered = cp_filter !all columns !search in
+  let total = List.length filtered in
+  let size = max 1 per_page in
+  let last_page = max 1 ((total + size - 1) / size) in
+  let cur_page = max 1 (min last_page !page) in
+  let offset = (cur_page - 1) * size in
+  let visible = List.filteri (fun i _ -> i >= offset && i < offset + size) filtered in
+  let start_new () = editing := ""; draft := []; error := ""; show_form := true in
+  let start_edit row = editing := cp_cell row "id"; draft := row; error := ""; show_form := true in
+  let save () =
+    let missing = cp_missing columns required !draft in
+    if missing <> "" then error := missing
+    else begin
+      busy := true;
+      (try
+         let row = ("id", !editing) :: List.remove_assoc "id" !draft in
+         let answer = onSave row in
+         let saved = if answer = [] then row else answer in
+         let saved = if cp_cell saved "id" = "" then ("id", string_of_int !next_id) :: List.remove_assoc "id" saved else saved in
+         if !editing <> "" then all := List.map (fun r -> if cp_cell r "id" = !editing then saved else r) !all
+         else begin
+           all := !all @ [ saved ];
+           next_id := max (!next_id + 1) (cp_next_id [ saved ])
+         end;
+         show_form := false;
+         error := ""
+       with Refused why -> error := why);
+      busy := false
+    end
+  in
+  let remove id =
+    if Browser.confirm "Delete this row?" then
+      try
+        onDelete id;
+        all := List.filter (fun r -> cp_cell r "id" <> id) !all;
+        if !editing = id then show_form := false
+      with Refused why -> error := why
+  in
+  <section class="lyn-crud-panel" style="font:14px/1.5 ui-sans-serif,system-ui,sans-serif;border:1px solid #e2e8f0;border-radius:10px;overflow:hidden;background:#fff;color:#0f172a">
+    <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;padding:12px 16px;border-bottom:1px solid #e2e8f0;background:#f8fafc">
+      <strong style="font-size:16px">{title}</strong>
+      <div style="display:flex;gap:8px;align-items:center">
+        <input type="search" value={search} placeholder="Search..." aria-label="Search"
+          onInput={fun e -> search := Event.value e; page := 1}
+          style="padding:6px 10px;border:1px solid #cbd5e1;border-radius:6px;font:13px inherit" />
+        <button type="button" onClick={fun _ -> start_new ()} style="padding:7px 12px;border:none;border-radius:6px;background:#10b981;color:#fff;font-weight:600;cursor:pointer">+ New</button>
+      </div>
+    </div>
+    {if !show_form then
+      <form onSubmit={fun e -> Event.prevent e; save ()} style="padding:14px 16px;border-bottom:1px solid #e2e8f0;background:#f0fdf4">
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px">
+          <strong>{if !editing <> "" then "Edit #" ^ !editing else "Create New"}</strong>
+          <button type="button" aria-label="Close" onClick={fun _ -> show_form := false} style="background:none;border:none;cursor:pointer;color:#64748b">✕</button>
+        </div>
+        {if !error <> "" then <p role="alert" style="color:#dc2626;margin:0 0 8px;font-size:13px">{error}</p>}
+        <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:10px;margin-bottom:12px">
+          {List.map (fun (key, label) ->
+            <label key={key} style="display:flex;flex-direction:column;gap:4px;font-size:12px;color:#334155">
+              <span>{label}{if List.mem key required then " *" else ""}</span>
+              <input name={key} value={cp_cell !draft key} onInput={fun e -> draft := (key, Event.value e) :: List.remove_assoc key !draft}
+                style="padding:6px 8px;border:1px solid #cbd5e1;border-radius:6px;font:13px inherit;background:#fff" />
+            </label>) columns}
+        </div>
+        <div style="display:flex;gap:8px">
+          <button type="submit" disabled={!busy} style={cp_green}>{if !busy then "Saving..." else "Save"}</button>
+          <button type="button" onClick={fun _ -> show_form := false} style="padding:7px 12px;border:1px solid #cbd5e1;border-radius:6px;background:#fff;cursor:pointer">Cancel</button>
+        </div>
+      </form>}
+    {if !error <> "" && not !show_form then <p role="alert" style="color:#dc2626;margin:0;padding:8px 16px;font-size:13px">{error}</p>}
+    <div style="overflow-x:auto">
+      <table style="width:100%;border-collapse:collapse;font-size:13px">
+        <thead>
+          <tr style="background:#f8fafc;border-bottom:1px solid #e2e8f0">
+            {List.map (fun (key, label) -> <th key={key} style="padding:10px 14px;text-align:left;color:#475569">{label}</th>) columns}
+            <th style="padding:10px 14px;text-align:right;color:#475569">Actions</th>
+          </tr>
+        </thead>
+        <tbody>
+          {if visible = [] then
+            <tr><td colspan={string_of_int (List.length columns + 1)} style="padding:20px;text-align:center;color:#64748b">No records yet.</td></tr>
+          else
+            <>{List.map (fun row ->
+              <tr key={cp_cell row "id"} style="border-bottom:1px solid #f1f5f9">
+                {List.map (fun (key, _) -> <td key={key} style="padding:10px 14px">{cp_cell row key}</td>) columns}
+                <td style="padding:10px 14px;text-align:right;white-space:nowrap">
+                  <button type="button" onClick={fun _ -> start_edit row} style={cp_small ^ ";margin-right:6px"}>Edit</button>
+                  <button type="button" onClick={fun _ -> remove (cp_cell row "id")} style="padding:4px 9px;border:1px solid #fecdd3;border-radius:5px;background:#fff1f2;color:#be123c;cursor:pointer">Delete</button>
+                </td>
+              </tr>) visible}</>}
+        </tbody>
+      </table>
+    </div>
+    <div style="display:flex;align-items:center;justify-content:space-between;padding:10px 16px;border-top:1px solid #e2e8f0;background:#f8fafc;font-size:13px">
+      <span style="color:#64748b">{total} total</span>
+      <div style="display:flex;gap:8px;align-items:center">
+        <button type="button" disabled={cur_page <= 1} onClick={fun _ -> page := max 1 (cur_page - 1)} style={cp_pager}>Prev</button>
+        <span>{cur_page} / {last_page}</span>
+        <button type="button" disabled={cur_page >= last_page} onClick={fun _ -> page := min last_page (cur_page + 1)} style={cp_pager}>Next</button>
+      </div>
+    </div>
+  </section>

@@ -66,8 +66,11 @@ let asset n = Printf.sprintf "/_lyn/%s.js?v=%s" n (Lazy.force version)
 let order_of = [ "blocks"; "context"; "components"; "server"; "live"; "call" ]
 let development () = Config.env () = "development"
 
-(** Hot reloading is for the developer: nobody else's page asks for it *)
-let hot () = development () && match Request.Slot.get () with Some r -> Local_visitor.is_local r | None -> false
+(** Whether the one who asks is the developer: this is development, and the request comes from this computer. Nobody else
+    is told what went wrong, and nobody else's page asks for hot reloading. Another service of the app's isn't the
+    developer: it would pass on to its visitor what it is told. *)
+let for_developer r = development () && Local_visitor.is_local r && Http.Request.header r "x-lyn-service" = None
+let developer () = match Request.Slot.get () with Some r -> for_developer r | None -> false
 
 let origin url = match Http.find url "://" 0 with
   | Some i -> (match String.index_from_opt url (i + 3) '/' with Some j -> Some (String.sub url 0 j) | None -> Some url)
@@ -83,7 +86,7 @@ let document (c : Ctx.t) layouts body =
   let b = Buffer.create (String.length body + 2048) in
   let p fmt = Printf.bprintf b fmt in
   let code, modules = Ui.needed () in
-  let hot = hot () in
+  let hot = developer () in
   let script n = p "<script src=\"%s\" nonce=\"%s\"%s></script>\n" (asset n) nonce (if n = "lyn" then " data-lyn-runtime" else "") in
   p "<!doctype html>\n<html lang=\"%s\">\n<head>\n<meta charset=\"utf-8\">\n<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n" (e App.it.lang);
   p "<title>%s</title>\n" (e (if c.title = "" then App.it.title else c.title));
@@ -124,13 +127,15 @@ let render layouts make =
       let whole = if App.it.spa then slot "" whole else whole in
       match away () with Some r -> r | None -> let body = Ui.to_html whole in document c names body)
 
-(** A page for when something is wrong *)
-let plain status heading text =
-  let dev = development () && status = 500 in
+(** A page for when something is wrong. details are for the developer only. *)
+let plain ?(details = "") status heading text =
+  let part tag s = if s = "" then "" else Printf.sprintf "<%s>%s</%s>" tag (Html.escape s) tag in
   Http.Response.html ~status
-    (Printf.sprintf "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><title>%s</title><style>body{font:16px/1.5 system-ui,sans-serif;max-width:60rem;margin:12vh auto;padding:0 1.5rem;color:#1c1917;background:#fff}h1{font-size:1.4rem}pre{white-space:pre-wrap;background:#f5f5f4;padding:1rem;border-radius:8px}a{color:#b45309}</style></head><body><h1>%s</h1>%s<p><a href=\"/\">To the start</a></p></body></html>"
-       (if dev then "Lyn error" else Html.escape heading) (Html.escape heading)
-       (if text = "" then "" else Printf.sprintf (if dev then "<pre>%s</pre>" else "<p>%s</p>") (Html.escape text)))
+    (Printf.sprintf "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><title>%s</title><style>body{font:16px/1.5 system-ui,sans-serif;max-width:60rem;margin:12vh auto;padding:0 1.5rem;color:#1c1917;background:#fff}h1{font-size:1.4rem}pre{white-space:pre-wrap;background:#f5f5f4;padding:1rem;border-radius:8px}a{color:#b45309}</style></head><body>%s%s%s<p><a href=\"/\">To the start</a></p></body></html>"
+       (if details = "" then Html.escape heading else "Lyn error") (part "h1" heading) (part "p" text) (part "pre" details))
+
+(** What everybody else reads on a development server *)
+let elsewhere = "The details are in the terminal, and in a browser on the developer's computer."
 
 let none () =
   match !missing with
@@ -146,6 +151,11 @@ let sign_in_first (r : Http.Request.t) msg =
   if App.it.login <> "" && r.meth = "GET" && wants_html r && r.path <> App.it.login then Http.Response.redirect (App.it.login ^ "?next=" ^ Http.url_encode r.target)
   else if wants_html r then plain 401 msg "" else Http.Response.text ~status:401 msg
 
+(** What a program is told of an error, or the code of a page: for the developer what it was, without passwords and keys,
+    and where in the app, in a line *)
+let told ~developer e trace =
+  if not developer then Fail.sorry else Mask.error e ^ match Fail.place trace with Some p -> Printf.sprintf " (%s)" p | None -> ""
+
 (** Runs f and makes an answer of what goes wrong *)
 let guarded (r : Http.Request.t) what f =
   try f () with
@@ -154,9 +164,13 @@ let guarded (r : Http.Request.t) what f =
   | Fail.Refused m -> if wants_html r then plain 422 m "" else Http.Response.text ~status:422 m
   | Fail.Not_found_page -> if wants_html r then none () else Http.Response.text ~status:404 "Not found"
   | e ->
-      let detail = if development () then Printexc.to_string e ^ "\n" ^ Printexc.get_backtrace () else "" in
-      Fail.say what e;
-      if wants_html r then plain 500 Fail.sorry detail else Http.Response.text ~status:500 Fail.sorry
+      let trace = Printexc.get_raw_backtrace () in
+      let developer = for_developer r in
+      Confine.failed := Some e;
+      Fail.say ~trace what e;
+      if not (wants_html r) then Http.Response.text ~status:500 (told ~developer e trace)
+      else if developer then plain ~details:(Mask.page (Printexc.to_string e ^ "\n" ^ Printexc.raw_backtrace_to_string trace)) 500 Fail.sorry ""
+      else plain 500 Fail.sorry (if development () then elsewhere else "")
 
 let answer (r : Http.Request.t) =
   let path = segs r.path in

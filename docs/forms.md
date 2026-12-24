@@ -52,6 +52,10 @@ let OrderForm () =
   </div>
 ```
 
+What a visitor typed, ticked or chose in an `<input>` or `<textarea>` before the page's JavaScript ran stays when it starts.
+The state doesn't know it yet, and the next time the browser makes that markup again it shows the state: so give each
+field with a `value` a handler that stores what it holds, as above. A `<select>` shows the state from the start.
+
 ## Without JavaScript
 
 A form can go to an [endpoint](endpoints.md):

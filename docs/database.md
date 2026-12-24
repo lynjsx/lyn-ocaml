@@ -1,6 +1,6 @@
 # Database
 
-SQLite, in `data/app.db`. `DATABASE` in the [environment](configuration.md) names another file.
+SQLite, in `database/app.sqlite` (lyn.json's `database`). `DATABASE` in the [environment](configuration.md) names another file.
 
 ```ocaml
 (* db.ml *)
@@ -18,6 +18,29 @@ let () =
 
 - Each change to the tables has a name and runs one time, in order. Add new ones at the end; don't edit old ones.
 - `Sql.seed` runs one time for a database.
+
+## Migration files
+
+Changes can be files too: `database/migrations/*.sql` (lyn.json's `migrations`), run in the order of their names when
+the database opens, each one time and in a transaction. What stands below a line `-- down` undoes it:
+
+```sql
+-- database/migrations/003_notes.sql
+CREATE TABLE notes (id INTEGER PRIMARY KEY, text TEXT NOT NULL);
+
+-- down
+DROP TABLE notes;
+```
+
+`lyno migrate` runs those not run yet, `lyno migrate --rollback` undoes the last ones it ran together, and Studio's
+Database tab does both. `lyno build` copies the folder into `dist/`.
+
+In production they run when the program starts; under `lyno serve` at the first question to the database. Requests wait for
+them. Looking at Studio runs none: it shows which ones wait.
+
+**When one fails**, it is taken back, and every request that needs the database fails until the file is mended, in development
+with the file's name and the reason: an app isn't served with half of its tables. Mend the file and load the page again;
+those before it stay done. Pages that need no database are served all the while.
 
 ## Reading and writing
 
@@ -66,6 +89,10 @@ let buy ~who tea packs =
 ```
 
 Any exception, also `refuse`, takes everything back. A transaction inside another one is part of it.
+
+Leave `BEGIN`, `COMMIT` and `ROLLBACK` to it. SQLite can end a transaction itself (`INSERT OR ROLLBACK`); what your function
+asks after that is an error, and so is the whole block, so nothing is saved by halves.
+
 `Sql.after_commit` is for what can't be taken back, such as mail.
 
 ## On a page
@@ -86,7 +113,10 @@ Ask for what the page shows, not for whole tables: state made of rows travels to
 ## Backup
 
 ```bash
-sqlite3 data/app.db ".backup 'backup.db'"
+sqlite3 database/app.sqlite ".backup 'backup.db'"
 ```
 
-Copying the file while the app runs isn't enough: what was written last may stand in `app.db-wal`.
+Copying the file while the app runs isn't enough: what was written last may stand in `app.sqlite-wal`.
+
+To put a backup back, stop the app, delete `app.sqlite-wal` and `app.sqlite-shm`, and replace `app.sqlite`. An app that runs when
+the file is replaced or deleted notices it at its next question, says so in the log, and goes on with the file that is there. `cp` over the file of a running app doesn't replace it, it writes into it: use `mv`.

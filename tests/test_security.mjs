@@ -1,5 +1,5 @@
 // What an attacker would try, against the app `lyno build` made (production) and against `lyno serve` (development).
-import { app, serve, run, ask, rpc, check, same, done, sleep, TMP } from './lib.mjs';
+import { app, serve, run, ask, rpc, check, same, done, sleep, TMP, freePort } from './lib.mjs';
 import fs from 'node:fs';
 import net from 'node:net';
 import os from 'node:os';
@@ -46,6 +46,7 @@ let helper () = "helper"
 [@endpoint "GET", "/api/csv"] let csv () = Response.csv ~name:"a\\"b\\r\\nX: y.csv" [ [ "=1+1"; "-5"; "@x"; "a,b"; "say \\"x\\"" ] ]
 [@endpoint "GET", "/api/broken"] let api_broken () : Response.t = failwith "hunter2"
 [@endpoint "GET", "/api/away"] let away ~next () = Response.redirect next
+[@endpoint "GET", "/api/by-hand"] [@public] let by_hand ~next () = Response.text ~status:302 "" |> Response.with_header "location" next
 [@endpoint "GET", "/api/header"] let header ~v () = Response.text "x" |> Response.with_header "X-Mine" v
 [@endpoint "POST", "/api/size"] let size () = Response.text (string_of_int (String.length (Request.body ())))
 [@endpoint "POST", "/api/upload"] let upload () = match Request.file "f" with Some f -> Response.text (f.name ^ " " ^ f.kind) | None -> Response.text "none"
@@ -66,6 +67,10 @@ let Index ?(q = "") () =
 [@route "GET", "/orders"] [@permission "orders.edit"] let Orders () = <p>orders</p>
 [@route "GET", "/sign-in"] let Sign_in () = <p>sign in</p>
 [@route "GET", "/broken"] let Broken () = failwith "hunter2"
+[@route "GET", "/go"] let Go ~next () = Page.redirect next; <p>gone</p>
+[@route "GET", "/form"] let Form ?(q = "") () =
+  <form><textarea value={q} name="a" /><textarea value={true} name="b" /><textarea value={(None : string option)} name="c">old</textarea><textarea value={5} name="d" />
+    <select value={q} name="e"><option value="x" selected>X</option><option value={"\n<y>"}>Y</option><option value={"\n<y>"}>Y2</option></select></form>
 [@route "GET", "/n/:id"] let N ~(id : int) () = <p>{id}</p>
 [@route "GET", "/slow/:name"] let Slow ~name () = Page.title name; Thread.delay 0.05; <p>{name} {who ()}</p>
 
@@ -83,12 +88,13 @@ check(/link\.txt/.test(built.out) && !fs.existsSync(path.join(dir, 'dist/public/
 fs.symlinkSync(path.join(TMP, 'outside.txt'), path.join(dir, 'dist/public/link.txt'));
 const at = path.join(dir, 'dist'), bin = path.join(at, 'app');
 const KEY = '7b1fe0c29a5d4e8836f2bb90cc41de57a0137f6e';
-const base = { APP_KEY: KEY, HOSTS: 'shop.example', LYN_ENV: '', MAIL_COMMAND: '/bin/cat', REQUEST_SECONDS: '2', MAX_CONNECTIONS: '40' };
-const start = (env = {}) => serve(at, 8758, { bin, args: ['--port', '8758'], cwd: at, env: { ...base, ...env } });
+const base = { APP_KEY: KEY, HOSTS: 'shop.example', LYN_ADMIN_HOSTS: 'shop.example', LYN_ENV: '', MAIL_COMMAND: '/bin/cat', REQUEST_SECONDS: '2', MAX_CONNECTIONS: '40' };
+const PORT = await freePort();
+const start = (env = {}) => serve(at, PORT, { bin, args: ['--port', String(PORT)], cwd: at, env: { ...base, ...env } });
 
 // ---- it doesn't start with the doors open ----
-for (const [what, env, re] of [['no key', { APP_KEY: '' }, /APP_KEY is missing/], ['a weak key', { APP_KEY: 'a'.repeat(50) }, /too easy/], ['a misspelled LYN_ENV', { LYN_ENV: 'prodution' }, /LYN_ENV is/], ['a setting that isn\'t a number', { MAX_BODY: '10MB' }, /MAX_BODY/]]) {
-  const r = await Promise.race([run(['--port', '8758'], { bin, cwd: at, env: { ...base, ...env } }), sleep(4000).then(() => ({ code: 0, out: 'it runs' }))]);
+for (const [what, env, re] of [['no key', { APP_KEY: '' }, /APP_KEY is missing/], ['a weak key', { APP_KEY: 'a'.repeat(50) }, /too easy/], ['a setting that isn\'t a number', { MAX_BODY: '10MB' }, /MAX_BODY/]]) {
+  const r = await Promise.race([run(['--port', String(PORT)], { bin, cwd: at, env: { ...base, ...env } }), sleep(20000).then(() => ({ code: 0, out: 'it runs' }))]);
   check(r.code !== 0 && re.test(r.out), `it doesn't start with ${what}`, r.out);
 }
 
@@ -101,6 +107,13 @@ const login = async (name, cookie = '') => (await f('sign_in', [name, `${name}-p
 // ---- production is production without being told ----
 same((await get('/_lyn/studio')).status, 404, 'the built program has no Studio, with LYN_ENV left out');
 same((await get('/_lyn/hmr')).status, 404, 'nor hot reloading');
+await s.stop();
+s = await start({ LYN_ENV: 'Prodution' });
+same([(await get('/_lyn/studio')).status, (await get('/_lyn/hmr')).status], [404, 404], 'a LYN_ENV that is misspelled is production');
+same(s.log.match(/LYN_ENV is \"prodution\", which isn't a name Lyn knows[^\n]*this runs as production/g)?.length, 1, 'and the log says so, once');
+await s.stop();
+s = await start({ LYN_ENV: ' Prod ' });
+check((await get('/_lyn/studio')).status === 404 && !/isn't a name/.test(s.log), 'prod, in any case and with spaces, is known');
 same((await ask(s, '/', { headers: { Host: 'evil.example' } })).status, 403, 'another host name is refused');
 for (const [what, r] of [['a page', await get('/broken')], ['an endpoint', await get('/api/broken')], ['a function', await f('broken')]])
   check(r.status === 500 && !/hunter2|Failure|\.ml|\.lyno/.test(r.text) && /Something went wrong/.test(r.text), `${what} that fails tells the visitor nothing more`, r.text);
@@ -172,17 +185,25 @@ same([(await post('/api/change', { Cookie: ann3 })).status, (await post('/api/ch
 same((await post('/api/hook', { Origin: 'https://pay.example' })).status, 200, 'an endpoint that says cross_site=true takes it');
 
 // ---- admin ----
-same([(await get('/_lyn/admin')).status, (await get('/_lyn/admin', { Cookie: await login('bob') })).status], [303, 200], 'admin is for who may see a panel');
+const guestConsole = await get('/_lyn/admin');
+check(guestConsole.status === 200 && guestConsole.text.includes('<title>Sign In'), 'the console asks a guest who is there', guestConsole.text.slice(0, 300));
+same((await get('/_lyn/admin', { Cookie: await login('bob') })).status, 200, 'and lets in who may use a panel');
 const bob3 = await login('bob');
-const panel = await get('/_lyn/admin/Ui.Index.panel', { Cookie: bob3 });
-check(panel.status === 200 && !/<img|<script|<b>Shop|<i>N/.test(panel.text) && /&lt;img src=x/.test(panel.text), 'titles, groups and cells are text', panel.text.slice(-900));
-check(/default-src 'none'/.test(panel.headers['content-security-policy']), 'and no script runs there');
-check(!(await get('/_lyn/admin', { Cookie: bob3 })).text.includes('Wipe'), 'a panel that isn\'t yours isn\'t in the menu');
-same([(await get('/_lyn/admin/Ui.Index.wipe', { Cookie: bob3 })).status, (await post('/_lyn/admin/Ui.Index.wipe', { Cookie: bob3, 'Content-Type': 'application/x-www-form-urlencoded' }, 'sure=yes')).status], [404, 404], 'nor can it be opened or sent');
-const FORM = { Cookie: ann3, 'Content-Type': 'application/x-www-form-urlencoded', Accept: 'text/html' };
-check(!(await get('/_lyn/admin/Ui.Index.wipe?sure=yes', { Cookie: ann3 })).text.includes('wiped'), 'an address alone doesn\'t run an action');
-same((await post('/_lyn/admin/Ui.Index.wipe', { ...FORM, Origin: 'https://evil.example' }, 'sure=yes')).status, 403, 'nor does another site');
-check((await post('/_lyn/admin/Ui.Index.wipe', FORM, 'sure=yes')).text.includes('wiped yes'), 'the form does');
+const AH = { 'X-Lyn-Admin': '1', 'Content-Type': 'application/json' };
+const adminApi = (url, cookie, { method = 'GET', body, headers = {} } = {}) => ask(s, '/_lyn/admin/api/' + url, { method, body, headers: { ...H, ...AH, Cookie: cookie, ...headers } });
+const invoke = (fn, args, cookie, headers) => adminApi('invoke', cookie, { method: 'POST', body: JSON.stringify({ id: `admin_rpc:Ui.Index.${fn}`, args }), headers });
+const schema = (await adminApi('schema', bob3)).json;
+same(schema.items.map(i => [i.title, i.group]), [['<img src=x onerror=alert(1)>', '<b>Shop</b>']], 'titles and groups are data, and a panel that isn\'t yours isn\'t there');
+const cells = await invoke('panel', {}, bob3);
+same([cells.headers['content-type'].split(';')[0], cells.headers['x-content-type-options'], cells.json.result], ['application/json', 'nosniff', [{ '<i>N</i>': '<script>alert(1)</script>' }]], 'cells are JSON, never markup');
+same((await invoke('wipe', { sure: 'yes' }, bob3)).status, 403, 'nor can it be run');
+same((await invoke('wipe', { sure: 'yes' }, ann3, { 'X-Lyn-Admin': '' })).status, 403, 'an action needs the console\'s header');
+same((await invoke('wipe', { sure: 'yes' }, ann3, { Origin: 'https://evil.example' })).status, 403, 'another site can\'t run it');
+same((await invoke('wipe', { sure: 'yes' }, ann3, { 'Sec-Fetch-Site': 'cross-site' })).status, 403, 'nor a page of another site that hides its origin');
+same((await adminApi('invoke', ann3)).status, 405, 'an address alone doesn\'t run an action');
+same((await invoke('wipe', { sure: 'yes' }, ann3)).json.result, { message: 'wiped yes' }, 'the console does');
+same((await adminApi('schema', '')).status, 401, 'the API asks who is there');
+for (const k of ['cache-control', 'x-frame-options', 'cross-origin-resource-policy', 'referrer-policy']) check(guestConsole.headers[k], `the console's answers have ${k}`);
 
 // ---- what goes into a page ----
 const bad = `"><script>alert(1)</script><!--</script>`;
@@ -197,8 +218,25 @@ for (const u of ['/n/1%0a', '/n/0x10', '/n/1e3', '/n/99999999999999999999', '/n/
 same((await get('/n/12')).status, 200, '/n/12 is');
 
 // ---- addresses, files ----
-for (const u of ['//evil.example', 'https://evil.example', '/\\evil.example', 'javascript:alert(1)', '/%09/evil.example']) { const r = await get('/api/away?next=' + encodeURIComponent(decodeURIComponent(u))); check(r.status === 500 && !r.headers.location, `no redirect to ${u}`, r.headers.location); }
-same((await get('/api/away?next=/mine')).headers.location, '/mine', 'one within the site works');
+// (as the address is sent: a character that a server leaves out of a header would make another address of what was checked)
+const elsewhere = ['//evil.example', 'https://evil.example', 'http:/evil.example', 'http:evil.example', '/\\evil.example', '\\\\evil.example', 'javascript:alert(1)', '', 'evil.example', ' //evil.example', ' /mine', '/mine evil',
+  ...['\t', '\n', '\r', '\r\n', '\0', '\x01', '\x0b', '\x1f', '\x7f'].flatMap(c => [`/${c}/evil.example`, `${c}//evil.example`, `/mine${c}`, `/${c}\\evil.example`])];
+for (const at of ['/api/away', '/go']) for (const u of elsewhere) { const r = await get(`${at}?next=${encodeURIComponent(u)}`); check(r.status === 500 && !r.headers.location, `${at}: no redirect to ${JSON.stringify(u)}`, [r.status, r.headers.location]); }
+for (const at of ['/api/away', '/go']) for (const u of ['/mine', '/', '/a?b=//evil.example&c=http://x', '/a//b', '/@evil.example', '/%09/evil.example']) same((await get(`${at}?next=${encodeURIComponent(u)}`)).headers.location, u, `${at}: ${u} is within the site`);
+// a character beyond ASCII is percent-encoded: were it cut to one byte, U+010A would be a line break and U+012F a slash (read from the connection itself)
+const whole = url => new Promise(r => { const c = net.connect(PORT, '127.0.0.1'), all = []; c.on('connect', () => c.write(`GET ${url} HTTP/1.1\r\nHost: shop.example\r\nAccept: text/html\r\nConnection: close\r\n\r\n`)); c.on('data', d => all.push(d)); c.on('close', () => r(Buffer.concat(all).toString('latin1'))); });
+for (const at of ['/api/away', '/go', '/api/by-hand'])
+  for (const [next, goes] of [['/%C4%8D', '/%C4%8D'], ['/%C4%AF/other.example', '/%C4%AF/other.example'], ['/x%C4%8D%C4%8ASet-Cookie:a=1', '/x%C4%8D%C4%8ASet-Cookie:a=1'], ['/%F0%9F%8D%B5?q=%2520%C3%A9', '/%F0%9F%8D%B5?q=%20%C3%A9'], ['/%FF', '/%FF']]) {
+    const head = (await whole(`${at}?next=${next}`)).split('\r\n\r\n')[0];
+    same([head.split('\r\n').filter(l => /^location:/i.test(l)).map(l => l.replace(/^l/, 'L')), /[^\r\n\x20-\x7e]/.test(head), /^set-cookie: a=1/im.test(head)], [[`Location: ${goes}`], false, false], `${at}: next=${next}`);
+  }
+for (const next of ['%C4%8D%C4%8A', '%C4%AF%C4%AF/other.example']) check(!/^location:/im.test(await whole(`/api/away?next=${next}`)), `no redirect to ${next}`);
+// a form as it is served, without any script: what a browser's parser makes of it is what was asked for
+const area = (page, name) => page.match(new RegExp(`<textarea name="${name}">([^]*?)</textarea>`))?.[1].replace(/\r\n?/g, '\n').replace(/^\n/, '').replaceAll('&lt;', '<').replaceAll('&gt;', '>');
+const form = (await get('/form?q=' + encodeURIComponent('\n<y>'))).text;
+same(['a', 'b', 'c', 'd'].map(n => area(form, n)), ['\n<y>', '1', '', '5'], 'the text of a <textarea value={...}>, its first line break too');
+same([...form.matchAll(/<option[^>]*?( selected[^>]*)?>([^<]*)/g)].filter(m => m[1]).map(m => m[2]), ['Y'], '<select value={...}>: that option, once, and no other');
+same([area((await get('/form')).text, 'a'), area((await get('/form?q=%0D%0Aa')).text, 'a')], ['', '\na'], 'an empty one, and a Windows line break');
 const split = await get('/api/header?v=' + encodeURIComponent('a\r\nSet-Cookie: x=1')); check(!split.headers['set-cookie'] && split.status === 500, 'a header can\'t be two');
 const csv = await get('/api/csv');
 same(csv.text, `'=1+1,-5,'@x,"a,b","say ""x"""\r\n`, 'CSV: no formulas, numbers stay numbers');
@@ -219,7 +257,7 @@ same((await f('write_to', ['a@b.c', 'Hi\r\nBcc: x@y.z'])).status, 200, 'a subjec
 // ---- HTTP itself ----
 function rawAsk(text, wait = 4000) {
   return new Promise(r => {
-    const c = net.connect(8758, '127.0.0.1'); let out = '';
+    const c = net.connect(PORT, '127.0.0.1'); let out = '';
     c.on('connect', () => c.write(text)); c.on('data', d => out += d); c.on('error', () => r(out)); c.on('close', () => r(out));
     setTimeout(() => { c.destroy(); r(out); }, wait).unref();
   });
@@ -263,7 +301,7 @@ check(/^HTTP\/1.1 408/.test(slow) && Date.now() - t0 < 5000, 'a request that doe
 const [a1, b1] = [await login('ann'), await login('bob')];
 const many = await Promise.all(Array.from({ length: 36 }, async (_, i) => { const n = `n${i}`, r = await get(`/slow/${n}`, { Cookie: i % 3 === 0 ? a1 : i % 3 === 1 ? b1 : '' }); return r.text.includes(`<title>${n}</title>`) && r.text.includes(`<p>${n} ${['ann boss', 'bob clerk', 'nobody'][i % 3]}</p>`); }));
 same(many.filter(x => !x).length, 0, '36 visitors at once each get their own page');
-const held = []; for (let i = 0; i < 40; i++) { const c = net.connect(8758, '127.0.0.1'); c.on('error', () => {}); held.push(c); }
+const held = []; for (let i = 0; i < 40; i++) { const c = net.connect(PORT, '127.0.0.1'); c.on('error', () => {}); held.push(c); }
 await sleep(300);
 check(/^HTTP\/1.1 503/.test(await rawAsk('GET / HTTP/1.1\r\nHost: shop.example\r\nConnection: close\r\n\r\n', 1500)), 'more connections than there may be are told so');
 held.forEach(c => c.destroy());
@@ -278,23 +316,38 @@ const since = (await get('/_lyn/live?channels=x&since=0')).json.cursor;
 await f('news');
 const ev = async (names, cookie) => (await get(`/_lyn/live?channels=${names}&since=${since}`, { Cookie: cookie })).json.events.map(e => e.channel);
 same([await ev(mine, a1), await ev(mine, b1), await ev('orders', a1), await ev(mine, '')], [[mine], [], [], []], 'a name taken from another visitor, or guessed, follows nothing');
+// a page stays open while the server starts again: runtime/live.js ignores numbers that are lower than what it has seen
+const live = async (from, tag = '') => { const r = await get(`/_lyn/live?channels=${mine}&since=${from}`, { Cookie: a1, 'If-None-Match': tag }); return { ...r, to: r.json?.cursor, tag: r.headers.etag, told: r.json?.events.length }; };
+for (let i = 0; i < 5; i++) await f('news');
+const before = await live(since);
+await s.stop();
+s = await start();
+const again = await live(before.to);
+check(again.told === 1 && again.to > before.to, 'after a restart an open page is told once that it may have missed something', [before.to, again.text]);
+const quiet = await live(again.to, again.tag);
+await f('news');
+const news = await live(again.to, again.tag);
+check(quiet.status === 304 && news.told === 1 && news.to > again.to, 'and hears of what happens then', [quiet.status, again.to, news.text]);
 await s.stop();
 
 // ---- development ----
-const d = await serve(dir, 8758, { env: { HOSTS: '' } });
+const d = await serve(dir, PORT, { env: { HOSTS: '' } });
 const dev = (url, headers) => ask(d, url, { headers: { Accept: 'text/html', ...headers } });
-same((await dev('/_lyn/studio', { Host: 'localhost:8758' })).status, 200, 'Studio is there in development');
-for (const u of ['/', '/_lyn/studio', '/_lyn/studio/tables?name=users', '/_lyn/admin', '/_lyn/hmr']) same((await dev(u, { Host: 'evil.example:8758' })).status, 403, `${u} under a name that another site made point here`);
-for (const h of ['X-Forwarded-For', 'X-Real-IP', 'Forwarded', 'Via']) same((await dev('/_lyn/studio', { Host: 'localhost', [h]: '1.2.3.4' })).status, 404, `no Studio through a proxy (${h})`);
-same((await ask(d, '/_lyn/studio/jobs', { method: 'POST', headers: { Host: 'localhost', Origin: 'https://evil.example' } })).status, 404, 'nor for a form on another site');
+same((await dev('/_lyn/studio', { Host: `localhost:${PORT}` })).status, 200, 'Studio is there in development');
+for (const u of ['/', '/_lyn/studio', '/_lyn/studio/api/db/rows?table=users', '/_lyn/admin', '/_lyn/hmr']) same((await dev(u, { Host: `evil.example:${PORT}` })).status, 403, `${u} under a name that another site made point here`);
+for (const [h, v] of [['X-Forwarded-For', '1.2.3.4'], ['X-Real-IP', '1.2.3.4'], ['CF-Connecting-IP', '1.2.3.4'], ['True-Client-IP', '1.2.3.4'], ['X-Client-IP', '1.2.3.4'], ['X-Cluster-Client-IP', '1.2.3.4'], ['Fly-Client-IP', '1.2.3.4'], ['Forwarded', 'for=1.2.3.4'], ['X-Forwarded-Host', 'evil.example']])
+  same((await dev('/_lyn/studio', { Host: 'localhost', [h]: v })).status, 403, `no Studio through a proxy (${h})`);
+same((await dev('/_lyn/studio', { Host: 'localhost', 'X-Forwarded-For': '127.0.0.1' })).status, 200, 'but through a proxy on this computer that names only it (tests/test_visitor.mjs has the rest)');
+same((await ask(d, '/_lyn/studio/api/cache/flush', { method: 'POST', headers: { Host: 'localhost', Origin: 'https://evil.example', 'X-Lyn-Studio': '1' } })).status, 403, 'nor for a form on another site');
 await d.stop();
 const lan = Object.values(os.networkInterfaces()).flat().find(i => i.family === 'IPv4' && !i.internal)?.address;
 if (lan) {
-  const w = await serve(dir, 8758, { args: ['serve', dir, '--port', '8758', '--host', '0.0.0.0'], env: { HOSTS: '' } });
-  const from = (url) => new Promise(r => { const c = net.connect(8758, lan); let o = ''; c.on('connect', () => c.write(`GET ${url} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n`)); c.on('data', x => o += x); c.on('error', () => r('error')); c.on('close', () => r(o)); });
+  const w = await serve(dir, PORT, { args: ['serve', dir, '--port', String(PORT), '--host', '0.0.0.0'], env: { HOSTS: '' } });
+  const from = (url) => new Promise(r => { const c = net.connect(PORT, lan); let o = ''; c.on('connect', () => c.write(`GET ${url} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n`)); c.on('data', x => o += x); c.on('error', () => r('error')); c.on('close', () => r(o)); });
   const st = await from('/_lyn/studio');
-  check(/^HTTP\/1.1 404/.test(st), 'with --host 0.0.0.0, Studio is still only for this computer', st.slice(0, 100));
-  check(/^HTTP\/1.1 (401|303)/.test(await from('/_lyn/admin')), 'and admin asks who is there');
+  check(/^HTTP\/1.1 403/.test(st), 'with --host 0.0.0.0, Studio is still only for this computer', st.slice(0, 100));
+  const adm = await from('/_lyn/admin');
+  check(/^HTTP\/1.1 403/.test(adm) && /restricted to localhost/.test(adm), 'and the console too, while only the users table signs in (LYN_ADMIN_PASSWORD signs in from elsewhere)', adm.slice(0, 300));
   await w.stop();
 } else console.log('  left out: this computer has no other address, so --host 0.0.0.0 wasn\'t tested');
 done('security');

@@ -39,13 +39,19 @@ let url_encode s =
 
 let max_fields = 1000
 
+(** The fields of a=1&b=2, the first [max_fields] of them. What comes after isn't looked at: 10 MB of & would be ten
+    million pieces *)
 let parse_query q =
-  if q = "" then []
-  else
-    List.filteri (fun i _ -> i < max_fields) (String.split_on_char '&' q)
-    |> List.filter_map (fun p ->
-           if p = "" then None
-           else match String.index_opt p '=' with Some i -> Some (url_decode (String.sub p 0 i), url_decode (String.sub p (i + 1) (String.length p - i - 1))) | None -> Some (url_decode p, ""))
+  let n = String.length q in
+  let rec go from count acc =
+    if from > n || count = max_fields then List.rev acc
+    else
+      let e = Option.value ~default:n (String.index_from_opt q from '&') in
+      let p = String.sub q from (e - from) in
+      let field () = match String.index_opt p '=' with Some i -> (url_decode (String.sub p 0 i), url_decode (String.sub p (i + 1) (String.length p - i - 1))) | None -> (url_decode p, "") in
+      go (e + 1) (count + 1) (if p = "" then acc else field () :: acc)
+  in
+  go 0 0 []
 
 (** A file someone sent: its name is only letters, digits and - _ . and what it is was read from its first bytes *)
 type upload = { name : string; kind : string; bytes : string }
@@ -53,15 +59,12 @@ type upload = { name : string; kind : string; bytes : string }
 let safe_name raw =
   let base = match String.rindex_opt (String.map (fun c -> if c = '\\' then '/' else c) raw) '/' with Some i -> String.sub raw (i + 1) (String.length raw - i - 1) | None -> raw in
   let s = String.map (fun c -> match c with 'a' .. 'z' | 'A' .. 'Z' | '0' .. '9' | '-' | '_' | '.' -> c | _ -> '_') base in
-  let strip s =
-    let n = String.length s in
-    let rec first i = if i < n && s.[i] = '.' then first (i + 1) else i in
-    let i = first 0 in
-    String.sub s i (n - i)
-  in
+  (* the dots it begins with, all at once: a visitor can send a million *)
+  let strip s = let n = String.length s in let rec dots i = if i < n && s.[i] = '.' then dots (i + 1) else i in let i = dots 0 in String.sub s i (n - i) in
   let s = strip s in
   let n = String.length s in
-  if s = "" then "file" else if n > 120 then String.sub s (n - 120) 120 |> strip else s
+  let s = if n > 120 then strip (String.sub s (n - 120) 120) else s in
+  if s = "" then "file" else s
 
 let sniff name bytes =
   let has p = String.starts_with ~prefix:p bytes in
@@ -140,18 +143,21 @@ module Request = struct
           (String.split_on_char ';' c)
 
   (** The proxies in front, by address: only what they say about the visitor is believed *)
-  let proxies = lazy (List.filter (( <> ) "") (List.map String.trim (String.split_on_char ',' (Config.string "TRUSTED_PROXIES"))))
-  let behind_proxy r = List.mem r.peer (Lazy.force proxies)
+  let proxies () = List.filter (( <> ) "") (List.map String.trim (String.split_on_char ',' (Config.string "TRUSTED_PROXIES")))
+  let behind_proxy r = List.mem r.peer (proxies ())
 
   (** The visitor's address: the last one a trusted proxy added *)
   let ip r =
     if not (behind_proxy r) then r.peer
     else
-      match header r "x-forwarded-for" with
-      | None -> r.peer
-      | Some l ->
+      (* every X-Forwarded-For line, in the order they came: a proxy may add its own after the visitor's *)
+      match List.filter_map (fun (k, v) -> if k = "x-forwarded-for" then Some v else None) r.headers with
+      | [] -> r.peer
+      | lines ->
+          let l = String.concat "," lines in
           let l = List.rev_map String.trim (String.split_on_char ',' l) in
-          (match List.find_opt (fun a -> a <> "" && not (List.mem a (Lazy.force proxies))) l with Some a when String.length a <= 45 -> a | _ -> r.peer)
+          let proxies = proxies () in
+          (match List.find_opt (fun a -> a <> "" && not (List.mem a proxies)) l with Some a when String.length a <= 45 -> a | _ -> r.peer)
 
   let https r = behind_proxy r && header r "x-forwarded-proto" = Some "https"
 
@@ -183,14 +189,19 @@ module Response = struct
 
   let is_token s = s <> "" && String.for_all (fun c -> match c with 'a' .. 'z' | 'A' .. 'Z' | '0' .. '9' | '-' | '_' -> true | _ -> false) s
 
+  (** An address goes out in ASCII: what isn't is percent-encoded, byte by byte. Any other value stays as it is, UTF-8 too. *)
+  let sent k v =
+    if String.lowercase_ascii k <> "location" || String.for_all (fun c -> c < '\128') v then v
+    else String.concat "" (List.map (fun c -> if c < '\128' then String.make 1 c else Printf.sprintf "%%%02X" (Char.code c)) (List.of_seq (String.to_seq v)))
+
   let with_header k v r =
     if not (is_token k) || breaks v then invalid_arg ("not a header: " ^ String.escaped k);
     let low = String.lowercase_ascii k in
-    { r with headers = List.filter (fun (n, _) -> String.lowercase_ascii n <> low) r.headers @ [ (k, v) ] }
+    { r with headers = List.filter (fun (n, _) -> String.lowercase_ascii n <> low) r.headers @ [ (k, sent k v) ] }
 
   let add_header k v r =
     if not (is_token k) || breaks v then invalid_arg ("not a header: " ^ String.escaped k);
-    { r with headers = r.headers @ [ (k, v) ] }
+    { r with headers = r.headers @ [ (k, sent k v) ] }
 
   let header r n = let n = String.lowercase_ascii n in List.find_map (fun (k, v) -> if String.lowercase_ascii k = n then Some v else None) r.headers
 
@@ -384,6 +395,15 @@ let send fd ~keep ~head (r : Response.t) =
   if not head && r.status <> 204 && r.status <> 304 then Buffer.add_string b r.body;
   write_all fd (Buffer.contents b)
 
+(** Lets an answer arrive before the rest of the request makes the system drop the connection, for a second at most *)
+let hang_up fd =
+  let chunk = Bytes.create 16384 in
+  try
+    Unix.shutdown fd SHUTDOWN_SEND;
+    let t = Unix.gettimeofday () +. 1. in
+    while Unix.gettimeofday () < t && (match Unix.select [ fd ] [] [] 0.3 with [], _, _ -> false | _ -> Unix.read fd chunk 0 16384 > 0) do () done
+  with Unix.Unix_error _ -> ()
+
 (** Answers connections, each in its thread, at most limits.connections at once *)
 let serve ?until socket limits (handle : Request.t -> Response.t) =
   let lock = Mutex.create () and open_ = ref 0 in
@@ -408,15 +428,23 @@ let serve ?until socket limits (handle : Request.t -> Response.t) =
                if keep then go (n + 1)
            | exception Refused (status, m) ->
                send fd ~keep:false ~head:false (Response.text ~status m);
-               (* let the answer arrive before the rest of the request makes the system drop the connection *)
-               (try Unix.shutdown fd SHUTDOWN_SEND; let t = Unix.gettimeofday () +. 1. in
-                  while Unix.gettimeofday () < t && (match Unix.select [ fd ] [] [] 0.3 with [], _, _ -> false | _ -> Unix.read fd chunk 0 16384 > 0) do () done
-                with Unix.Unix_error _ -> ())
+               hang_up fd
        in
        go 0
      with Unix.Unix_error _ | Sys_error _ -> ());
     (try Unix.close fd with Unix.Unix_error _ -> ());
     ignore (count (-1))
+  in
+  (* one too many: it is told so, by one of a few threads that no connection above the limit waits for *)
+  let leaving = ref 0 in
+  let turn_away gently fd =
+    (try
+       Unix.setsockopt_float fd SO_SNDTIMEO 1.;
+       send fd ~keep:false ~head:false (Response.text ~status:503 "Too many visitors at once: try again in a moment" |> Response.with_header "Retry-After" "2");
+       if gently then hang_up fd
+     with Unix.Unix_error _ | Sys_error _ -> ());
+    (try Unix.close fd with Unix.Unix_error _ -> ());
+    if gently then Ctx.locked lock (fun () -> decr leaving)
   in
   let stoppable = Option.value ~default:(ref false) until in
   (* a server that may stop looks up from time to time *)
@@ -426,9 +454,10 @@ let serve ?until socket limits (handle : Request.t -> Response.t) =
     match Unix.accept ~cloexec:true socket with
     | (fd, _) as c ->
         if count 1 > limits.connections then (
-          (try Unix.setsockopt_float fd SO_SNDTIMEO 1.; send fd ~keep:false ~head:false (Response.text ~status:503 "Too many visitors at once: try again in a moment" |> Response.with_header "Retry-After" "2") with Unix.Unix_error _ -> ());
-          (try Unix.close fd with Unix.Unix_error _ -> ());
-          ignore (count (-1)))
+          ignore (count (-1));
+          let gently = Ctx.locked lock (fun () -> !leaving < 32 && (incr leaving; true)) in
+          if not gently then turn_away false fd
+          else try ignore (Thread.create (turn_away true) fd) with _ -> Ctx.locked lock (fun () -> decr leaving); turn_away false fd)
         else ( try ignore (Thread.create connection c) with _ -> (try Unix.close fd with Unix.Unix_error _ -> ()); ignore (count (-1)))
     | exception Unix.Unix_error ((EINTR | ECONNABORTED), _, _) -> ()
     | exception Unix.Unix_error ((EMFILE | ENFILE), _, _) -> Log.warn "too many open files"; Thread.delay 0.05

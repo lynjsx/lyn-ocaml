@@ -2,4 +2,5 @@
  (name main)
  (public_name lyno)
  (package lyn_ocaml)
- (libraries lyn lyn_compiler unix threads.posix))
+ (libraries lyn lyn_compiler unix threads.posix)
+ (instrumentation (backend bisect_ppx)))

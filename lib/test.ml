@@ -18,7 +18,7 @@ let as_user u f = let before = !who in who := Some u; Fun.protect ~finally:(fun 
 
 let send ?(headers = []) ?(body = "") meth path =
   let r = Http.Request.make ~headers:(("host", "localhost") :: headers) ~body meth path in
-  Ctx.run (fun _ -> Request.Slot.set r; (match !who with Some u -> Auth.Slot.set (Some u) | None -> ()); Page.guarded r path (fun () -> Server.dispatch r))
+  Ctx.run (fun _ -> Request.Slot.set r; (match !who with Some u -> Auth.Slot.set (Some u) | None -> ()); Server.through_middlewares r)
 
 let get path = send ~headers:[ ("accept", "text/html") ] "GET" path
 let post path fields = send ~headers:[ ("content-type", "application/x-www-form-urlencoded") ] ~body:(String.concat "&" (List.map (fun (k, v) -> Http.url_encode k ^ "=" ^ Http.url_encode v) fields)) "POST" path

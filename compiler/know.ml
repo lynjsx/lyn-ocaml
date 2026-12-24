@@ -46,6 +46,24 @@ let rec applied e =
   | Infix ("@@", i, f, x) -> ( match applied (bare f) with Some (g, args) -> Some (g, args @ [ (Plain, i, x) ]) | None -> Some (f, [ (Plain, i, x) ]))
   | _ -> None
 
+let distance a b =
+  (* how many letters are other, missing, too many or swapped, for "did you mean" *)
+  let la = String.length a and lb = String.length b in
+  if la = 0 then lb
+  else if lb = 0 then la
+  else if la > 24 || lb > 24 then 99
+  else (
+    let d = Array.make_matrix (la + 1) (lb + 1) 0 in
+    for i = 0 to la do d.(i).(0) <- i done;
+    for j = 0 to lb do d.(0).(j) <- j done;
+    for i = 1 to la do
+      for j = 1 to lb do
+        d.(i).(j) <- min (min (d.(i).(j - 1) + 1) (d.(i - 1).(j) + 1)) (d.(i - 1).(j - 1) + if a.[i - 1] = b.[j - 1] then 0 else 1);
+        if i > 1 && j > 1 && a.[i - 1] = b.[j - 2] && a.[i - 2] = b.[j - 1] then d.(i).(j) <- min d.(i).(j) (d.(i - 2).(j - 2) + 1)
+      done
+    done;
+    d.(la).(lb))
+
 let is_event n = String.length n > 2 && n.[0] = 'o' && n.[1] = 'n' && Lexer.is_cap n.[2]
 let is_fun e = match (bare e).d with Fun _ | Function _ -> true | _ -> false
 

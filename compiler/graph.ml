@@ -16,19 +16,6 @@ let strs l = J.Arr (List.map str l)
 (** The text an expression was written as *)
 let text (u : unit_) (e : expr) = String.trim (String.sub u.src e.s (max 0 (e.e - e.s)))
 
-(** Where `let Name` stands: the line of the name, not of the annotations before it *)
-let name_line (u : unit_) (i : Items.item) name =
-  let rec go from =
-    match Lexer.find u.src from name with
-    | Some k when k < i.stop ->
-        let before = String.trim (String.sub u.src i.start (k - i.start)) in
-        let ends w = String.length before >= String.length w && String.sub before (String.length before - String.length w) (String.length w) = w in
-        let whole = k + String.length name >= String.length u.src || not (Lexer.is_id u.src.[k + String.length name]) in
-        if whole && (ends "let" || ends "and" || ends "rec") then k else go (k + 1)
-    | _ -> i.start
-  in
-  line_of u.starts (go i.start)
-
 (** A component's props: its labelled parameters, in the order they are written *)
 let props (c : Items.component) u =
   List.filter_map
@@ -147,11 +134,11 @@ let make root =
   of_project t
 
 (** Where `lyno serve` keeps it for Studio *)
-let file = ".lyn-cache/graph.json"
+let file root = Filename.concat (Project.cache_dir root) "graph.json"
 
 let write root =
   let j = try make root with e -> J.Obj [ ("error", str ("The component graph couldn't be made: " ^ Printexc.to_string e)) ] in
-  let p = Filename.concat root file in
+  let p = file root in
   Lyn.Sql.mkdir (Filename.dirname p);
   let tmp = p ^ ".new" in
   let oc = open_out_bin tmp in

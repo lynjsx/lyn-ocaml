@@ -1,7 +1,7 @@
 // lyno new, and the app it makes: checked, tested, built, and used in a browser; and a schedule that comes due
 import fs from 'node:fs';
 import path from 'node:path';
-import { TMP, app, ask, check, chrome, done, run, rpc, same, serve, sleep } from './lib.mjs';
+import { TMP, app, ask, check, chrome, done, run, rpc, same, serve, sleep, freePort } from './lib.mjs';
 
 const dir = path.join(TMP, 'new-app');
 fs.rmSync(dir, { recursive: true, force: true });
@@ -22,9 +22,9 @@ const ticks = app('ticks', {
   'ui/pages/index.lyno': `[@route "GET", "/"]\nlet Index () = <p>ticks</p>\n`,
   'data/.keep': '',
 });
-const s = await serve(dir, 8751, { env: { DATABASE: ':memory:' } });
-const clock = await serve(ticks, 8752, { env: { DATABASE: ':memory:' }, cwd: ticks });
-const c = await chrome(8753);
+const s = await serve(dir, await freePort(), { env: { DATABASE: ':memory:' } });
+const clock = await serve(ticks, await freePort(), { env: { DATABASE: ':memory:' }, cwd: ticks });
+const c = await chrome(await freePort());
 if (c) {
   const p = await c.page();
   await p.go(s.base + '/');

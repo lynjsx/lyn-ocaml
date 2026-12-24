@@ -182,7 +182,7 @@ let parse_hex4 p =
   if p.pos + 4 > p.len then Error "Truncated unicode escape"
   else
     let sub = String.sub p.src p.pos 4 in
-    match int_of_string_opt ("0x" ^ sub) with
+    match if String.contains sub '_' then None else int_of_string_opt ("0x" ^ sub) with (* (OCaml's numbers may have a _) *)
     | Some n -> p.pos <- p.pos + 4; Ok n
     | None -> Error ("Invalid unicode escape: " ^ sub)
 
@@ -221,10 +221,14 @@ let parse_string p =
                         p.pos <- p.pos + 2;
                         match parse_hex4 p with
                         | Error msg -> Error msg
+                        | Ok lo when lo < 0xDC00 || lo > 0xDFFF ->
+                            (* half a pair, and then a character of its own *)
+                            Buffer.add_utf_8_uchar buf Uchar.rep;
+                            p.pos <- p.pos - 6;
+                            loop ()
                         | Ok lo ->
                             let full = 0x10000 + (((code - 0xD800) lsl 10) lor (lo - 0xDC00)) in
-                            if Uchar.is_valid full then Buffer.add_utf_8_uchar buf (Uchar.of_int full)
-                            else Buffer.add_utf_8_uchar buf Uchar.rep;
+                            Buffer.add_utf_8_uchar buf (Uchar.of_int full);
                             loop ())
                       else (
                         if Uchar.is_valid code then Buffer.add_utf_8_uchar buf (Uchar.of_int code)
@@ -238,27 +242,19 @@ let parse_string p =
 
 let parse_number p =
   let start = p.pos in
-  if p.pos < p.len && p.src.[p.pos] = '-' then p.pos <- p.pos + 1;
-  let is_float = ref false in
-  while p.pos < p.len && p.src.[p.pos] >= '0' && p.src.[p.pos] <= '9' do p.pos <- p.pos + 1 done;
-  if p.pos < p.len && p.src.[p.pos] = '.' then (
-    is_float := true;
-    p.pos <- p.pos + 1;
-    while p.pos < p.len && p.src.[p.pos] >= '0' && p.src.[p.pos] <= '9' do p.pos <- p.pos + 1 done);
-  if p.pos < p.len && (p.src.[p.pos] = 'e' || p.src.[p.pos] = 'E') then (
-    is_float := true;
-    p.pos <- p.pos + 1;
-    if p.pos < p.len && (p.src.[p.pos] = '+' || p.src.[p.pos] = '-') then p.pos <- p.pos + 1;
-    while p.pos < p.len && p.src.[p.pos] >= '0' && p.src.[p.pos] <= '9' do p.pos <- p.pos + 1 done);
+  let at c = p.pos < p.len && p.src.[p.pos] = c and skip () = p.pos <- p.pos + 1 in
+  let digits () = (* whether there is one at least *)
+    let from = p.pos in
+    while p.pos < p.len && p.src.[p.pos] >= '0' && p.src.[p.pos] <= '9' do skip () done;
+    p.pos > from
+  in
+  if at '-' then skip ();
+  let whole = if at '0' then (skip (); true) else digits () in (* 01 isn't a number *)
+  let fraction = (not (at '.')) || (skip (); digits ()) in
+  let exponent = (not (at 'e' || at 'E')) || (skip (); if at '+' || at '-' then skip (); digits ()) in
   let sub = String.sub p.src start (p.pos - start) in
-  if not !is_float then
-    match Int64.of_string_opt sub with
-    | Some i -> Ok (Int i)
-    | None -> (match Float.of_string_opt sub with Some f -> Ok (Float f) | None -> Error ("Invalid number: " ^ sub))
-  else
-    match Float.of_string_opt sub with
-    | Some f -> Ok (Float f)
-    | None -> Error ("Invalid float: " ^ sub)
+  if not (whole && fraction && exponent) then Error ("Invalid number: " ^ sub)
+  else match Int64.of_string_opt sub with Some i -> Ok (Int i) | None -> Ok (Float (float_of_string sub))
 
 let rec parse_value p depth =
   if depth > max_depth then Error "JSON maximum nesting depth (64) exceeded"

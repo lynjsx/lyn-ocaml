@@ -1,6 +1,13 @@
 {
-  "name": "site",
-  "title": "Tea shop",
+  "name": "Tea shop",
   "version": "0.1.0",
-  "styles": ["/site.css"]
+  "styles": ["/site.css"],
+  "pages": "ui/pages",
+  "components": "ui/components",
+  "public": "public",
+  "cache": ".lyn-cache",
+  "navigation": "spa",
+  "database": "database/app.sqlite",
+  "migrations": "database/migrations",
+  "port": 8080
 }

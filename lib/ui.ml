@@ -329,30 +329,37 @@ and element b tag attrs kids after =
     | None when tag = "textarea" || tag = "pre" ->
         (* the parser drops a line break right after these tags *)
         Buffer.add_char b '\n';
-        (match List.assoc_opt "value" attrs with Some (Str s) when tag = "textarea" -> Buffer.add_string b (Html.escape s) | _ -> List.iter (write b) kids)
-    | None when tag = "select" ->
-        let chosen = match List.assoc_opt "value" attrs with Some (Str v) -> Some v | _ -> None in
-        List.iter (write b) (List.map (choose chosen) kids)
+        (match List.assoc_opt "value" attrs with Some v when tag = "textarea" -> Buffer.add_string b (Html.escape (value_text v)) | _ -> List.iter (write b) kids)
+    | None when tag = "select" -> (
+        match List.assoc_opt "value" attrs with
+        | Some v -> let wanted = ref (Some (value_text v)) in List.iter (fun n -> write b (choose wanted n)) kids
+        | None -> List.iter (write b) kids)
     | None -> List.iter (write b) kids);
     after b;
     Buffer.add_string b "</"; Buffer.add_string b tag; Buffer.add_char b '>')
 
-(** <select value={x}>: the option that says x is the one shown *)
-and choose chosen n =
-  match (chosen, n) with
-  | None, _ -> n
-  | Some v, El ("option", attrs, kids) ->
-      let mine = match List.assoc_opt "value" attrs with Some (Str s) -> s | _ -> String.concat "" (List.map plain_text kids) in
-      if mine = v then El ("option", attrs @ [ ("selected", Bool true) ], kids) else n
-  | _, El ("optgroup", attrs, kids) -> El ("optgroup", attrs, List.map (choose chosen) kids)
-  | _, Frag l -> Frag (List.map (choose chosen) l)
-  | _, Marked (i, n) -> Marked (i, choose chosen n)
-  | _ -> n
+(** What value={x} of a <textarea> or <select> is as a text, as the browser writes it *)
+and value_text = function Str s -> s | Bool true -> "1" | Bool false | Nothing -> ""
+
+(** <select value={x}>: the first option that says x is the one shown, and no other, whatever is written on it *)
+and choose wanted n =
+  match n with
+  | El ("option", attrs, kids) ->
+      let mine = match List.assoc_opt "value" attrs with Some (Str s) -> s | Some (Bool _) -> "" | _ -> String.trim (String.concat "" (List.map plain_text kids)) in
+      let attrs = List.filter (fun (n, _) -> String.lowercase_ascii n <> "selected") attrs in
+      if !wanted = Some mine then (wanted := None; El ("option", attrs @ [ ("selected", Bool true) ], kids)) else El ("option", attrs, kids)
+  | El ("optgroup", attrs, kids) -> El ("optgroup", attrs, List.map (choose wanted) kids)
+  | Frag l -> Frag (List.map (choose wanted) l)
+  | Marked (i, n) -> Marked (i, choose wanted n)
+  | Island (i, n) -> Island (i, choose wanted n)
+  | Plain (i, n) -> Plain (i, choose wanted n)
+  | n -> n
 
 and plain_text = function
   | Txt s | Text_slot (_, s) -> s
   | Frag l -> String.concat "" (List.map plain_text l)
   | Marked (_, n) -> plain_text n
+  | El (_, _, l) -> String.concat "" (List.map plain_text l)
   | _ -> ""
 
 let to_html n = let b = Buffer.create 1024 in write b n; Buffer.contents b

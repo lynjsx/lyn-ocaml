@@ -7,16 +7,59 @@
   (flags (:standard -O2))
   (names lyn_stubs))
  (c_library_flags (-lsqlite3))
+ ;; make coverage only (dune build --instrument-with bisect_ppx): an app never has it
+ (instrumentation (backend bisect_ppx))
  (flags (:standard -w -a+8+26-32-34-69)))
 
-; Studio's component graph view: lib/studio-graph.js, the same file in every Lyn port, as a string
+;; The pages of Studio and the Admin Console: lib/ui/*, the same files in every Lyn port (lyn-php's src/Dev/ui), as
+;; strings. Never change them here: change lyn-php's and copy them again (docs/studio-api.md).
 (rule
- (targets studio_graph.ml)
- (deps studio-graph.js)
+ (targets shared_ui.ml)
+ (deps ui/studio.html ui/studio-graph.js ui/admin.html ui/admin-login.html ui/admin-forbidden.html)
  (action
   (with-stdout-to
    %{targets}
    (progn
-    (echo "(* Made by lib/dune from lib/studio-graph.js: change that, not this *)\nlet text = {lyngraph|")
-    (cat studio-graph.js)
-    (echo "|lyngraph}\n")))))
+    (echo "(* Made by lib/dune from lib/ui/*: change those, not this *)\n")
+    (echo "let studio = {lynui|")
+    (cat ui/studio.html)
+    (echo "|lynui}\nlet studio_graph = {lynui|")
+    (cat ui/studio-graph.js)
+    (echo "|lynui}\nlet admin = {lynui|")
+    (cat ui/admin.html)
+    (echo "|lynui}\nlet admin_login = {lynui|")
+    (cat ui/admin-login.html)
+    (echo "|lynui}\nlet admin_forbidden = {lynui|")
+    (cat ui/admin-forbidden.html)
+    (echo "|lynui}\n")))))
+
+;; The Admin Console's Docs tab, in OCaml: lib/admin-docs.json (lyn-php's src/Admin/admin-docs.json, translated)
+(rule
+ (targets admin_docs.ml)
+ (deps admin-docs.json)
+ (action
+  (with-stdout-to
+   %{targets}
+   (progn
+    (echo "(* Made by lib/dune from lib/admin-docs.json: change that, not this *)\nlet text = {lyndocs|")
+    (cat admin-docs.json)
+    (echo "|lyndocs}\n")))))
+
+;; The UI kit that Studio adds to an app (ui/components): lib/kit/*.lyno
+(rule
+ (targets kit_files.ml)
+ (deps kit/data_table.lyno kit/pagination.lyno kit/virtual_list.lyno kit/crud_panel.lyno)
+ (action
+  (with-stdout-to
+   %{targets}
+   (progn
+    (echo "(* Made by lib/dune from lib/kit/*.lyno: change those, not this *)\n")
+    (echo "let data_table = {lynkit|")
+    (cat kit/data_table.lyno)
+    (echo "|lynkit}\nlet pagination = {lynkit|")
+    (cat kit/pagination.lyno)
+    (echo "|lynkit}\nlet virtual_list = {lynkit|")
+    (cat kit/virtual_list.lyno)
+    (echo "|lynkit}\nlet crud_panel = {lynkit|")
+    (cat kit/crud_panel.lyno)
+    (echo "|lynkit}\n")))))

@@ -118,6 +118,9 @@ let attribute src i =
   in
   go i 0
 
+(** The annotations that are Lyn's *)
+let lyn_names = [ "server"; "route"; "endpoint"; "job"; "schedule"; "admin"; "auth"; "permission"; "role"; "rate_limit"; "public" ]
+
 (** Past white space, comments and (unless attrs is false) annotations *)
 let rec skip ?(attrs = true) src i =
   if i >= String.length src then i
@@ -125,6 +128,23 @@ let rec skip ?(attrs = true) src i =
   else if at src i "(*" && not (at src i "(*)") then skip ~attrs src (comment src i)
   else if attrs && at src i "[@" then skip ~attrs src (attribute src i)
   else i
+
+(** One of Lyn's annotations between a and b, inside an expression: OCaml takes it there and does nothing with it, so a
+    guard would look as if it were one *)
+let refuse_annotation src a b =
+  let rec go i =
+    let i = skip ~attrs:false src i in
+    if i < b && at src i "[@" then (
+      let stop = attribute src i in
+      let rec first k = if k < stop && (src.[k] = '@' || src.[k] = '[' || is_space src.[k]) then first (k + 1) else k in
+      let from = first i in
+      let rec last k = if k < stop && (is_id src.[k] || src.[k] = '.') then last (k + 1) else k in
+      let n = String.sub src from (last from - from) in
+      let n = if String.length n > 4 && String.sub n 0 4 = "lyn." then String.sub n 4 (String.length n - 4) else n in
+      if List.mem n lyn_names then mistake i "[@%s] does nothing here: it belongs above the function, or right after its `let`" n;
+      go stop)
+  in
+  go a
 
 let number src i =
   let n = String.length src in

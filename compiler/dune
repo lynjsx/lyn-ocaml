@@ -2,4 +2,5 @@
  (name lyn_compiler)
  (public_name lyn_ocaml.compiler)
  (libraries lyn unix threads.posix)
+ (instrumentation (backend bisect_ppx))
  (flags (:standard -w -a+8+26-32)))
