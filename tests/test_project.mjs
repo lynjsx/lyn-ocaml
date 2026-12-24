@@ -26,7 +26,7 @@ for (const navigation of ['spa', 'ssr', 'full']) {
 
 // a cache folder with other files in it, as the app's own is with "cache": ".": a build deletes only what lyno compiled
 {
-  const own = { '.shared/build/Server.key': '-----BEGIN PRIVATE KEY-----', '.shared/build/Server.o': 'mine', '.shared/build/Notes.types': 'mine', '.shared/build/Short.key': 'a1b2', '.shared/build/notes.txt': 'mine', '.shared/studio/mail/list.json': '[]' };
+  const own = { '.shared/build/Server.key': '-----BEGIN PRIVATE KEY-----', '.shared/build/Server.o': 'mine', '.shared/build/Notes.types': 'mine', '.shared/build/Short.key': 'a1b2', '.shared/build/Secret.key': 'z'.repeat(32), '.shared/build/notes.txt': 'mine', '.shared/studio/mail/list.json': '[]' };
   const dir = app('project-own-cache', { ...index, 'ui/pages/gone.lyno': '[@route "GET", "/gone"]\nlet Gone () = <p>gone</p>\n', ...own }, { cache: '.shared' });
   same((await lyno('check', dir)).out.trim(), 'No mistakes', 'a shared cache folder');
   const made = f => fs.existsSync(path.join(dir, '.shared/build', `Ui__Pages__Gone.${f}`)), first = made('key') && made('types') && made('o');

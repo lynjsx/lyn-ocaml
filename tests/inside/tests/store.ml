@@ -97,17 +97,19 @@ let () = Test.case "mails: a failed one without words, files that aren't mails, 
       Test.same (List.length (A.mails ())) 2;
       (* a half-written file goes after a minute; one that Lyn didn't name stays, however old *)
       let half = "0123456789ab.tmp" and old = "ba9876543210.tmp" in
-      let theirs = [ "draft.tmp"; "list.json" ] in
+      let theirs = [ "aaaaaaaaaaaaaaaa-01234567.json"; "draft.tmp"; "list.json"; "zzzzzzzzzzzz.tmp" ] in
       List.iter (fun n -> write (dir / n) "x") (half :: old :: theirs);
       List.iter (fun n -> Unix.utimes (dir / n) 1000. 1000.) (old :: theirs);
       ignore (A.mails ());
-      Test.same (List.sort compare (List.map Filename.basename (A.files dir ".tmp"))) [ half; "draft.tmp" ];
+      Test.same (List.sort compare (List.map Filename.basename (A.files dir ".tmp"))) [ half; "draft.tmp"; "zzzzzzzzzzzz.tmp" ];
       (* also one of what isn't a mail *)
       let studio = root / "studio" in
       write (studio / old) "x"; write (studio / half) "x";
       Unix.utimes (studio / old) 1000. 1000.;
+      (* (another process took it away in the meantime) *)
+      Unix.symlink (root / "nowhere") (studio / "cccccccccccc.tmp");
       Test.same (List.length (A.mails ())) 2;
-      Test.same (List.map Filename.basename (A.files studio ".tmp")) [ half ];
+      Test.same (List.map Filename.basename (A.files studio ".tmp")) [ half; "cccccccccccc.tmp" ];
       A.clear_mails ();
       Test.same (List.sort compare (Array.to_list (Sys.readdir dir))) theirs;
       List.iter (fun n -> Sys.remove (dir / n)) theirs;
