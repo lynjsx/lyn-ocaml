@@ -62,12 +62,21 @@ let files dir ending =
 
 let remove f = try Sys.remove f with Sys_error _ -> ()
 
+(** Those of them that Lyn named: a mail, or one that is being written. The cache folder can be one that others use too *)
+let ours dir ending =
+  let is p s = String.for_all p s and digit = function '0' .. '9' -> true | _ -> false and hex = function '0' .. '9' | 'a' .. 'f' -> true | _ -> false in
+  List.filter
+    (fun f ->
+      let n = Filename.remove_extension (Filename.basename f) in
+      if ending = ".tmp" then String.length n = 12 && is hex n else String.length n = 25 && is digit (String.sub n 0 16) && n.[16] = '-' && is hex (String.sub n 17 8))
+    (files dir ending)
+
 (** 16 digits of microseconds: names sort by time *)
 let stamp at = Printf.sprintf "%016.0f-" (Float.round (at *. 1e6))
 
 (* ---- whether anything is kept ---- *)
 
-let clear_in root = List.iter remove (files (root / "studio" / "mail") ".json" @ files (root / "studio" / "mail") ".tmp")
+let clear_in root = List.iter remove (ours (root / "studio" / "mail") ".json" @ ours (root / "studio" / "mail") ".tmp")
 
 (** The store's cache folder, or None when this process keeps nothing (which includes: any more) *)
 let keeping () =
@@ -103,7 +112,7 @@ let prune root =
   let dir = root / "studio" / "mail" in
   let now = Unix.gettimeofday () in
   (* of a process that died while it wrote *)
-  List.iter (fun f -> match Unix.stat f with { st_mtime; _ } when st_mtime < now -. 60. -> remove f | _ -> () | exception Unix.Unix_error _ -> ()) (files dir ".tmp" @ files (root / "studio") ".tmp");
+  List.iter (fun f -> match Unix.stat f with { st_mtime; _ } when st_mtime < now -. 60. -> remove f | _ -> () | exception Unix.Unix_error _ -> ()) (ours dir ".tmp" @ ours (root / "studio") ".tmp");
   let oldest = stamp (now -. seconds) in
   let rec go n bytes = function
     | [] -> []
@@ -111,7 +120,7 @@ let prune root =
         let bytes = bytes + (try (Unix.stat f).st_size with Unix.Unix_error _ -> 0) in
         if n >= most_mails || bytes > mail_bytes || Filename.basename f < oldest then (remove f; go n bytes rest) else f :: go (n + 1) bytes rest
   in
-  go 0 0 (List.rev (files dir ".json"))
+  go 0 0 (List.rev (ours dir ".json"))
 
 let short s = Mask.cut characters (fst (Mask.start (4 * characters) s))
 

@@ -17,6 +17,14 @@ lyno check && lyno test
 
 Before 1.0 a version may change how something is written. This page will say what and how.
 
+## 0.4.0
+
+- **An unknown command or option is an error**, and so is one word too many.
+- **`lyno new`** makes an app with a sign-in; `--minimal` makes one page. It also takes an empty folder that is there.
+- **Studio's "Create CRUD"** writes a migration for a new table; the SQL stood in the page before. A page that is made anew keeps what it had.
+  For the table of the accounts it makes a page for the role `admin`, and says so when lyn.json has no such role.
+- `lyno migrate --rollback` goes on working. So do your migration files, whatever their names.
+
 ## 0.3.0
 
 Most apps need only their port in lyn.json, or nothing. Studio and the Admin Console are the pages every Lyn port shares, with all their tabs. Studio's

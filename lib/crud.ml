@@ -198,8 +198,11 @@ let input { name; kind; null; _ } =
 (* Names of OCaml's own types: a row of the table "lists" is a list_row *)
 let taken = [ "int"; "float"; "bool"; "string"; "list"; "option"; "unit"; "char"; "array"; "bytes"; "exn"; "result"; "ref" ]
 
-(** made: the OCaml that makes the table (none for one that is there); left: its columns that the page doesn't have, and why *)
-let page ~file ~table ~component ~fields ~virtual_ ~auth ~made ~left =
+(** Who may open the page and call its functions *)
+type access = Everybody | Signed_in | Admins
+
+(** made: the OCaml that makes the table, in a page of an earlier version that is written anew (new tables have a migration); left: its columns that the page doesn't have, and why *)
+let page ~file ~table ~component ~fields ~virtual_ ~access ~made ~left =
   if not (is_name table) then failwith (Printf.sprintf "%S isn't a name for a table" table);
   let fields = List.filter (fun f -> f.name <> "id") fields in
   List.iter
@@ -214,8 +217,8 @@ let page ~file ~table ~component ~fields ~virtual_ ~auth ~made ~left =
   let found_type = table ^ "_found" in
   let list_fn = "list_" ^ table and save_fn = "save_" ^ one and delete_fn = "delete_" ^ one in
   let title = label table and one_label = String.capitalize_ascii (String.concat " " (String.split_on_char '_' one)) in
-  let guard = if auth then "[@auth]" else "[@public]" in
-  let write_guard limit = if auth then "[@auth]" else Printf.sprintf "[@public] [@rate_limit %d, 60]" limit in
+  let guard = match access with Everybody -> "[@public]" | Signed_in -> "[@auth]" | Admins -> "[@role \"admin\"]" in
+  let write_guard limit = if access <> Everybody then guard else Printf.sprintf "[@public] [@rate_limit %d, 60]" limit in
   let per_page = if virtual_ then 1000 else 15 in
   let b = Buffer.create 16384 in
   let p fmt = Printf.bprintf b fmt in
@@ -225,7 +228,7 @@ let page ~file ~table ~component ~fields ~virtual_ ~auth ~made ~left =
   p "(* %s: made by Lyn's CRUD generator. The rows of the table %s at /%s: %s, a form to create and edit\n" file table table
     (if virtual_ then "a list that puts only the rows in view into the page, with search and sorting" else "search, sorting and pages");
   p "   them, and delete. Search, sorting and %s are done by SQL. It is yours to change. *)\n\n" (if virtual_ then "the first 1000 rows" else "pages");
-  if auth then p "(* [@auth]: whoever is signed in may see and change every row. Put the owner into the WHERE if rows are someone's. *)\n\n";
+  if access = Signed_in then p "(* [@auth]: whoever is signed in may see and change every row. Put the owner into the WHERE if rows are someone's. *)\n\n";
   if left <> [] then p "(* Columns of the table that this page leaves out:\n%s *)\n\n" (sep "\n" (List.map (fun (n, why) -> Printf.sprintf "   %s: %s" (in_comment n) why) left));
   if made <> "" then p "%s\n\n" made;
   p "type %s = { id : int%s }\n\n" row_type (sep "" (List.map (fun f -> Printf.sprintf "; %s : %s%s" (ml f.name) (ml_type f.kind) (if f.null then " option" else "")) fields));
@@ -304,7 +307,7 @@ let page ~file ~table ~component ~fields ~virtual_ ~auth ~made ~left =
   p "let button = \"padding:4px 9px;border:1px solid #cbd5e1;border-radius:5px;background:#fff;cursor:pointer\"\n";
   p "let danger = \"padding:4px 9px;border:1px solid #fecdd3;border-radius:5px;background:#fff1f2;color:#be123c;cursor:pointer\"\n";
   p "let head = \"padding:10px 14px;text-align:left;cursor:pointer;user-select:none;color:#475569\"\n\n";
-  p "[@route \"GET\", \"/%s\"]%s\n" table (if auth then " [@auth]" else "");
+  p "[@route \"GET\", \"/%s\"]%s\n" table (if access = Everybody then "" else " " ^ guard);
   p "let %s () =\n" component;
   p "  let found = state (%s \"\" \"id\" \"DESC\" 1 %d) in\n" list_fn per_page;
   p "  let per_page = state %d in\n" per_page;
@@ -434,15 +437,10 @@ let page ~file ~table ~component ~fields ~virtual_ ~auth ~made ~left =
   p "    </section>\n  </main>\n";
   Buffer.contents b
 
-(** The OCaml that makes a new table *)
+(** The migration that makes a new table *)
 let making table fields =
-  Printf.sprintf "let () =\n  Sql.migrate\n    [ ( \"crud_%s_001\",\n        \"CREATE TABLE IF NOT EXISTS %s (id INTEGER PRIMARY KEY%s)\" ) ]" table (quoted table)
-    (String.concat "" (List.map (fun f -> ", " ^ quoted f.name ^ " " ^ sql_type f.kind) fields))
-
-(** The page of a new table *)
-let source ~file ~table ~component ~fields ~virtual_ ~auth =
-  let fields = List.map new_field (List.filter (fun (n, _) -> n <> "id") fields) in
-  page ~file ~table ~component ~fields ~virtual_ ~auth ~made:(making table fields) ~left:[]
+  Printf.sprintf "CREATE TABLE \"%s\" (\n    id INTEGER PRIMARY KEY%s\n);\n\n-- down\nDROP TABLE \"%s\";\n" table
+    (String.concat "" (List.map (fun f -> Printf.sprintf ",\n    \"%s\" %s" f.name (sql_type f.kind)) fields)) table
 
 let kind_of name ty =
   let has w = Http.find ty w 0 <> None in
@@ -486,7 +484,7 @@ let of_table ?named table (cols : Json.t list) =
         else Left (field c (kind_of n ty)) in
       List.partition_map sort cols
 
-type made = { path : string; component : string; table : string; route : string; left : (string * string) list }
+type made = { path : string; component : string; table : string; route : string; left : (string * string) list; migration : string (* "" for a table that is there *) }
 
 (* A page of the generator's that is written anew keeps what made its table: on another computer nothing else does *)
 let kept_making path =
@@ -498,20 +496,21 @@ let kept_making path =
       | Some i -> ( match Http.find text "\n\n" i with Some e -> String.sub text i (e - i) | None -> ""))
 
 (** Writes ui/pages/<table>.lyno or .lml (pages: lyn.json's "pages"). columns: those of the table, when it is there. *)
-let generate ~pages ~table ?columns ?fields ~virtual_ ~auth ~force () =
+let generate ~pages ~table ?columns ?fields ~virtual_ ~access ?(overwrite = "tick \"overwrite\" to replace it") ~force () =
   let component = component_of table in
   let path = Source_file.target ~ext:App.it.extension pages table in
   (match Unix.lstat path with
    | { st_kind = S_LNK; _ } -> failwith (path ^ " is a symbolic link; not writing through it")
-   | _ -> if not force then failwith (Printf.sprintf "%s is there already (tick \"overwrite\" to replace it)" path)
+   | _ -> if not force then failwith (Printf.sprintf "%s is there already (%s)" path overwrite)
    | exception Unix.Unix_error (ENOENT, _, _) -> ());
   let named = match fields with Some (_ :: _ as f) -> Some f | _ -> None in
   let fields, left, made =
     match columns with
     | Some c -> let f, l = of_table ?named table c in (f, l, kept_making path)
-    | None -> let f = List.map new_field (Option.value ~default:[ ("name", "string") ] named) in (f, [], making table f)
+    | None -> (List.map new_field (Option.value ~default:[ ("name", "string") ] named), [], "")
   in
-  let text = page ~file:("ui/pages/" ^ Filename.basename path) ~table ~component ~fields ~virtual_ ~auth ~made ~left in
+  let text = page ~file:("ui/pages/" ^ Filename.basename path) ~table ~component ~fields ~virtual_ ~access ~made ~left in
   Sql.mkdir pages;
+  let migration = if columns <> None then "" else Migration_file.write App.it.migrations ("create_" ^ table) (making table fields) in
   Out_channel.with_open_bin path (fun oc -> output_string oc text);
-  { path; component = Ui_kit.module_path pages ^ "." ^ String.capitalize_ascii table ^ "." ^ component; table; route = "/" ^ table; left }
+  { path; component = Ui_kit.module_path pages ^ "." ^ String.capitalize_ascii table ^ "." ^ component; table; route = "/" ^ table; left; migration }

@@ -43,6 +43,8 @@ let sign_out () = Auth.logout ()
 
 [@route "GET", "/login"]
 let Login ?(next = "/") () =
+  (* only to a page of this app: anybody can write a link to /login?next=... *)
+  let next = if String.starts_with ~prefix:"/" next && not (String.starts_with ~prefix:"//" next) && String.for_all (fun c -> c > ' ' && c <> '\\') next then next else "/" in
   let error = state "" in
   let send e =
     Event.prevent e;

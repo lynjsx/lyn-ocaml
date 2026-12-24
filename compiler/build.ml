@@ -166,14 +166,19 @@ let locked dir f =
   Option.iter (fun fd -> try Unix.lockf fd F_LOCK 0 with Unix.Unix_error _ -> ()) fd;
   Fun.protect ~finally:(fun () -> Option.iter Unix.close fd; Mutex.unlock building) f
 
-(* What was compiled of a file that is gone would still be found by the others *)
+(* What was compiled of a file that is gone would still be found by the others. Only what lyno compiled: with "cache": "."
+   the folder is the app's own build/, where Server.key can be a real key. Lyno's begin with a hash, and a .key has no more *)
+let made_here f =
+  match read_file f with
+  | s -> (String.length s = 32 || (String.length s > 32 && Filename.extension f = ".types")) && String.for_all (function '0' .. '9' | 'a' .. 'f' -> true | _ -> false) (String.sub s 0 32)
+  | exception Sys_error _ -> false
+
 let forget_gone dir names =
   let ours n = List.mem n names || List.mem n [ "Start__"; "Main__"; "Tests__" ] || String.starts_with ~prefix:"Test__" n in
   Array.iter
     (fun f ->
       let n = Filename.remove_extension f in
-      (* (only what lyno compiled has a key beside it) *)
-      if List.mem (Filename.extension f) [ ".key"; ".types" ] && n <> "" && Lexer.is_cap n.[0] && not (ours n) then
+      if List.mem (Filename.extension f) [ ".key"; ".types" ] && n <> "" && Lexer.is_cap n.[0] && (not (ours n)) && made_here (Filename.concat dir f) then
         List.iter (fun e -> try Sys.remove (Filename.concat dir (n ^ e)) with Sys_error _ -> ()) [ ".cmi"; ".cmx"; ".o"; ".cmo"; ".ml"; ".types"; ".key" ])
     (try Sys.readdir dir with Sys_error _ -> [||])
 

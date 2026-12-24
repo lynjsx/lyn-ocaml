@@ -32,6 +32,8 @@ try {
   const far = await crud({ model: 'far_ids' });
   check(far.status >= 400 && /ids past 9007199254740991/.test(far.json.error), 'ids that a browser rounds: no page, it would change another row', far.json);
   const posts = await crud({ model: 'BlogPost', fields: 'title:string, body:text, views:int, rating:float, live:bool, published:date, contact:email, type:string, end, id:int' });
+  const migration = 'database/migrations/' + fs.readdirSync(path.join(dir, 'database/migrations')).find(f => f.endsWith('_create_blog_posts.sql'));
+  check(/^database\/migrations\/\d{4}_\d\d_\d\d_\d{6}_create_blog_posts\.sql$/.test(migration) && fs.readFileSync(path.join(dir, migration), 'utf8').includes('CREATE TABLE "blog_posts"'), 'a migration makes the table', posts.json);
   same(posts.json, { ok: true, path: 'ui/pages/blog_posts.lyno', component: 'Ui.Pages.Blog_posts.BlogPostsPage', table: 'blog_posts', route: '/blog_posts', mode: 'Paginated DataTable' }, 'every kind of field, and OCaml\'s own words as names');
   const cats = await crud({ model: 'city', virtual: true, auth: true });
   same([cats.json.table, cats.json.mode, cats.json.component], ['cities', 'VirtualList', 'Ui.Pages.Cities.CitiesPage'], 'a list of what is in view, for who is signed in, with a name field');
@@ -66,7 +68,8 @@ try {
   same([made.json.table, made.json.leftOut?.map(l => l.name)], ['things', ['Bad Name']], 'the fields of a table that is there, and which column it leaves out');
   const things = fs.readFileSync(path.join(dir, 'ui/pages/things.lyno'), 'utf8');
   check(things.includes('type thing = { id : int; title : string option; qty : int option; price : float option; cost : float option; done_ : bool option; due : string option; email : string option }') && things.includes('   Bad Name: its name') && !things.includes('Sql.migrate'), 'by their SQL types; a column that isn\'t a name is left out, and named; the table isn\'t made again', things.slice(0, 900));
-  for (const [model, table] of [['odd', 'odd'], ['User', 'users'], ['lists', 'lists']]) same((await crud({ model })).json.table, table, `${model}: the table ${table} that is there`);
+  check(/for the role admin, and lyn.json has no such role/.test((await crud({ model: 'User' })).json.error), 'the page of the accounts is for administrators, whom this app does not have');
+  for (const [model, table] of [['odd', 'odd'], ['User', 'users'], ['lists', 'lists']]) same((await crud({ model, public: true })).json.table, table, `${model}: the table ${table} that is there`);
   const users = fs.readFileSync(path.join(dir, 'ui/pages/users.lyno'), 'utf8');
   check(/^   password_hash: its name is a secret's.*NOT NULL.*a new row can't be saved/m.test(users) && /^   api_token: its name is a secret's/m.test(users) && users.match(/password_hash|api_token/g).length === 2, 'columns of secrets are named in a comment, and nowhere else', users.slice(0, 1200));
   same((await crud({ model: 'member' })).json.leftOut?.map(l => l.name), ['password_hash', 'role', 'is_admin', 'permissions'], 'what decides who may do what is left out too');
@@ -74,7 +77,9 @@ try {
     const r = await crud(body);
     check(r.status >= 400 && re.test(r.json.error), `refused: ${JSON.stringify(body)}`, r.json);
   }
-  const before = fs.readFileSync(path.join(dir, 'ui/pages/cities.lyno'), 'utf8').match(/let \(\) =\n  Sql\.migrate\n.*\n.*\n\n/)[0];
+  // (as version 0.3.0 wrote it: a new table has a migration now)
+  const cities = path.join(dir, 'ui/pages/cities.lyno'), before = 'let () =\n  Sql.migrate\n    [ ( "crud_cities_001",\n        "CREATE TABLE IF NOT EXISTS \\"cities\\" (id INTEGER PRIMARY KEY, \\"name\\" TEXT NOT NULL DEFAULT \'\')" ) ]\n\n';
+  fs.writeFileSync(cities, fs.readFileSync(cities, 'utf8').replace(/^type /m, () => before + 'type '));
   same([(await crud({ model: 'city', virtual: true, auth: true, force: true })).status, fs.readFileSync(path.join(dir, 'ui/pages/cities.lyno'), 'utf8').includes(before)], [200, true], 'written anew, a page keeps what made its table: another computer needs it');
   const M = 'Ui.Pages.Blog_posts.';
   const form = { title: 'Hello', body: 'Long text', views: '7', rating: '4.5', live: '1', published: '2026-12-22', contact: 'ann@example.com', type: 'note', end: 'x' };
@@ -142,7 +147,7 @@ try {
   same([(await saveOrder(0, { name: 'd', stamp: '', serial: '7' })).json.result, (await orders())[3]], [4, { id: 4, name: 'd', stamp: null, serial: '7' }], 'one that it takes has its id');
   same([(await rpc(s, R + 'delete_order', [4])).status, (await orders()).length], [200, 3], 'and can be deleted');
   // named by the developer, it is taken
-  same((await crud({ model: 'users', fields: 'name, api_token', force: true })).json.leftOut?.map(l => l.name), ['password_hash'], 'a secret that the developer names is taken; what a new row needs is named');
+  same((await crud({ model: 'users', fields: 'name, api_token', force: true, public: true })).json.leftOut?.map(l => l.name), ['password_hash'], 'a secret that the developer names is taken; what a new row needs is named');
   check(fs.readFileSync(path.join(dir, 'ui/pages/users.lyno'), 'utf8').includes('api_token : string option'), 'as named');
 } finally { await s.stop(); }
 done('crud');

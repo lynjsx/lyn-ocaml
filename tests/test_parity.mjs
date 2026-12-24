@@ -65,29 +65,29 @@ const newApp = async name => run(['new', name], { cwd: made });
 same((await newApp('my-shop')).code, 0, 'lyno new');
 const shop = path.join(made, 'my-shop');
 const files = dir => fs.readdirSync(dir, { recursive: true }).filter(f => fs.statSync(path.join(dir, f)).isFile()).sort();
-same(files(shop), ['.env', '.gitignore', 'database/migrations/001_notes.sql', 'lyn.json', 'public/app.css', 'tests/notes.ml', 'ui/components/note_count.lyno', 'ui/pages/index.lyno', 'ui/pages/layout.lyno'], 'it writes the standard layout, and no app/ (OCaml needs no code entry)');
+same(files(shop), ['.env', '.gitignore', 'database/migrations/.gitkeep', 'database/migrations/2026_01_01_000001_create_users.sql', 'database/migrations/2026_01_01_000002_create_notes.sql', 'lyn.json', 'public/app.css', 'tests/account.ml', 'tests/notes.ml', 'tests/pages.ml', 'ui/account.lyno', 'ui/components/note_count.lyno', 'ui/components/notes.lyno', 'ui/pages/dashboard.lyno', 'ui/pages/index.lyno', 'ui/pages/layout.lyno', 'ui/pages/login.lyno', 'ui/pages/not_found.lyno', 'ui/pages/register.lyno'], 'it writes the standard layout, and no app/ (OCaml needs no code entry)');
 const lynJson = JSON.parse(fs.readFileSync(path.join(shop, 'lyn.json'), 'utf8'));
-same(lynJson, { name: 'My Shop', version: '0.1.0', styles: ['/app.css'], pages: 'ui/pages', components: 'ui/components', extension: 'lyno', public: 'public', cache: '.lyn-cache', navigation: 'spa', database: 'database/app.sqlite', migrations: 'database/migrations', port: 8080 }, 'lyn.json has every standard key, and the name from the folder');
+same(lynJson, { name: 'My Shop', version: '0.1.0', styles: ['/app.css'], pages: 'ui/pages', components: 'ui/components', extension: 'lyno', public: 'public', cache: '.lyn-cache', navigation: 'spa', database: 'database/app.sqlite', migrations: 'database/migrations', login: '/login', roles: { admin: ['*'], member: [] }, port: 8080 }, 'lyn.json has every standard key, and the name from the folder');
 const env = fs.readFileSync(path.join(shop, '.env'), 'utf8');
 const key = env.match(/^APP_KEY=([0-9a-f]{64})$/m)?.[1];
 check(key, '.env has a random APP_KEY', env);
-same(fs.readFileSync(path.join(shop, '.gitignore'), 'utf8').split('\n').filter(Boolean), ['.env', '.lyn-cache/', '/dist/', 'database/*.sqlite', 'database/*.sqlite-*', 'storage/'], '.gitignore');
+same(fs.readFileSync(path.join(shop, '.gitignore'), 'utf8').split('\n').filter(Boolean), ['.env', '.lyn-cache/', '/dist/', '/build/', '*.sqlite', '*.sqlite-*', '/storage/', '/data/', '*.log', '.DS_Store'], '.gitignore');
 same((await newApp('other-shop')).code, 0, 'another one');
 check(fs.readFileSync(path.join(made, 'other-shop/.env'), 'utf8').match(/^APP_KEY=(\w+)$/m)[1] !== key, 'with a key of its own');
-check(/is there already/.test((await newApp('my-shop')).out), 'not into a folder that is there');
+check(/has files in it already/.test((await newApp('my-shop')).out), 'not into a folder that has files');
 fs.mkdirSync(path.join(made, 'empty'));
-check(/is there already/.test((await newApp('empty')).out) && files(path.join(made, 'empty')).length === 0, 'not into an empty one either, and nothing is written');
-check(/letters/.test((await newApp('a b')).out) && !fs.existsSync(path.join(made, 'a b')), 'a name with a space is refused');
+same([(await newApp('empty')).code, fs.existsSync(path.join(made, 'empty/lyn.json'))], [0, true], 'into an empty one');
+check(/cd 'a b'/.test((await newApp('a b')).out), 'a name with a space is quoted in the steps');
 {
   const r = await newApp('tea_shop.v2');
   same([r.code, JSON.parse(fs.readFileSync(path.join(made, 'tea_shop.v2', 'lyn.json'), 'utf8')).name], [0, 'Tea Shop V2'], 'a name with _ and . : its words', r.out);
 }
 same((await run(['check', shop])).out.trim(), 'No mistakes', 'what it made compiles');
-check(/2 passed, 0 failed/.test((await run(['test', shop])).out), 'and its tests pass');
-same((await run(['migrate', shop])).out.trim(), 'ran 001_notes.sql', 'lyno migrate');
+check(/6 passed, 0 failed/.test((await run(['test', shop])).out), 'and its tests pass');
+same((await run(['migrate', shop])).out.trim(), 'ran 2026_01_01_000001_create_users.sql\nran 2026_01_01_000002_create_notes.sql', 'lyno migrate');
 same((await run(['migrate', shop])).out.trim(), 'Nothing to run', 'twice: nothing more');
 check(fs.existsSync(path.join(shop, 'database/app.sqlite')), 'into database/app.sqlite');
-same((await run(['migrate', '--rollback', shop])).out.trim(), 'undone 001_notes.sql', 'and back');
+same((await run(['migrate', '--rollback', shop])).out.trim(), 'undone 2026_01_01_000002_create_notes.sql\nundone 2026_01_01_000001_create_users.sql', 'and back');
 same((await run(['migrate', '--rollback', shop])).out.trim(), 'Nothing to undo', 'and nothing more');
 {
   // lyno without its library beside it: said, for each command
@@ -132,12 +132,12 @@ same((await run(['migrate', '--rollback', shop])).out.trim(), 'Nothing to undo',
   check(r.code === 2 && /^lyno: lyn\.json: /.test(r.out) && r.out.trim().split('\n').length === 1, 'lyno migrate with a broken lyn.json', r.out);
 }
 same((await run(['build', shop])).code, 0, 'lyno build');
-check(fs.existsSync(path.join(shop, 'dist/database/migrations/001_notes.sql')), 'with the migrations beside the program');
+check(fs.existsSync(path.join(shop, 'dist/database/migrations/2026_01_01_000002_create_notes.sql')), 'with the migrations beside the program');
 // Windows line ends in a migration and in .env
 fs.writeFileSync(path.join(shop, '.env'), env.replace(/\n/g, '\r\n') + 'DATABASE=database/crlf.sqlite\r\n');
-fs.writeFileSync(path.join(shop, 'database/migrations/002_crlf.sql'), 'CREATE TABLE crlf (id INTEGER PRIMARY KEY);\r\n\r\n-- down\r\nDROP TABLE crlf;\r\n');
-same((await run(['migrate', shop])).out.trim(), 'ran 001_notes.sql\nran 002_crlf.sql', 'a migration with Windows line ends runs');
-same((await run(['migrate', '--rollback', shop])).out.trim(), 'undone 002_crlf.sql\nundone 001_notes.sql', 'and is undone');
+fs.writeFileSync(path.join(shop, 'database/migrations/2026_01_01_000003_crlf.sql'), 'CREATE TABLE crlf (id INTEGER PRIMARY KEY);\r\n\r\n-- down\r\nDROP TABLE crlf;\r\n');
+same((await run(['migrate', shop])).out.trim(), 'ran 2026_01_01_000001_create_users.sql\nran 2026_01_01_000002_create_notes.sql\nran 2026_01_01_000003_crlf.sql', 'a migration with Windows line ends runs');
+same((await run(['migrate', '--rollback', shop])).out.trim(), 'undone 2026_01_01_000003_crlf.sql\nundone 2026_01_01_000002_create_notes.sql\nundone 2026_01_01_000001_create_users.sql', 'and is undone');
 same(fs.readdirSync(path.join(shop, 'database')).filter(f => f.endsWith('.sqlite')).sort(), ['app.sqlite', 'crlf.sqlite'], 'a .env with Windows line ends: DATABASE without the \\r');
 
 // ---- lyn.json: old keys, wrong ones, broken ones ----

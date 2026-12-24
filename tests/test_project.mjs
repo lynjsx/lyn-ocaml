@@ -24,6 +24,18 @@ for (const navigation of ['spa', 'ssr', 'full']) {
   check(!/navigation/.test(r.out.replace(/"navigation": "full" is now "mpa"/, '')), `navigation ${navigation}`, r.out);
 }
 
+// a cache folder with other files in it, as the app's own is with "cache": ".": a build deletes only what lyno compiled
+{
+  const own = { '.shared/build/Server.key': '-----BEGIN PRIVATE KEY-----', '.shared/build/Server.o': 'mine', '.shared/build/Notes.types': 'mine', '.shared/build/Short.key': 'a1b2', '.shared/build/Secret.key': 'z'.repeat(32), '.shared/build/notes.txt': 'mine', '.shared/studio/mail/list.json': '[]' };
+  const dir = app('project-own-cache', { ...index, 'ui/pages/gone.lyno': '[@route "GET", "/gone"]\nlet Gone () = <p>gone</p>\n', ...own }, { cache: '.shared' });
+  same((await lyno('check', dir)).out.trim(), 'No mistakes', 'a shared cache folder');
+  const made = f => fs.existsSync(path.join(dir, '.shared/build', `Ui__Pages__Gone.${f}`)), first = made('key') && made('types') && made('o');
+  fs.rmSync(path.join(dir, 'ui/pages/gone.lyno'));
+  same((await lyno('check', dir)).out.trim(), 'No mistakes', 'and without one of its pages');
+  same([first, made('key'), made('types'), made('o')], [true, false, false, false], 'what was compiled of it is gone');
+  same(Object.entries(own).filter(([f, text]) => !fs.existsSync(path.join(dir, f)) || fs.readFileSync(path.join(dir, f), 'utf8') !== text).map(([f]) => f), [], 'and every file of the app is there');
+}
+
 // every setting, of a type it can't be
 const wrong = app('project-wrong', index, {
   name: 1, pages: [], components: {}, public: true, cache: 2, bootstrap: null, database: 3, migrations: 4, version: 5, lang: 6, title: 7, icon: 8, login: 9, head: 10, host: 11,
@@ -43,8 +55,8 @@ for (const port of ['"80"', '-1', '1.5']) {
 // no lyn.json, one that isn't an object, one that isn't JSON
 const none = app('project-none', index);
 fs.rmSync(path.join(none, 'lyn.json'));
-check(/has no lyn.json, so it isn't an app's folder/.test((await lyno('check', none)).out), 'no lyn.json in the folder named');
-check(/There is no lyn.json here/.test((await run(['check'], { cwd: none })).out), 'nor in the folder lyno runs in');
+check(/There is no lyn.json in .*project-none or above/.test((await lyno('check', none)).out), 'no lyn.json in the folder named');
+check(/There is no lyn.json in .*project-none or above/.test((await run(['check'], { cwd: none })).out), 'nor in the folder lyno runs in');
 fs.writeFileSync(path.join(none, 'lyn.json'), '[1]');
 check(/It has to be an object/.test((await lyno('check', none)).out), 'a lyn.json that is a list');
 fs.writeFileSync(path.join(none, 'lyn.json'), '{"name": ');

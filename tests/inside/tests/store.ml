@@ -95,19 +95,24 @@ let () = Test.case "mails: a failed one without words, files that aren't mails, 
           ("00000006", {|{"subject":"x","transport":"t","status":"sent","from":null,"replyTo":null,"error":null,"text":null,"html":null,"to":[],"cc":[],"bcc":[],"headers":[],"attachments":[],"sentAt":"1","recipients":1,"cut":false}|});
           ("00000007", {|{"subject":"x","transport":"t","status":"sent","from":null,"replyTo":null,"error":null,"text":null,"html":null,"to":[],"cc":[],"bcc":[],"headers":[],"attachments":[],"sentAt":1,"recipients":1,"cut":0}|}) ];
       Test.same (List.length (A.mails ())) 2;
-      (* a half-written file goes after a minute *)
-      write (dir / "old.tmp") "x"; write (dir / "new.tmp") "x";
-      Unix.utimes (dir / "old.tmp") 1000. 1000.;
+      (* a half-written file goes after a minute; one that Lyn didn't name stays, however old *)
+      let half = "0123456789ab.tmp" and old = "ba9876543210.tmp" in
+      let theirs = [ "aaaaaaaaaaaaaaaa-01234567.json"; "draft.tmp"; "list.json"; "zzzzzzzzzzzz.tmp" ] in
+      List.iter (fun n -> write (dir / n) "x") (half :: old :: theirs);
+      List.iter (fun n -> Unix.utimes (dir / n) 1000. 1000.) (old :: theirs);
       ignore (A.mails ());
-      Test.same (List.map Filename.basename (A.files dir ".tmp")) [ "new.tmp" ];
+      Test.same (List.sort compare (List.map Filename.basename (A.files dir ".tmp"))) [ half; "draft.tmp"; "zzzzzzzzzzzz.tmp" ];
       (* also one of what isn't a mail *)
       let studio = root / "studio" in
-      write (studio / "old.tmp") "x"; write (studio / "new.tmp") "x";
-      Unix.utimes (studio / "old.tmp") 1000. 1000.;
+      write (studio / old) "x"; write (studio / half) "x";
+      Unix.utimes (studio / old) 1000. 1000.;
+      (* (another process took it away in the meantime) *)
+      Unix.symlink (root / "nowhere") (studio / "cccccccccccc.tmp");
       Test.same (List.length (A.mails ())) 2;
-      Test.same (List.map Filename.basename (A.files studio ".tmp")) [ "new.tmp" ];
+      Test.same (List.map Filename.basename (A.files studio ".tmp")) [ half; "cccccccccccc.tmp" ];
       A.clear_mails ();
-      Test.same (Array.length (Sys.readdir dir)) 0;
+      Test.same (List.sort compare (Array.to_list (Sys.readdir dir))) theirs;
+      List.iter (fun n -> Sys.remove (dir / n)) theirs;
       (* the disk says no: nobody notices *)
       (match A.write_json (root / "nowhere" / "x.json") Null with () -> raise (Test.Wrong "written") | exception Unix.Unix_error _ -> ());
       Unix.mkdir (dir / "taken.json") 0o700;

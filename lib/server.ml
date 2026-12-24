@@ -133,6 +133,15 @@ let main () =
       Activity.start ();
       Schedule.main id
   | None ->
+  match Sys.getenv_opt "LYN_COMMAND" with
+  | Some command when command <> "" ->
+      Unix.putenv "LYN_COMMAND" "";
+      ignore (Config.env ());
+      if Config.production () then ignore (Config.key ());
+      Printexc.record_backtrace true;
+      Activity.start ();
+      exit (Commands.main command)
+  | _ ->
   match Sys.getenv_opt "LYN_RENDER" with
   | Some path when path <> "" ->
       (* renders one page and prints it: Studio's component demos are made this way *)

@@ -43,6 +43,7 @@ check-demos: all
 # bin/lyno, and beside it lib/lyn_ocaml: the library that apps are compiled with
 install: all
 	dune install --prefix "$(PREFIX)"
+	@case ":$$PATH:" in *":$(PREFIX)/bin:"*) ;; *) echo; echo "Next, and in ~/.profile or ~/.zprofile:"; echo; echo "  export PATH=\"$(PREFIX)/bin:\$$PATH\"";; esac
 
 # After a change in runtime/*.js: npm install first
 runtime:
