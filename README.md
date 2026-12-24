@@ -3,6 +3,8 @@
 Pages, state and server functions in one `.lyno` (or `.lml`) file: OCaml with HTML in it. No opam packages, no Node.js, one program
 at the end.
 
+**[Lyn OCaml on lynjsx.com](https://lynjsx.com/ocaml)** · [Guides](https://lynjsx.com/ocaml/docs) · [Live demos](https://lynjsx.com/ocaml/demo)
+
 ```ocaml
 (* ui/pages/index.lyno *)
 let () = Sql.migrate [ ("001_notes", "CREATE TABLE notes (id INTEGER PRIMARY KEY, text TEXT NOT NULL)") ]
