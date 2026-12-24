@@ -17,7 +17,7 @@ lyno check && lyno test
 
 Before 1.0 a version may change how something is written. This page will say what and how.
 
-## After 0.3.0
+## 0.4.0
 
 - **An unknown command or option is an error**, and so is one word too many.
 - **`lyno new`** makes an app with a sign-in; `--minimal` makes one page. It also takes an empty folder that is there.

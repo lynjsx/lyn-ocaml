@@ -4,7 +4,7 @@
 
     Texts are trusted HTML written here (never user data): the pages put them in as they are. *)
 
-let version = "0.3.0"
+let version = "0.4.0"
 
 (** The Studio sections there are (tab.section); the page hides the others. Not here: db.connections (an app has one
     database), activity.workflows and activity.traces (Lyn OCaml has neither). Mails are kept in development only. *)
