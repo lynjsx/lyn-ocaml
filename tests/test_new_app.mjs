@@ -17,6 +17,7 @@ const steps = out => out.split('\n').filter(l => l.startsWith('  ') && !l.includ
 const files = dir => fs.readdirSync(dir, { recursive: true }).filter(f => !f.startsWith('.lyn-cache') && fs.statSync(path.join(dir, f)).isFile()).sort();
 const json = r => r.json ?? r.text;
 const API = 'Ui.Account.';
+const KEY = '0123456789abcdef9876543210fedcbaa1b2c3d4e5f60718293a4b5c6d7e8f90';
 
 // ---------------------------------------------------------------------------------------------------------------------
 // The four presets: every printed step works
@@ -166,6 +167,12 @@ same([(await make('migrate:rollback')).out.trim(), (await make('migrate')).code]
 for (const a of [['make:page', 'about'], ['make:page', 'shop/price-list'], ['make:page', 'teas/[id]'], ['make:component', 'PriceTag']]) { const r = await make(...a); check(r.code === 0 && r.out.startsWith('Made ui/'), a.join(' '), r.out); }
 for (const a of [['make:page', 'about'], ['make:page', '../x'], ['make:page', 'a//b'], ['make:page', 'teas/[i-d]'], ['make:page'], ['make:component', 'PriceTag'], ['make:component', 'a/b'], ['make:component', 'a__b'], ['make:component'], ['make:migration', 'a b'], ['make:migration'], ['ui:add'], ['ui:add', '--all', '.', 'x'], ['ui:add', 'Nothing']])
   same((await make(...a)).code, 2, `refused: ${a.join(' ')}`);
+for (const a of [['make:page', 'x'.repeat(201)], ['make:migration', ''], ['make:migration', 'x'.repeat(101)], ['make:crud', 'Tea', 'name:string', '--auth', '--public'], ['check', '']]) check((await make(...a)).code > 0, `refused: ${a.join(' ').slice(0, 40)}`);
+for (const a of [['make:page', 'page_2'], ['make:migration', 'Add2'], ['ui:add', 'Pagination']]) same((await make(...a)).code, 0, a.join(' '));
+check(/<h1>Page 2</.test(fs.readFileSync(path.join(bare, `ui/pages/page_2${EXT}`), 'utf8')), 'its title has a blank for _');
+same((await make('ui:add', 'Pagination')).code, 2, 'ui:add: one that is there');
+fs.rmSync(path.join(bare, fs.readdirSync(bare, { recursive: true }).find(f => /ui\/components\/pagination\.lyno$/i.test(f))));
+check((await make('ui:list')).out.trim().split('\n').length === 4, 'ui:list');
 const kit = await make('ui:add', '--all'), more = await make('ui:add', '--all');
 check(kit.code === 0 && kit.out.split('Added').length === 5 && more.code === 0 && more.out.split('already there').length === 5, 'ui:add --all, also twice', kit.out + more.out);
 const whole = await make('check');
@@ -200,6 +207,13 @@ tasks(`[@schedule "* * * * *"]\nlet each_minute () = failwith "no"\n`);
 check((await make('schedule:run')).code === 1, 'schedule:run: a task that fails');
 tasks(`[@schedule "0 0 30 2 *"]\nlet never () = ()\n`);
 same((await make('schedule:run')).out.trim(), 'Nothing is due in this minute', 'schedule:run: nothing is due');
+tasks('let () = Lyn.Schedule.add "broken" "every now and then" (fun () -> ())\n');
+check(/broken .*isn't a time/.test((await make('schedule:list')).out) && (await make('schedule:run')).out.includes('Nothing is due'), "a time that is none, which the app's own code gave");
+{
+  const r = await run(['schedule:list'], { cwd: bare, env: { LYN_ENV: 'production', APP_KEY: KEY } });
+  check(r.code === 0 && r.out.includes('broken'), 'schedule:list in production', r.out);
+  check((await run(['schedule:list'], { cwd: bare, env: { LYN_ENV: 'production', APP_KEY: '' } })).code !== 0, 'and not without a key there');
+}
 tasks('let x = <\n');
 same((await make('schedule:run')).code, 1, 'an app that does not compile');
 tasks(`[@job]
@@ -224,6 +238,29 @@ let put () = ignore (Queue.push (hello_job "you")); Response.text "put"
   same([n, await ended, log.join('').trim()], ['1', 0, 'Doing the jobs. Ctrl+C ends it'], 'queue:work does what waits until it is stopped');
   await s.stop();
   same((await make('queue:work', '--once')).out.trim(), 'No jobs are due', 'queue:work --once: none is left');
+  tasks(`[@job tries=1]
+let hello name = if name = "nobody" then failwith "There is nobody"
+
+[@route "GET", "/put"] [@public]
+let put () = ignore (Queue.push (hello_job "you")); Response.text "put"
+
+[@route "GET", "/bad"] [@public]
+let bad () = ignore (Queue.push (hello_job "nobody")); Response.text "bad"
+`);
+  const t = await serve(bare, { env: { QUEUE_WORKERS: '0' } });
+  await ask(t, '/put');
+  const one = (await make('queue:work', '--once')).out.trim();
+  await ask(t, '/put'); await ask(t, '/bad');
+  const two = (await make('queue:work', '--once')).out.trim().split('\n').at(-1);
+  await t.stop();
+  same([one, two], ['1 job done', '2 jobs done'], 'queue:work --once says how many');
+  const failed = await make('queue:failed');
+  check(failed.code === 0 && /hello +1 times /.test(failed.out), 'queue:failed', failed.out);
+}
+{
+  const exe = fs.readdirSync(path.join(bare, '.lyn-cache'), { recursive: true }).map(f => path.join(bare, '.lyn-cache', f)).find(f => fs.statSync(f).isFile() && (fs.statSync(f).mode & 0o100) && !/\.\w+$/.test(f));
+  const r = await run([], { bin: exe, cwd: bare, env: { LYN_COMMAND: 'nonsense' } });
+  check(r.code !== 0 && r.out.includes('LYN_COMMAND names no command: nonsense'), "a command that the app's program doesn't know", r.out);
 }
 fs.rmSync(path.join(bare, `ui/tasks${EXT}`));
 const config = JSON.parse(fs.readFileSync(path.join(bare, 'lyn.json'), 'utf8'));
@@ -234,6 +271,11 @@ fs.mkdirSync(path.join(bare, 'other'));
 fs.writeFileSync(path.join(bare, 'other/mine.txt'), 'mine');
 { const r = await make('clear'); check(r.code === 2 && r.out.includes('delete it yourself') && fs.existsSync(path.join(bare, 'other/mine.txt')), 'clear leaves a cache folder with another name alone', r.out); }
 fs.writeFileSync(path.join(bare, 'lyn.json'), JSON.stringify(config));
+{
+  const r = await make('clear');
+  check(r.code === 0 && r.out.includes('is empty') && !fs.existsSync(path.join(bare, '.lyn-cache')) && fs.existsSync(path.join(bare, 'ui/pages')), 'clear deletes what was compiled, and nothing else', r.out);
+  same((await make('clear')).code, 0, 'also when there is nothing');
+}
 
 // ---------------------------------------------------------------------------------------------------------------------
 // What isn't known is refused, and a folder without an app gets nothing
@@ -251,6 +293,34 @@ for (const a of [['nosuch'], ['new', 'x', '--blog'], ['new', 'x', '--preset=blog
   check(r.code === 2 && r.out.length > 10, `refused: ${a.join(' ').slice(0, 40)}`, r.out);
 }
 same(fs.readdirSync(empty), [], 'nothing was made there either');
+{
+  // an app without migrations; one whose folder has a .gitignore; names that are fine for the shell, and what isn't a folder
+  const none = path.join(at, 'A%1+b=c,d@e:f');
+  fs.mkdirSync(none);
+  fs.writeFileSync(path.join(none, '.gitignore'), 'mine\n.env');
+  same(steps((await run(['new', path.basename(none), '--minimal'], { cwd: at })).out)[0], 'cd A%1+b=c,d@e:f', 'a name that needs no quotes');
+  const ignored = fs.readFileSync(path.join(none, '.gitignore'), 'utf8').split('\n');
+  check(ignored[0] === 'mine' && ignored.filter(l => l === '.env').length === 1 && ignored.includes('.lyn-cache/'), "a repository's own .gitignore stays, with what Lyn needs below it", ignored);
+  for (const [name, had] of [['one', ''], ['two', 'mine\n']]) {
+    const dir = path.join(at, name);
+    fs.mkdirSync(dir);
+    fs.writeFileSync(path.join(dir, '.gitignore'), had);
+    same([(await run(['new', dir, '--api'])).code, fs.readFileSync(path.join(dir, '.gitignore'), 'utf8').startsWith(`${had}.env\n`)], [0, true], `a .gitignore with ${JSON.stringify(had)} in it`);
+  }
+  same((await run(['migrate:status'], { cwd: none })).out.trim(), 'No migrations', 'migrate:status without any');
+  same((await run(['make:crud', 'Cup', path.join(at, 'one'), '--fields=name:string'])).code, 0, 'make:crud with the folder behind the name');
+  check((await run(['make:crud', 'Zebra'], { cwd: none })).out.includes('There is no such table: give its fields'), 'make:crud for a table that is not there');
+  same((await run(['migrate', '--back'], { cwd: none })).out.trim(), 'Nothing to undo', 'migrate --back');
+  fs.rmSync(path.join(none, 'database/migrations'), { recursive: true });
+  same((await run(['make:migration', 'first'], { cwd: none })).code, 0, 'make:migration makes the folder');
+  const set = JSON.parse(fs.readFileSync(path.join(none, 'lyn.json'), 'utf8'));
+  fs.writeFileSync(path.join(none, 'lyn.json'), JSON.stringify({ ...set, login: '/enter' }));
+  check(/Sign in at http:\/\/127\.0\.0\.1:8080\/enter/.test((await run(['make:crud', 'Tea', 'name:string'], { cwd: none })).out), 'make:crud in an app with a sign-in page of its own');
+  const file = path.join(at, 'a file');
+  fs.writeFileSync(file, 'x');
+  check((await run(['new', file])).out.includes("isn't a folder") && (await run(['check', file])).out.includes("isn't a folder"), 'a file is no folder');
+  same([(await run(['new', ''])).code, (await run(['--help'])).code, (await run(['-h'])).code, (await run(['--version'])).code, (await run(['-v'])).code], [2, 0, 0, 0, 0], 'new without a name, and the short ways to ask');
+}
 const help = (await run(['help'])).out;
 for (const c of 'new serve check build clear migrate migrate:rollback migrate:status make:page make:component make:migration make:crud ui:list ui:add schedule:list schedule:run queue:work queue:failed version help'.split(' ')) check(new RegExp(`lyno ${c} `).test(help), `help names ${c}`);
 fs.writeFileSync(path.join(empty, 'notes.txt'), 'mine');

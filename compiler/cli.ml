@@ -149,10 +149,10 @@ let ask d command =
   match m.program with
   | None -> problems m.project; exit 1
   | Some exe ->
-      let exe = if Filename.is_relative exe then Filename.concat (Sys.getcwd ()) exe else exe in
-      Sys.chdir d;
+      let exe = Unix.realpath exe in
+      settings d;
       (* in development, as under lyno serve *)
-      if Sys.getenv_opt "LYN_ENV" = None then (Lyn.Config.load ".env"; if Lyn.Config.get "LYN_ENV" = None then Unix.putenv "LYN_ENV" "development");
+      Unix.putenv "LYN_ENV" (Lyn.Config.string ~default:"development" "LYN_ENV");
       Unix.putenv "LYN_COMMAND" command;
       Unix.execv exe [| exe |]
 
@@ -201,7 +201,7 @@ let run argv =
   let opts, words = read c args in
   let has o = List.mem_assoc o opts and value o = List.assoc_opt o (List.rev opts) in
   (* the app's folder: a word, this one, or the nearest above it *)
-  let folder at = match Where.app (Option.value ~default:"." (List.nth_opt words at)) with Ok d -> d | Error m -> prerr_endline ("lyno: " ^ m); exit 1 in
+  let folder ?(words = words) at = match Where.app (Option.value ~default:"." (List.nth_opt words at)) with Ok d -> d | Error m -> prerr_endline ("lyno: " ^ m); exit 1 in
   match name with
   | "help" -> print_string help
   | "version" -> print_endline version
@@ -225,23 +225,22 @@ let run argv =
   | "migrate" -> let d = folder 0 in here (fun () -> migrate d (if has "--rollback" || has "--back" then `Back else `Run))
   | "migrate:rollback" -> let d = folder 0 in here (fun () -> migrate d `Back)
   | "migrate:status" -> let d = folder 0 in here (fun () -> migrate d `Status)
-  | "schedule:list" | "schedule:run" -> let d = folder 0 in here (fun () -> ask d name)
-  | "queue:work" -> let d = folder 0 in here (fun () -> ask d (if has "--once" then "queue:work --once" else name))
+  | "schedule:list" | "schedule:run" | "queue:work" -> let d = folder 0 in here (fun () -> ask d (String.concat " " (name :: List.map fst opts)))
   | "queue:failed" -> let d = folder 0 in here (fun () -> queue_failed d)
   | "ui:list" -> List.iter (fun (k : Lyn.Ui_kit.kit) -> Printf.printf "  %-12s %s\n" k.name k.description) Lyn.Ui_kit.catalog
   | "ui:add" ->
-      if (if has "--all" then List.length words > 1 else words = []) then usage c;
+      if (if has "--all" then List.length words > 1 else words = []) then usage c else
       let d = folder (if has "--all" then 0 else 1) in
       here (fun () -> ui_add d (if has "--all" then None else Some (List.hd words)))
   | "make:page" | "make:component" | "make:migration" ->
-      if words = [] then usage c;
+      if words = [] then usage c else
       let d = folder 1 in
       here (fun () -> settings d; Make.file name (List.hd words))
   | "make:crud" ->
       let fields, words = List.partition (fun w -> String.contains w ':') words in
       (match words with
        | ([ model ] | [ model; _ ]) when not (has "--auth" && has "--public") ->
-           let d = match Where.app (Option.value ~default:"." (List.nth_opt words 1)) with Ok d -> d | Error m -> prerr_endline ("lyno: " ^ m); exit 1 in
+           let d = folder ~words 1 in
            here (fun () -> settings d; Make.crud model ~fields:(String.concat "," (Option.to_list (value "--fields") @ fields)) ~virtual_:(has "--virtual") ~public:(has "--public") ~force:(has "--force"))
        | _ -> usage c)
   | _ (* test *) ->
