@@ -55,8 +55,8 @@ for (const port of ['"80"', '-1', '1.5']) {
 // no lyn.json, one that isn't an object, one that isn't JSON
 const none = app('project-none', index);
 fs.rmSync(path.join(none, 'lyn.json'));
-check(/has no lyn.json, so it isn't an app's folder/.test((await lyno('check', none)).out), 'no lyn.json in the folder named');
-check(/There is no lyn.json here/.test((await run(['check'], { cwd: none })).out), 'nor in the folder lyno runs in');
+check(/There is no lyn.json in .*project-none or above/.test((await lyno('check', none)).out), 'no lyn.json in the folder named');
+check(/There is no lyn.json in .*project-none or above/.test((await run(['check'], { cwd: none })).out), 'nor in the folder lyno runs in');
 fs.writeFileSync(path.join(none, 'lyn.json'), '[1]');
 check(/It has to be an object/.test((await lyno('check', none)).out), 'a lyn.json that is a list');
 fs.writeFileSync(path.join(none, 'lyn.json'), '{"name": ');

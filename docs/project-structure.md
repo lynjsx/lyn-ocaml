@@ -14,7 +14,7 @@ when the app starts. So an OCaml app has no `app/` folder.
 my-app/
 ├── lyn.json              the project's settings (below)
 ├── .env                  APP_KEY (random), DATABASE; never committed
-├── .gitignore            .env, the cache, database/*.sqlite, storage/
+├── .gitignore            .env, the cache, dist/, build/, databases, storage/
 ├── ui/
 │   ├── pages/            pages: ui/pages/index.lyno is /, ui/pages/layout.lyno wraps them
 │   └── components/       components the pages use
@@ -57,6 +57,8 @@ Every Lyn port has two extensions: its own `.lyn…` one, and `l` with the langu
   "navigation": "spa",
   "database": "database/app.sqlite",
   "migrations": "database/migrations",
+  "login": "/login",
+  "roles": { "admin": ["*"], "member": [] },
   "port": 8080
 }
 ```
@@ -107,9 +109,9 @@ Projects made before this layout keep working, and say at the start what is new:
 
 ## What `lyno new` writes
 
-`lyn.json` with every key above, `.env` with a random `APP_KEY`, `.gitignore`, `ui/pages/index.lyno` and
-`ui/pages/layout.lyno` (a page that keeps notes), `ui/components/note_count.lyno`, `public/app.css`,
-`database/migrations/001_notes.sql`, and `tests/notes.ml`. The app's name comes from its folder: `lyno new my-shop`
+`lyn.json` with every key above, `.env` with a random `APP_KEY`, `.gitignore`, `public/app.css`, migrations for the accounts and the
+notes, `ui/account.lyno` (signing up, in and out), the pages `index`, `login`, `register`, `dashboard`, `layout` and `not_found`, the
+components `notes` and `note_count`, and tests of all of it. `--saas`, `--minimal` and `--api` make [other kinds of app](cli.md#lyno-new). The app's name comes from its folder: `lyno new my-shop`
 names it "My Shop" in `lyn.json`.
 
 ## Upgrading an existing project
