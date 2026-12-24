@@ -15,7 +15,7 @@ let () = Test.case "the users table as accounts: without an id column, and a nam
 
 let () = Test.case "the CRUD generator checks what it is given, and makes a form with no fields" (fun () ->
   let refused f = match f () with _ -> "" | exception Failure m -> m in
-  let source ?(table = "notes") fields = Lyn.Crud.source ~file:"ui/pages/notes.lyno" ~table ~component:"Notes" ~fields ~virtual_:false ~auth:false in
+  let source ?(table = "notes") fields = Lyn.Crud.page ~file:"ui/pages/notes.lyno" ~table ~component:"Notes" ~fields:(List.map Lyn.Crud.new_field fields) ~virtual_:false ~access:Everybody ~made:"" ~left:[] in
   Test.same (refused (fun () -> source ~table:"9notes" [])) {|"9notes" isn't a name for a table|};
   Test.same (refused (fun () -> source [ ("Title", "string") ]), refused (fun () -> source [ ("_", "string") ])) ({|"Title" isn't a field name|}, {|"_" isn't a field name|});
   Test.same (refused (fun () -> source [ ("title", "blob") ])) {|title: "blob" isn't a type|};

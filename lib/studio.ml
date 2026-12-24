@@ -699,25 +699,32 @@ let columns_of_page table =
       | c -> c)
     (columns table)
 
+(** The page of a table, for Studio and `lyno make:crud`. The accounts themselves are for administrators, unless somebody says
+    "public". *)
+let make_crud ?overwrite ?(need_fields = false) b model =
+  let fields = arg_string b "fields" in
+  (* a database that is still to be made has its tables in the migrations *)
+  if (not (connected ())) && Migrator.files () <> [] then ignore (Sql.db ());
+  let there = Crud.existing_table (tables ()) model in
+  let table = match there with Some t -> t | None -> Crud.table_name model in
+  let fields = if fields <> "" then Some (Crud.parse_fields fields) else None in
+  if need_fields && there = None && fields = None then failwith (Printf.sprintf "There is no table %s: give its fields, as in name:string price:float" table);
+  let access : Crud.access = if arg_bool b "public" then Everybody else if String.lowercase_ascii table = "users" then Admins else if arg_bool b "auth" then Signed_in else Everybody in
+  if access = Admins && not (List.mem_assoc "admin" !Auth.roles) then
+    failwith {|This page shows the accounts, so it is for the role admin, and lyn.json has no such role: add "roles": { "admin": ["*"] } to it|};
+  (access, Crud.generate ~pages:App.it.pages ~table ?columns:(Option.map columns_of_page there) ?fields ~virtual_:(arg_bool b "virtual") ~access ?overwrite ~force:(arg_bool b "force") ())
+
 let ui_crud r =
   let b = body_json r in
   match arg_string b "model" with
   | "" -> error 400 "Model or table name is required"
   | model ->
-      let fields = arg_string b "fields" in
-      (* a database that is still to be made has its tables in the migrations *)
-      if (not (connected ())) && Migrator.files () <> [] then ignore (Sql.db ());
-      let there = Crud.existing_table (tables ()) model in
-      let table = match there with Some t -> t | None -> Crud.table_name model in
-      let fields = if fields <> "" then Some (Crud.parse_fields fields) else None in
-      let virtual_ = arg_bool b "virtual" in
-      let g = Crud.generate ~pages:App.it.pages ~table ?columns:(Option.map columns_of_page there) ?fields ~virtual_ ~auth:(arg_bool b "auth") ~force:(arg_bool b "force") () in
+      let _, g = make_crud b model in
       let left : (string * Json.t) list = if g.left = [] then [] else [ ("leftOut", Arr (List.map (fun (n, why) -> Json.Obj [ ("name", Str n); ("reason", Str why) ]) g.left)) ] in
       json
         (Obj
           ([ ("ok", Json.Bool true); ("path", Str (rel g.path)); ("component", Str g.component); ("table", Str g.table); ("route", Str g.route);
-             ("mode", Str (if virtual_ then "VirtualList" else "Paginated DataTable")) ]
-           @ left))
+             ("mode", Str (if arg_bool b "virtual" then "VirtualList" else "Paginated DataTable")) ] @ left))
 
 (* a link out of the project (ui/x.lyno -> /somewhere/else.lyno) isn't the project's to give away *)
 let inside_root file =

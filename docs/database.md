@@ -25,14 +25,14 @@ Changes can be files too: `database/migrations/*.sql` (lyn.json's `migrations`),
 the database opens, each one time and in a transaction. What stands below a line `-- down` undoes it:
 
 ```sql
--- database/migrations/003_notes.sql
+-- database/migrations/2026_12_24_093000_create_notes.sql
 CREATE TABLE notes (id INTEGER PRIMARY KEY, text TEXT NOT NULL);
 
 -- down
 DROP TABLE notes;
 ```
 
-`lyno migrate` runs those not run yet, `lyno migrate --rollback` undoes the last ones it ran together, and Studio's
+`lyno make:migration create_notes` makes such a file. `lyno migrate` runs those not run yet, `lyno migrate:rollback` undoes the last ones it ran together, and Studio's
 Database tab does both. `lyno build` copies the folder into `dist/`.
 
 In production they run when the program starts; under `lyno serve` at the first question to the database. Requests wait for

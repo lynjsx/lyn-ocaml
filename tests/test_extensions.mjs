@@ -78,18 +78,18 @@ for (const [wrong, ...more] of [['ml'], ['.lml'], [''], ['../x'], ['LML']]) {
   const r = await run(['new', fresh, `--ext=${wrong}`, ...more]);
   same([r.code, r.out.includes(`Unknown extension '${wrong}': Lyn's source files end in .lyno or .lml`), fs.existsSync(fresh)], [2, true, false], `--ext=${wrong} is refused before anything is written`);
 }
-for (const args of [['new'], ['new', '--ext'], ['new', fresh, 'more']]) same([(await run(args)).out.trim(), fs.existsSync(fresh)], ['lyno: lyno new my-app [--ext=lyno|lml]', false], `lyno ${args.length > 1 ? 'new, wrongly' : 'new'}`);
+for (const args of [['new'], ['new', '--ext'], ['new', fresh, 'more']]) same([/[Uu]sage: lyno new <dir> .*\[--ext=lyno\|lml\]/.test((await run(args)).out), fs.existsSync(fresh)], [true, false], `lyno ${args.length > 1 ? 'new, wrongly' : 'new'}`);
 same((await run(['new', '--ext=lml', fresh])).code, 0, 'lyno new --ext=lml');
 const sources = d => fs.readdirSync(d, { recursive: true }).map(String).filter(f => /\.(lyno|lml)$/.test(f) && !f.startsWith('.lyn-cache')).sort();
-same(sources(fresh), ['ui/components/note_count.lml', 'ui/pages/index.lml', 'ui/pages/layout.lml'], 'its files end in .lml');
+same(sources(fresh), ['ui/account.lml', 'ui/components/note_count.lml', 'ui/components/notes.lml', ...['dashboard', 'index', 'layout', 'login', 'not_found', 'register'].map(p => `ui/pages/${p}.lml`)], 'its files end in .lml');
 const keys = Object.keys(JSON.parse(read(at(fresh, 'lyn.json'))));
 same([JSON.parse(read(at(fresh, 'lyn.json'))).extension, keys.indexOf('extension')], ['lml', keys.indexOf('components') + 1], 'and lyn.json says so');
 same((await run(['check', fresh])).out.trim(), 'No mistakes', 'it compiles');
-check(/2 passed, 0 failed/.test((await run(['test', fresh])).out), 'and its tests pass');
+check(/6 passed, 0 failed/.test((await run(['test', fresh])).out), 'and its tests pass');
 const usual = at(TMP, 'extensions-usual'), apart = at(TMP, 'extensions-apart');
 for (const d of [usual, apart]) fs.rmSync(d, { recursive: true, force: true });
 await run(['new', usual]);
-same([JSON.parse(read(at(usual, 'lyn.json'))).extension, sources(usual).length, sources(usual).every(f => f.endsWith('.lyno'))], ['lyno', 3, true], 'without --ext they end in .lyno');
+same([JSON.parse(read(at(usual, 'lyn.json'))).extension, sources(usual).length, sources(usual).every(f => f.endsWith('.lyno'))], ['lyno', 9, true], 'without --ext they end in .lyno');
 await run(['new', apart, '--ext', 'lml']);
 same(sources(apart), sources(fresh), 'the flag may be apart from its value');
 
