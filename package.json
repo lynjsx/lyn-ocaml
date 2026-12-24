@@ -1,6 +1,6 @@
 {
   "name": "lyn-ocaml-tools",
-  "version": "0.2.2",
+  "version": "0.3.0",
   "description": "Only for work on Lyn itself: minifies runtime/*.js. Apps need no Node.js.",
   "private": true,
   "type": "module",

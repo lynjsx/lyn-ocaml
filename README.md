@@ -60,7 +60,7 @@ Open http://127.0.0.1:8080.
 [files](docs/storage.md), [cache](docs/cache.md), [admin pages](docs/admin.md), [Studio](docs/studio.md),
 [tests](docs/testing.md), [one program to deploy](docs/deploying.md). [All guides](docs/README.md).
 
-This is version 0.2.2, an early one. [Limits](docs/limits.md) says what isn't there and where it was tried.
+This is version 0.3.0, an early one. [Limits](docs/limits.md) says what isn't there and where it was tried.
 
 ## Examples
 

@@ -17,7 +17,7 @@ lyno check && lyno test
 
 Before 1.0 a version may change how something is written. This page will say what and how.
 
-## Next
+## 0.3.0
 
 Most apps need only their port in lyn.json, or nothing. Studio and the Admin Console are the pages every Lyn port shares, with all their tabs. Studio's
 Schedules and Mail are in [**Activity**](studio.md#activity-what-the-app-does-when-nobody-looks), so in development the last 50
