@@ -271,8 +271,10 @@ try {
   put(`${stamp(Date.now() / 1000 - 90000)}-bbbbbbbb.json`, kept);
   put(`${stamp(Date.now() / 1000)}-cccccccc.json`, '{"subject": ');
   put(`${stamp(Date.now() / 1000)}-dddddddd.json`, '{"subject": 5}');
-  put('deadbeef.tmp', 'half'); fs.utimesSync(path.join(store, 'mail/deadbeef.tmp'), 1, 1);
-  same([(await sent()).map(x => x.id.slice(17)), fs.readdirSync(path.join(store, 'mail')).filter(f => /bbbb|beef/.test(f))], [['aaaaaaaa'], []], 'a mail of yesterday is deleted, a file that isn\'t one passed over');
+  put('0123deadbeef.tmp', 'half'); fs.utimesSync(path.join(store, 'mail/0123deadbeef.tmp'), 1, 1);
+  put('list.json', '[]');
+  same([(await sent()).map(x => x.id.slice(17)), fs.readdirSync(path.join(store, 'mail')).filter(f => /bbbb|beef|list/.test(f))], [['aaaaaaaa'], ['list.json']], 'a mail of yesterday is deleted, a file that isn\'t one passed over');
+  fs.rmSync(path.join(store, 'mail/list.json'));
   for (let i = 0; i < 4; i++) put(`${stamp(Date.now() / 1000 - 100 + i)}-0000000${i}.json`, JSON.stringify({ ...JSON.parse(kept), text: 'x'.repeat(3e6) }));
   same((await sent()).map(x => x.id.slice(17)), ['aaaaaaaa', '00000003', '00000002'], '8 MiB in all: the oldest go first');
 

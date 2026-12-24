@@ -72,7 +72,7 @@ change. Paths are relative to the folder lyn.json is in (absolute paths work too
 | `components` | The components folder: where Studio's UI kit and the generator put components | `ui/components` |
 | `extension` | What the generators name source files: `"lyno"` or `"lml"`, which [mean the same](#file-extensions) | `"lyno"` |
 | `public` | Static files, served as they are (never dotfiles) | `public` |
-| `cache` | Compiled files, Studio's data and the profiler's | `.lyn-cache` |
+| `cache` | Compiled files, Studio's data and the profiler's. Give it a folder of its own; a build deletes only what an earlier one made there | `.lyn-cache` |
 | `navigation` | `"spa"`: links load the next page in the background and keep shared layouts alive; `"mpa"`: every link loads a whole page | `"spa"` |
 | `bootstrap` | Accepted, for the other ports: in OCaml any module's `let () = ...` runs at the start | |
 | `database` | The default SQLite database; `DATABASE` in `.env` wins. Opened on the first query | `database/app.sqlite` |
